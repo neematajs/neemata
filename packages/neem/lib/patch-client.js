@@ -1,7 +1,7 @@
 // @ts-check
 // The DevEngine patch client for worker threads. Rolldown injects this file as
-// text beside its DevRuntime prelude (src/internal/build/dev-runtime.ts), so it
-// is a script: no imports, and nothing escapes the IIFE except the globals in
+// text into its runtime chunk (src/internal/build/dev-runtime.ts), so it is a
+// script: no imports, and nothing escapes the IIFE except the globals in
 // src/internal/worker/patch-globals.ts. It ships verbatim outside src because
 // tsc would rewrite it as a module. Keeping it transport-free lets Neem
 // deliver patches over worker parent ports.
@@ -12,8 +12,16 @@
  * @import { PatchClientResult } from '../src/internal/worker/protocol.ts'
  */
 ;(() => {
-  // @ts-expect-error DevRuntime is declared by the DevEngine prelude this client is injected beside.
-  const BaseRuntime = /** @type {DevRuntimeConstructor} */ (DevRuntime)
+  // The worker entry imports Rolldown's DevRuntime class before the artifact,
+  // since Rolldown no longer puts it in the runtime chunk.
+  const BaseRuntime = /** @type {DevRuntimeConstructor | undefined} */ (
+    /** @type {PatchGlobal} */ (globalThis).__neem_dev_runtime__
+  )
+  if (!BaseRuntime) {
+    throw new Error(
+      'Neem patch client loaded before the DevRuntime class. Development output runs only under neem dev; use neem build for neem start.',
+    )
+  }
 
   class NeemHotContext {
     /**

@@ -26,6 +26,7 @@ afterEach(() => {
   delete testGlobal.__neem_patches__
   delete testGlobal.__neem_patch_client_id__
   delete testGlobal.__neem_patch_guard__
+  delete testGlobal.__neem_dev_runtime__
 })
 
 // Models what the client needs from Rolldown's DevRuntime: the initial bundle
@@ -283,11 +284,9 @@ describe('patch client', () => {
 
 function install() {
   testGlobal.__neem_patch_client_id__ = 'api:0'
-  // The prelude declares DevRuntime in the scope the client source runs in.
-  const evaluate = runInThisContext(
-    `(DevRuntime) => {\n${NEEM_DEV_RUNTIME}\n}`,
-  ) as (runtime: typeof StubDevRuntime) => void
-  evaluate(StubDevRuntime)
+  // The worker entry sets the real DevRuntime class; the stub stands in here.
+  testGlobal.__neem_dev_runtime__ = StubDevRuntime
+  runInThisContext(NEEM_DEV_RUNTIME)
   const client = testGlobal.__neem_patches__ as PatchClient
   const runtime = testGlobal.__rolldown_runtime__!
   expect(client.clientId).toBe('api:0')

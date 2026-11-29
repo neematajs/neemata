@@ -1,5 +1,5 @@
 /**
- * Types for patch-client.js. Rolldown's DevEngine prelude declares the
+ * Types for patch-client.js. `rolldown/experimental/runtime` exports the
  * `DevRuntime` class the client extends; these are the members it relies on.
  */
 export type DevRuntimeBase = {
