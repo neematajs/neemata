@@ -63,7 +63,14 @@ const load = Effect.gen(function* () {
     { artifactId: data.artifact.id, file: data.artifact.file },
     'Neem runtime worker initializing',
   )
-  // The DevEngine prelude reads these while the artifact evaluates.
+  const devRuntimeUrl = data.devRuntimeUrl
+  if (devRuntimeUrl) {
+    const runtimeModule = yield* attempt(
+      () => import(devRuntimeUrl) as Promise<{ DevRuntime: unknown }>,
+    )
+    patchGlobal.__neem_dev_runtime__ = runtimeModule.DevRuntime
+  }
+  // The patch client reads these while the artifact evaluates.
   patchGlobal.__neem_patch_client_id__ = data.patchClientId
   patchGlobal.__neem_patch_guard__ = () => runtime.refusal()
   patchGlobal.__neem_accept_worker__ = acceptWorker

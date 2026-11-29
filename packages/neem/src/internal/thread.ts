@@ -365,6 +365,10 @@ export class Thread {
       logger: snapshot.manifest.config.logger,
       port: this.transferPort,
       patchClientId: this.id,
+      devRuntimeUrl:
+        snapshot.mode === 'development'
+          ? import.meta.resolve('rolldown/experimental/runtime')
+          : undefined,
     }
   }
 

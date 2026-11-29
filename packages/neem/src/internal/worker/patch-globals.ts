@@ -4,11 +4,14 @@ import type { PatchClientResult } from './protocol.ts'
 /**
  * The globals shared by the worker entry and the patch client Rolldown
  * injects into development worker artifacts (lib/patch-client.js). The
- * entry sets the client id, guard and accept hook before importing the
- * artifact; the client installs `__neem_patches__` while the artifact
- * evaluates.
+ * entry sets the DevRuntime class, client id, guard and accept hook before
+ * importing the artifact; the client installs `__neem_patches__` while the
+ * artifact evaluates.
  */
 export type PatchGlobal = typeof globalThis & {
+  // Rolldown's DevRuntime class from `rolldown/experimental/runtime`, which
+  // the client extends. Typed by lib/patch-client-types.d.ts.
+  __neem_dev_runtime__?: unknown
   __neem_patch_client_id__?: string
   // Called before the client disposes anything: a reason refuses the patch
   // while the running generation is still intact.

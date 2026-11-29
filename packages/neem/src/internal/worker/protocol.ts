@@ -13,6 +13,11 @@ export type RuntimeWorkerData = {
   outDir: string
   logger?: ManifestLogger
   port: MessagePort
+  // Development only: the `rolldown/experimental/runtime` module, which
+  // declares the DevRuntime class the patch client extends. The host resolves
+  // it because the worker entry is bundled into outDir, where Rolldown may not
+  // be resolvable.
+  devRuntimeUrl?: string
 }
 
 /**
