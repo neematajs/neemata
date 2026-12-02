@@ -27,7 +27,7 @@ removed. Change imports from that package to `@nmtjs/neem`, including `/host`,
 and replace the `neem-effect` executable with `neem`. The Promise facade is now
 named `HostController`. Remove old build output and run `neem build` again:
 manifest schema version 4 is deliberately rejected, since its bundled worker
-transport is incompatible with this host. Fresh builds use version 5.
+transport is incompatible with this host.
 
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
@@ -213,8 +213,10 @@ Effect Schema validates manifests, runtime upstreams, and RPC envelopes. Normal
 RPC failures use Effect's error codec; opaque application values retain structured
 clone support (including Maps, BigInts, and typed arrays). Diagnostics therefore
 use Effect's schema errors instead of Zod's. The compiler writes manifest
-schema version 5. Builds from the previous host must be rebuilt before
-starting them with this version.
+schema version 6. Output of an earlier version must be rebuilt before starting
+it with this version: version 5 bundles worker entries that expect a stop
+budget where the host now sends a deadline, and version 4 is from the previous
+host.
 
 Effect Config resolves runtime environment overrides and host settings. Invalid
 `NEEM_HOST_RUNNER_REQUEST_TIMEOUT_MS` values now fail startup instead of accepting

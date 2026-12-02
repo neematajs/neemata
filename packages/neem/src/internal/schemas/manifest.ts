@@ -4,7 +4,10 @@ import * as Schema from 'effect/Schema'
 
 import type { Manifest } from '../manifest/manifest.ts'
 
-export const NEEM_MANIFEST_SCHEMA_VERSION = 5
+// Raised with the manifest's shape, and with the protocol between the host and
+// the worker and runner entries: those are bundled into the output, so output
+// built for another protocol must be rebuilt rather than started.
+export const NEEM_MANIFEST_SCHEMA_VERSION = 6
 
 // Strict objects throughout: the manifest is written and read by the same
 // schema version, so unknown keys mean corruption, not forward compatibility.

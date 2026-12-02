@@ -45,7 +45,7 @@ export function createSupervisor(options: {
   hostStop?: 'hang'
 }) {
   const manifest: Manifest = {
-    schemaVersion: 5,
+    schemaVersion: 6,
     runtime: {
       entry: 'start.js',
       start: artifact('start', '../../../../src/internal/standalone/entry.ts'),
