@@ -1335,16 +1335,18 @@ mod tests {
         proxy.lock().unwrap().pools[&key].config.lb.clone()
     }
 
-    /// A local port nothing listens on, so a probe of it is refused.
-    fn closed_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
+    /// Two different local ports nothing listens on, so a probe of either is refused.
+    fn closed_ports() -> (u16, u16) {
+        // Both are held until both are known: a port closed first could be handed out again.
+        let listeners = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+        let [first, second] = listeners.map(|listener| listener.local_addr().unwrap().port());
+        (first, second)
     }
 
     #[tokio::test]
     async fn an_upstream_marked_down_stays_down_when_its_pool_gains_another() {
         let proxy = stopped_proxy();
-        let (down, added) = (closed_port(), closed_port());
+        let (down, added) = closed_ports();
         assert!(
             change_upstreams(&proxy, |upstreams| {
                 upstreams.insert(upstream(TransportKind::Http1, "127.0.0.1", down));

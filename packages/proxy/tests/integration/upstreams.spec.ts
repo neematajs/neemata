@@ -458,27 +458,36 @@ describe('retry after a refused connect', () => {
   })
 
   it('retries a refused connect once, not until some upstream answers', async () => {
-    const upstreams = await Promise.all([
-      startUpstream('alive'),
-      startUpstream('dying-1'),
-      startUpstream('dying-2'),
-    ])
-    // Probed healthy at start, then no probe notices two of them dying.
+    // Round robin takes the upstreams in port order, so the roles follow it.
+    const [dyingFirst, alive, dyingLast] = (
+      await Promise.all([
+        startUpstream('a'),
+        startUpstream('b'),
+        startUpstream('c'),
+      ])
+    ).sort((a, b) => a.port - b.port)
     const proxy = await startProxy({ healthCheckIntervalMs: 60_000 })
-    for (const u of upstreams) await proxy.addUpstream('app', u.upstream())
+    for (const u of [dyingFirst, alive, dyingLast]) {
+      await proxy.addUpstream('app', u.upstream())
+    }
     await proxy.start()
     const port = proxy.address()!.port
-    expect((await httpGet(port, '/')).status).toBe(200)
+    // Probed healthy at start; after that no probe notices two of them dying.
+    await waitFor(
+      async () => Math.min(dyingFirst.connections, dyingLast.connections),
+      (n) => n > 0,
+    )
+    await dyingFirst.stop()
+    await dyingLast.stop()
 
-    await upstreams[1].stop()
-    await upstreams[2].stop()
-
-    // Round robin takes the three in turn, so some request starts on one dead
-    // upstream and is retried on the other; it must not go on to the third.
-    const statuses: number[] = []
-    for (let i = 0; i < 6; i++) statuses.push((await httpGet(port, '/')).status)
-    expect(statuses).toContain(502)
-    expect(statuses.filter((s) => s !== 502 && s !== 200)).toEqual([])
+    // Refused by the first and retried on the second.
+    expect(await httpGet(port, '/')).toMatchObject({
+      status: 200,
+      body: alive.name,
+    })
+    // Refused by the third and retried on the first, which refuses too: the
+    // request is not retried again on the second.
+    expect((await httpGet(port, '/')).status).toBe(502)
   })
 
   it('retries on the pool that replaced the one the first connect used', async () => {
