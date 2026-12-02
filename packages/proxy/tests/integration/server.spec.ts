@@ -406,6 +406,43 @@ describe('Proxy wiring', () => {
     }
   })
 
+  it('does not look stopped until a stop() that cancelled a start is done', async () => {
+    const proxy = new NeemataProxy({
+      listen: '127.0.0.1:0',
+      applications: [{ name: 'app', routing: { type: 'default' } }],
+    })
+    const upstream = (port: number) =>
+      ({
+        type: 'port',
+        transport: 'http',
+        secure: false,
+        hostname: 'localhost',
+        port,
+      }) as const
+
+    for (let i = 0; i < 10; i++) {
+      const cancelled = proxy.start().catch(() => {})
+      // Membership changes run one at a time and in order, so these hold the
+      // stop back after the start it cancelled has given up.
+      const changes = Array.from({ length: 16 }, (_, n) =>
+        proxy.addUpstream('app', upstream(40_000 + n)),
+      )
+      const stopping = proxy.stop()
+      await cancelled
+
+      // To a second caller the proxy is still stopping: this resolves with
+      // the first stop, so the start after it is not shut down by that stop.
+      await proxy.stop()
+      await proxy.start()
+      await stopping
+      expect(proxy.address()).not.toBeNull()
+
+      await Promise.all(changes)
+      await proxy.stop()
+      await proxy.setUpstreams([])
+    }
+  })
+
   it('concurrent stop() callers resolve after the listener is released', async () => {
     const port = await getFreePort()
     const proxy = new NeemataProxy({

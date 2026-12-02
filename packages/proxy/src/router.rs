@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +15,7 @@ use http::header;
 use http::{StatusCode, Uri};
 use pingora::http::RequestHeader;
 use pingora::http::ResponseHeader;
-use pingora::lb::{Backend, LoadBalancer, selection::RoundRobin};
+use pingora::lb::{LoadBalancer, selection::RoundRobin};
 use pingora::protocols::http::ServerSession;
 use pingora::protocols::l4::socket::SocketAddr as PeerAddr;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
@@ -95,7 +96,7 @@ struct AffinityMapKey {
 
 #[derive(Debug, Clone)]
 struct AffinityEntry {
-    backend: String,
+    backend: SocketAddr,
     expires_at: Instant,
 }
 
@@ -296,7 +297,6 @@ pub struct RouterCtx {
     pub is_upgrade: bool,
     /// Cached pool resolution from request_filter to avoid re-lookup in upstream_peer.
     pub resolved_pool: Option<ResolvedPool>,
-    pub selected_transport: Option<lb::TransportKind>,
     pub affinity_key: Option<String>,
     pub should_set_cookie: bool,
     /// The backend whose connect failed; set once, when the request is retried.
@@ -424,10 +424,6 @@ impl ProxyHttp for SharedRouter {
             ));
         }
 
-        if let Some(resolved) = ctx.resolved_pool.as_ref() {
-            ctx.selected_transport = Some(resolved.transport);
-        }
-
         Ok(false)
     }
 
@@ -478,10 +474,9 @@ impl ProxyHttp for SharedRouter {
         // The pool's load balancer is long-lived, so this sees current membership and health.
         let mapped = sticky_target.and_then(|(sticky, app_name, affinity_key)| {
             sticky.lookup(app_name, resolved.transport, affinity_key, |addr| {
-                Backend::new(addr).is_ok_and(|backend| {
-                    resolved.lb.backends().ready(&backend)
-                        && failed_peer.is_none_or(|failed| backend.addr != *failed)
-                })
+                let backend = lb::backend(addr);
+                let ready = resolved.lb.backends().ready(&backend);
+                usable(&backend.addr, ready, failed_peer)
             })
         });
 
@@ -501,15 +496,14 @@ impl ProxyHttp for SharedRouter {
                 ));
             };
 
-            let selected = backend.addr.to_string();
             if let Some((sticky, app_name, affinity_key)) = sticky_target {
-                sticky.bind(app_name, resolved.transport, affinity_key, selected.clone());
+                sticky.bind(app_name, resolved.transport, affinity_key, backend);
             }
-            selected
+            backend
         };
 
         let mut peer = HttpPeer::new(
-            selected_addr.as_str(),
+            selected_addr,
             resolved.secure,
             resolved.verify_hostname.clone(),
         );
@@ -583,13 +577,15 @@ impl ProxyHttp for SharedRouter {
         ctx: &mut Self::CTX,
         mut e: Box<Error>,
     ) -> Box<Error> {
-        if let (Some(sticky), Some(app_name), Some(transport), Some(affinity_key)) = (
+        // The pool this attempt selected from: a retry may have been routed to another
+        // transport than the first attempt.
+        if let (Some(sticky), Some(app_name), Some(resolved), Some(affinity_key)) = (
             self.router.sticky.as_ref(),
             ctx.app_name.as_deref(),
-            ctx.selected_transport,
+            ctx.resolved_pool.as_ref(),
             ctx.affinity_key.as_deref(),
         ) {
-            sticky.remove(app_name, transport, affinity_key);
+            sticky.unbind(app_name, resolved.transport, affinity_key, peer.address());
         }
 
         // Nothing reached the upstream, so any request, whatever its method or body, can be
@@ -637,6 +633,12 @@ impl ProxyHttp for SharedRouter {
     }
 }
 
+/// Whether a request may go to the pool member at `addr`: it is healthy, and a retry never
+/// goes back to the upstream whose connect just failed.
+fn usable(addr: &PeerAddr, ready: bool, failed_peer: Option<&PeerAddr>) -> bool {
+    ready && failed_peer.is_none_or(|failed| addr != failed)
+}
+
 /// Selects a healthy backend other than `failed_peer`, finding one whenever one exists.
 /// Round robin alone cannot promise that: it stops after a number of steps, and concurrent
 /// selections share its position, so a selection's steps can land on the same members twice
@@ -645,18 +647,20 @@ fn select_backend(
     lb: &LoadBalancer<RoundRobin>,
     key: &[u8],
     failed_peer: Option<&PeerAddr>,
-) -> Option<Backend> {
-    let usable = |backend: &Backend, ready: bool| {
-        ready && failed_peer.is_none_or(|failed| backend.addr != *failed)
-    };
+) -> Option<SocketAddr> {
     let backends = lb.backends();
     let members = backends.get_backend();
-    lb.select_with(key, members.len(), usable).or_else(|| {
+    lb.select_with(key, members.len(), |backend, ready| {
+        usable(&backend.addr, ready, failed_peer)
+    })
+    .or_else(|| {
         members
             .iter()
-            .find(|backend| usable(backend, backends.ready(backend)))
+            .find(|backend| usable(&backend.addr, backends.ready(backend), failed_peer))
             .cloned()
     })
+    // Pools hold only the addresses `lb::Members::set` was given.
+    .and_then(|backend| backend.addr.as_inet().copied())
 }
 
 /// Retrying a failed connect with no other backend left keeps the 502.
@@ -674,8 +678,8 @@ impl StickySessionState {
         app_name: &str,
         transport: lb::TransportKind,
         affinity_key: &str,
-        is_usable: impl Fn(&str) -> bool,
-    ) -> Option<String> {
+        is_usable: impl Fn(SocketAddr) -> bool,
+    ) -> Option<SocketAddr> {
         let now = Instant::now();
         let key = AffinityMapKey {
             app_name: app_name.to_string(),
@@ -692,9 +696,9 @@ impl StickySessionState {
         let mut entries = shard.entries.lock().ok()?;
 
         match entries.get_mut(&key) {
-            Some(entry) if entry.expires_at > now && is_usable(&entry.backend) => {
+            Some(entry) if entry.expires_at > now && is_usable(entry.backend) => {
                 entry.expires_at = now + self.config.ttl;
-                Some(entry.backend.clone())
+                Some(entry.backend)
             }
             Some(_) => {
                 entries.remove(&key);
@@ -709,7 +713,7 @@ impl StickySessionState {
         app_name: &str,
         transport: lb::TransportKind,
         affinity_key: &str,
-        backend: String,
+        backend: SocketAddr,
     ) {
         let key = AffinityMapKey {
             app_name: app_name.to_string(),
@@ -742,7 +746,16 @@ impl StickySessionState {
         self.cleanup_global(now);
     }
 
-    fn remove(&self, app_name: &str, transport: lb::TransportKind, affinity_key: &str) {
+    /// Drops the mapping to `failed`, the upstream a connect just failed to. A mapping that
+    /// already points elsewhere stays: another request of the same client got there first and
+    /// bound an upstream that works.
+    fn unbind(
+        &self,
+        app_name: &str,
+        transport: lb::TransportKind,
+        affinity_key: &str,
+        failed: &PeerAddr,
+    ) {
         let key = AffinityMapKey {
             app_name: app_name.to_string(),
             transport,
@@ -754,7 +767,12 @@ impl StickySessionState {
         let Ok(mut entries) = shard.entries.lock() else {
             return;
         };
-        entries.remove(&key);
+        if entries
+            .get(&key)
+            .is_some_and(|entry| failed.as_inet() == Some(&entry.backend))
+        {
+            entries.remove(&key);
+        }
     }
 
     fn generate_affinity_key(&self) -> String {
@@ -1284,6 +1302,7 @@ fn strip_port_str(host: &str) -> &str {
 #[doc(hidden)]
 pub mod bench {
     use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::time::Duration;
 
     pub use super::RouterConfig;
@@ -1292,16 +1311,16 @@ pub mod bench {
     use std::sync::Mutex;
     use std::sync::atomic::AtomicU64;
 
+    const BACKEND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
+
     pub struct BenchStickySessions {
         state: StickySessionState,
-        allowed_backends: HashSet<String>,
+        allowed_backends: HashSet<SocketAddr>,
     }
 
     impl BenchStickySessions {
         pub fn new(max_entries: usize) -> Self {
-            let backend = "127.0.0.1:3000".to_string();
-            let mut allowed_backends = HashSet::new();
-            allowed_backends.insert(backend);
+            let allowed_backends = HashSet::from([BACKEND]);
 
             Self {
                 state: StickySessionState {
@@ -1326,18 +1345,14 @@ pub mod bench {
         }
 
         pub fn bind(&self, affinity_key: &str) {
-            self.state.bind(
-                "app",
-                lb::TransportKind::Http1,
-                affinity_key,
-                "127.0.0.1:3000".to_string(),
-            );
+            self.state
+                .bind("app", lb::TransportKind::Http1, affinity_key, BACKEND);
         }
 
-        pub fn lookup(&self, affinity_key: &str) -> Option<String> {
+        pub fn lookup(&self, affinity_key: &str) -> Option<SocketAddr> {
             self.state
                 .lookup("app", lb::TransportKind::Http1, affinity_key, |backend| {
-                    self.allowed_backends.contains(backend)
+                    self.allowed_backends.contains(&backend)
                 })
         }
 
@@ -1449,9 +1464,51 @@ mod tests {
         // Round robin starts each selection one member further, so nine selections start from
         // every member once.
         for _ in 0..addrs.len() {
-            let selected = select_backend(&pool, b"", None).map(|b| b.addr);
-            assert_eq!(selected, Some(PeerAddr::Inet(healthy)));
+            assert_eq!(select_backend(&pool, b"", None), Some(healthy));
         }
+    }
+
+    #[tokio::test]
+    async fn a_retry_never_selects_the_upstream_whose_connect_failed() {
+        let failed = SocketAddr::from(([127, 0, 0, 1], 1));
+        let other = SocketAddr::from(([127, 0, 0, 1], 2));
+        let members = lb::Members::default();
+        members.set(&BTreeSet::from([failed, other]));
+        let pool = lb::new_round_robin_lb(members);
+        // Both are healthy: nothing but the exclusion keeps a retry off the failed one.
+        pool.update().await.unwrap();
+
+        // Round robin alternates, so four selections start from each member twice.
+        for _ in 0..4 {
+            let selected = select_backend(&pool, b"", Some(&PeerAddr::Inet(failed)));
+            assert_eq!(selected, Some(other));
+        }
+    }
+
+    #[test]
+    fn a_failed_connect_drops_only_the_mapping_to_that_upstream() {
+        let state = sticky_state(8);
+        let failed = SocketAddr::from(([127, 0, 0, 1], 1));
+        let other = SocketAddr::from(([127, 0, 0, 1], 2));
+        let mapped = || state.lookup("app", TransportKind::Http1, "client", |_| true);
+
+        // Another request of this client already moved it to an upstream that works.
+        state.bind("app", TransportKind::Http1, "client", other);
+        state.unbind(
+            "app",
+            TransportKind::Http1,
+            "client",
+            &PeerAddr::Inet(failed),
+        );
+        assert_eq!(mapped(), Some(other));
+
+        state.unbind(
+            "app",
+            TransportKind::Http1,
+            "client",
+            &PeerAddr::Inet(other),
+        );
+        assert_eq!(mapped(), None);
     }
 
     #[tokio::test]
@@ -1725,7 +1782,7 @@ mod tests {
         entries.insert(
             key,
             AffinityEntry {
-                backend: backend.to_string(),
+                backend: backend.parse().expect("socket address"),
                 expires_at,
             },
         );

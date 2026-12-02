@@ -400,6 +400,19 @@ describe('sticky sessions and upstream health', () => {
 
     // The new mapping sticks.
     expect((await sticky()).body).toBe(moved.body)
+
+    // Also once the old upstream is back in rotation: a pool that gains an
+    // upstream is probed, and other clients reach it again.
+    const fourth = await startUpstream('fourth')
+    await proxy.addUpstream('app', fourth.upstream())
+    await waitFor(
+      async () => {
+        await httpGet(port, '/')
+        return mapped.requests
+      },
+      (n) => n > requestsBefore,
+    )
+    expect((await sticky()).body).toBe(moved.body)
   })
 })
 
@@ -442,6 +455,30 @@ describe('retry after a refused connect', () => {
     })
     expect(res.status).toBe(502)
     expect(res.body).toBe('Upstream request failed\n')
+  })
+
+  it('retries a refused connect once, not until some upstream answers', async () => {
+    const upstreams = await Promise.all([
+      startUpstream('alive'),
+      startUpstream('dying-1'),
+      startUpstream('dying-2'),
+    ])
+    // Probed healthy at start, then no probe notices two of them dying.
+    const proxy = await startProxy({ healthCheckIntervalMs: 60_000 })
+    for (const u of upstreams) await proxy.addUpstream('app', u.upstream())
+    await proxy.start()
+    const port = proxy.address()!.port
+    expect((await httpGet(port, '/')).status).toBe(200)
+
+    await upstreams[1].stop()
+    await upstreams[2].stop()
+
+    // Round robin takes the three in turn, so some request starts on one dead
+    // upstream and is retried on the other; it must not go on to the third.
+    const statuses: number[] = []
+    for (let i = 0; i < 6; i++) statuses.push((await httpGet(port, '/')).status)
+    expect(statuses).toContain(502)
+    expect(statuses.filter((s) => s !== 502 && s !== 200)).toEqual([])
   })
 
   it('retries on the pool that replaced the one the first connect used', async () => {

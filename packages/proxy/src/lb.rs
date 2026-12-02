@@ -29,15 +29,18 @@ pub struct Members(Arc<ArcSwap<BTreeSet<Backend>>>);
 
 impl Members {
     pub fn set(&self, addrs: &BTreeSet<SocketAddr>) {
-        let backends = addrs
-            .iter()
-            .map(|addr| Backend {
-                addr: PeerAddr::Inet(*addr),
-                weight: 1,
-                ext: http::Extensions::new(),
-            })
-            .collect();
+        let backends = addrs.iter().copied().map(backend).collect();
         self.0.store(Arc::new(backends));
+    }
+}
+
+/// The pool member at `addr`. Pingora identifies a backend by address and weight, so this is
+/// also how to ask a pool about one of its members.
+pub fn backend(addr: SocketAddr) -> Backend {
+    Backend {
+        addr: PeerAddr::Inet(addr),
+        weight: 1,
+        ext: http::Extensions::new(),
     }
 }
 

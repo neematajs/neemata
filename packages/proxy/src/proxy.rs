@@ -71,6 +71,18 @@ struct ProxyInner {
     pools: HashMap<(String, lb::TransportKind), AppPool>,
 }
 
+impl ProxyInner {
+    /// Ends a start that failed or was cancelled. A `stop()` that came in meanwhile ends the
+    /// stop itself: until it has, the proxy must not look stopped to another caller, who could
+    /// start it again only for that stop to shut it down.
+    fn abandon_start(&mut self) {
+        if self.state == ProxyState::Starting {
+            self.state = ProxyState::Stopped;
+        }
+        self.listen_address = None;
+    }
+}
+
 /// An application's upstreams and the addresses each resolved to when it was added.
 type AppUpstreams = HashMap<PortUpstream, Vec<SocketAddr>>;
 
@@ -308,8 +320,7 @@ impl Proxy {
                 Ok(resources) => resources,
                 Err(err) => {
                     if let Ok(mut guard) = inner.lock() {
-                        guard.state = ProxyState::Stopped;
-                        guard.listen_address = None;
+                        guard.abandon_start();
                         if let Some(notifier) = guard.start_notifier.take() {
                             let _ = notifier.send(StartStatus::Ready(Err(err.message.clone())));
                         }
@@ -422,14 +433,13 @@ impl Proxy {
             };
 
             if start_result.is_err() {
-                // Still under `update_lock`, which the cancelling `stop()` waits for: it must
-                // not resolve, and let a new start begin, before this cleanup is done.
+                // Still under `update_lock`, which the cancelling `stop()` waits for, so this
+                // cleanup is done before that stop resolves.
                 server.stop_all().await;
-                let mut guard = inner
+                inner
                     .lock()
-                    .map_err(|_| napi::Error::from_reason("Proxy mutex poisoned"))?;
-                guard.state = ProxyState::Stopped;
-                guard.listen_address = None;
+                    .map_err(|_| napi::Error::from_reason("Proxy mutex poisoned"))?
+                    .abandon_start();
                 return Err(napi::Error::from_reason(
                     "Proxy start was cancelled while stopping",
                 ));
@@ -1225,10 +1235,164 @@ async fn new_pool(
 
 #[cfg(test)]
 mod tests {
-    use super::{AppUpstreams, PortUpstream, pool_members};
-    use crate::lb::TransportKind;
-    use std::collections::BTreeSet;
-    use std::net::SocketAddr;
+    use super::{
+        AppUpstreams, PortUpstream, ProxyInner, ProxyState, apply_upstreams, build_router_config,
+        pool_members,
+    };
+    use crate::lb::{self, TransportKind};
+    use crate::{options, router, server};
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    use std::net::{SocketAddr, TcpListener};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// A stopped proxy with one application, `app`, and no upstreams.
+    fn stopped_proxy() -> Mutex<ProxyInner> {
+        let limits = options::ProxyLimitsOptionsParsed {
+            checks: Vec::new(),
+            max_request_body_bytes: None,
+        };
+        let timeouts = options::ProxyTimeoutOptionsParsed {
+            downstream_header_timeout_ms: 10_000,
+            downstream_body_idle_timeout_ms: 60_000,
+            upstream_connect_timeout_ms: 5_000,
+            upstream_read_timeout_ms: 60_000,
+            upstream_write_timeout_ms: 60_000,
+            downstream_keep_alive_timeout_seconds: 75,
+        };
+        let options = options::ProxyOptionsParsed {
+            listen: "127.0.0.1:0".to_string(),
+            tls: None,
+            applications: vec![options::ApplicationOptionsParsed {
+                name: "app".to_string(),
+                routing: options::ApplicationRoutingParsed::Default,
+                sni: None,
+                max_request_body_bytes: None,
+            }],
+            threads: 1,
+            health_check_interval_ms: 5_000,
+            sticky_sessions: options::StickySessionOptionsParsed {
+                enabled: false,
+                cookie_name: "nmt_affinity".to_string(),
+                header_name: "x-nmt-affinity-key".to_string(),
+                ttl_ms: 600_000,
+                max_entries: 20_000,
+            },
+            limits: limits.clone(),
+            timeouts: timeouts.clone(),
+            health: None,
+        };
+        let router = Arc::new(router::Router::new(
+            router::RouterConfig::default(),
+            router::StickySessionConfig {
+                enabled: false,
+                cookie_name: options.sticky_sessions.cookie_name.clone(),
+                header_name: options.sticky_sessions.header_name.clone(),
+                ttl: Duration::from_secs(600),
+                max_entries: options.sticky_sessions.max_entries,
+                cookie_secure: false,
+            },
+            limits,
+            timeouts,
+            None,
+        ));
+        let inner = ProxyInner {
+            options,
+            state: ProxyState::Stopped,
+            listen_address: None,
+            start_notifier: None,
+            stop_notifier: None,
+            server: server::Server::new(),
+            router,
+            upstreams_by_app: HashMap::from([("app".to_string(), AppUpstreams::new())]),
+            pools: HashMap::new(),
+        };
+        inner
+            .router
+            .update(build_router_config(&inner.options, &inner.pools));
+        Mutex::new(inner)
+    }
+
+    /// Changes the upstreams of `app` the way `addUpstream()` and `removeUpstream()` do.
+    async fn change_upstreams(
+        proxy: &Mutex<ProxyInner>,
+        change: impl FnOnce(&mut HashSet<PortUpstream>),
+    ) -> bool {
+        let runtime = tokio::runtime::Handle::current();
+        let applied = apply_upstreams(proxy, &runtime, |current| {
+            let mut next = current["app"].keys().cloned().collect();
+            change(&mut next);
+            Ok(HashMap::from([("app".to_string(), next)]))
+        })
+        .await;
+        matches!(applied, Ok(Ok(())))
+    }
+
+    fn http1_pool(
+        proxy: &Mutex<ProxyInner>,
+    ) -> Arc<pingora::lb::LoadBalancer<pingora::lb::selection::RoundRobin>> {
+        let key = ("app".to_string(), TransportKind::Http1);
+        proxy.lock().unwrap().pools[&key].config.lb.clone()
+    }
+
+    /// A local port nothing listens on, so a probe of it is refused.
+    fn closed_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn an_upstream_marked_down_stays_down_when_its_pool_gains_another() {
+        let proxy = stopped_proxy();
+        let (down, added) = (closed_port(), closed_port());
+        assert!(
+            change_upstreams(&proxy, |upstreams| {
+                upstreams.insert(upstream(TransportKind::Http1, "127.0.0.1", down));
+            })
+            .await
+        );
+        let pool = http1_pool(&proxy);
+        pool.backends().run_health_check(false).await;
+        assert!(!pool.backends().ready(&lb::backend(addr(down))));
+
+        assert!(
+            change_upstreams(&proxy, |upstreams| {
+                upstreams.insert(upstream(TransportKind::Http1, "127.0.0.1", added));
+            })
+            .await
+        );
+
+        let pool = http1_pool(&proxy);
+        assert!(!pool.backends().ready(&lb::backend(addr(down))));
+        // Not probed yet: a new upstream starts healthy.
+        assert!(pool.backends().ready(&lb::backend(addr(added))));
+    }
+
+    #[tokio::test]
+    async fn an_upstream_that_stays_is_not_resolved_again() {
+        let proxy = stopped_proxy();
+        // `.invalid` never resolves, so this upstream can only stay if it is not looked up.
+        let kept = upstream(TransportKind::Http1, "kept.invalid", 3000);
+        proxy
+            .lock()
+            .unwrap()
+            .upstreams_by_app
+            .get_mut("app")
+            .unwrap()
+            .insert(kept.clone(), vec![addr(3000)]);
+
+        assert!(
+            change_upstreams(&proxy, |upstreams| {
+                upstreams.insert(upstream(TransportKind::Http1, "127.0.0.1", 3001));
+            })
+            .await
+        );
+
+        assert_eq!(
+            proxy.lock().unwrap().upstreams_by_app["app"][&kept],
+            vec![addr(3000)]
+        );
+    }
 
     fn upstream(transport: TransportKind, hostname: &str, port: u16) -> PortUpstream {
         PortUpstream {
