@@ -1,6 +1,10 @@
 import type { MessagePort } from 'node:worker_threads'
 
-import type { NeemMode, NeemResolvedArtifact } from '../../shared/types.ts'
+import type {
+  NeemMode,
+  NeemResolvedArtifact,
+  NeemRuntimeUpstream,
+} from '../../shared/types.ts'
 import type { ManifestLogger } from '../manifest/manifest.ts'
 
 export type RuntimeWorkerData = {
@@ -36,4 +40,9 @@ export type PatchClientResult = PatchOutcome & {
   delivered: boolean
 }
 
-export type WorkerPatchResult = PatchClientResult & { patches: number }
+// An applied patch may have replaced the generation, so it reports what the
+// thread serves now.
+export type WorkerPatchResult = PatchClientResult & { patches: number } & (
+    | { outcome: 'applied'; upstreams: readonly NeemRuntimeUpstream[] }
+    | { outcome: 'rejected' | 'unavailable' }
+  )

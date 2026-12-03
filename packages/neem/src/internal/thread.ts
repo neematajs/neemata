@@ -268,6 +268,10 @@ export class Thread {
       Effect.tap((result) =>
         Effect.sync(() => {
           this.patches = result.patches
+          // A worker that failed or began stopping meanwhile advertises none.
+          if (result.outcome === 'applied' && this.state === 'ready') {
+            this.upstreams = result.upstreams
+          }
         }),
       ),
     )

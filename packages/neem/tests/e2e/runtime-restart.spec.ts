@@ -7,11 +7,13 @@ import type { SpawnedNeem } from './support/e2e.ts'
 import {
   createNeemFixture,
   editWorkerFile,
+  getDistinctFreePorts,
   readRuntimeEvents,
   spawnNeem,
   updateFileAtomically,
   waitFor,
   waitForPatchClients,
+  writeFileAtomically,
 } from './support/e2e.ts'
 
 describe('Neem runtime restart', () => {
@@ -74,38 +76,66 @@ describe('Neem runtime restart', () => {
     ).toHaveLength(0)
   }, 60_000)
 
-  it('restarts both threads from fresh output when upstreams change', async () => {
+  it('routes to the ports a patched generation bound, without restarting its threads', async () => {
     const fixture = await createFixture()
-    const neem = await startWithPatchClients(fixture)
-    const initial = await generations(fixture, neem, 'v1', 1)
-
+    const [serverPort] = await getDistinctFreePorts(1)
+    await replaceInFile(fixture.valueFile, 'upstream: false', 'upstream: true')
     await replaceInFile(
-      fixture.valueFile,
-      "marker: 'v1', upstream: false",
-      "marker: 'v2', upstream: true",
-      neem,
+      resolve(fixture.caseDir, 'api.runtime.ts'),
+      "name: 'api',",
+      "name: 'api',\n  proxy: { routing: { type: 'default' } },",
     )
-    const fallback = await neem.waitForEvent(
-      (event) => event.event === 'runtime:patch-fallback',
-      30_000,
+    await writeFileAtomically(
+      fixture.configFile,
+      `import { defineConfig, definePlugin } from '@nmtjs/neem'
+
+export default defineConfig({
+  server: { hostname: '127.0.0.1', upstreamChecks: { interval: 50 } },
+  plugins: [
+    definePlugin({
+      name: 'hooks',
+      entry: '../../shared/support/plugin-hooks.ts',
+    }),
+  ],
+  runtimes: ['./api.runtime.ts'],
+})
+`,
     )
-    expect(fallback.reason).toContain('upstreams')
-    // The old generation stopped before the replacement reported them.
+    const neem = await startWithPatchClients(fixture, {
+      NEEM_SERVER_PORT: String(serverPort),
+    })
+    const url = `http://127.0.0.1:${serverPort}/value`
+    const first = await routedPorts(fixture, neem, url, 'v1')
+    const reloads = async () =>
+      (await readRuntimeEvents(fixture.eventsFile)).filter(
+        (event) => event.event === 'plugin-runtime-reload',
+      )
+    const reloaded = (await reloads()).length
+    const edited = neem.events().length
+
+    await editMarker(fixture, neem, 'v1', 'v2')
+    await applied(neem, 1)
+    const second = await routedPorts(fixture, neem, url, 'v2')
+    expect(second).not.toEqual(first)
+
     expect(
       neem
         .events()
-        .some((event) => event.event === 'runtime:patch-unavailable'),
-    ).toBe(true)
-    const restarted = await generations(fixture, neem, 'v2', 1)
+        .filter(
+          (event) =>
+            event.sequence > edited && event.event === 'runtime:thread-stopped',
+        ),
+    ).toHaveLength(0)
+    // Hooks that track a runtime's upstreams hear about the move, once.
+    const moved = (await reloads()).slice(reloaded)
+    expect(moved).toHaveLength(1)
     expect(
-      restarted.every(
-        (event) =>
-          !initial.some((previous) => previous.threadId === event.threadId),
+      new Set(
+        (moved[0]!.upstreams as string[]).map((upstream) =>
+          Number(new URL(upstream).port),
+        ),
       ),
-    ).toBe(true)
-    expect(
-      neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
-    ).toHaveLength(2)
+    ).toEqual(second)
   }, 60_000)
 
   it('starts the patched marker after a planner-only reload', async () => {
@@ -237,14 +267,20 @@ describe('Neem runtime restart', () => {
     await generations(fixture, neem, 'v1', 1)
     await auxStarted(fixture, 'one')
 
-    // The replacement starts slowly and then falls back on its upstreams, so
-    // the aux planner change queues behind the fallback's output refresh.
-    await replaceInFile(
-      fixture.valueFile,
-      "marker: 'v1', upstream: false, startDelayMs: 0",
-      "marker: 'v2', upstream: true, startDelayMs: 2000",
-      neem,
-    )
+    // The replacement starts slowly and then fails, so the aux planner change
+    // queues behind the output refresh of the restart that follows.
+    await editWorkerFile(neem, fixture.valueFile, (content) => {
+      const definition = "marker: 'v1', upstream: false, startDelayMs: 0"
+      const failStart = "failStart: string = 'never'"
+      expect(content).toContain(definition)
+      expect(content).toContain(failStart)
+      return content
+        .replace(
+          definition,
+          "marker: 'v2', upstream: false, startDelayMs: 2000",
+        )
+        .replace(failStart, "failStart: string = 'patched'")
+    })
     await generations(fixture, neem, 'v2', 2)
     await replaceInFile(
       resolve(fixture.caseDir, 'aux.planner.ts'),
@@ -566,6 +602,41 @@ async function generations(
     30_000,
     () => JSON.stringify(neem.events()) + '\n' + neem.stderr(),
   )
+}
+
+// Resolves with the ports the two threads serving `marker` listen on, once
+// the proxy reached both. Reads the newest two: a restart binds new ones.
+async function routedPorts(
+  fixture: { eventsFile: string },
+  neem: SpawnedNeem,
+  url: string,
+  marker: string,
+) {
+  const reached = new Set<number>()
+  let ports: number[] = []
+  let last = ''
+  await waitFor(
+    async () => {
+      ports = (await readRuntimeEvents(fixture.eventsFile))
+        .filter(
+          (event) => event.event === 'worker-bound' && event.marker === marker,
+        )
+        .slice(-2)
+        .map((event) => event.port as number)
+      const response = await fetch(url).catch(() => undefined)
+      if (!response) return false
+      const text = await response.text()
+      last = `${response.status} ${text}`
+      if (response.status !== 200) return false
+      const body = JSON.parse(text) as { marker: string; port: number }
+      if (body.marker === marker) reached.add(body.port)
+      return ports.length === 2 && ports.every((port) => reached.has(port))
+    },
+    30_000,
+    () =>
+      `reached ${[...reached]} of ${ports} for ${marker} at ${url}\nlast: ${last}\n${JSON.stringify(neem.events())}\n${neem.stderr()}`,
+  )
+  return new Set(ports)
 }
 
 async function auxStarted(fixture: { eventsFile: string }, label: string) {

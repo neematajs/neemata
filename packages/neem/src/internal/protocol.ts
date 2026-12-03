@@ -48,6 +48,7 @@ const patchResult = Schema.Union([
     outcome: Schema.Literal('applied'),
     delivered: Schema.Boolean,
     patches: Schema.Int,
+    upstreams: runtimeUpstreamsSchema,
   }),
   Schema.Struct({
     outcome: Schema.Literals(['rejected', 'unavailable']),

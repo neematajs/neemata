@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 import type { Logger } from 'pino'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
@@ -53,8 +55,8 @@ export type RuntimeSupervisorOptions = {
   /** A failure recovery could not repair. */
   onFailure: (error: Error) => void
   onRecovered: () => void
-  // Failed or released threads stopped advertising upstreams: publishes the
-  // current ones to routing, and fails when it could not.
+  // The threads' upstreams changed, by a failure, a release or a patch:
+  // publishes the current ones to routing, and fails when it could not.
   onUpstreamsChange: () => Effect.Effect<void, Error>
   // Runtime state and patches in flight feed the host's readiness.
   onStateChange: () => void
@@ -127,8 +129,8 @@ export class RuntimeSupervisor {
       name: this.name,
       // A recovering runtime has no threads for a moment and still serves nothing.
       // Neither does a patching one: a worker closes its generation before it
-      // starts the replacement, which must bind the same upstreams, so the two
-      // cannot overlap and nothing else serves the runtime meanwhile.
+      // starts the replacement, so nothing serves the runtime meanwhile, and
+      // routing may still hold the upstreams the replacement left.
       ready: this.state === 'ready' && this.patching === 0,
       state: this.state,
       pool: this.getPoolHealth(),
@@ -174,7 +176,9 @@ export class RuntimeSupervisor {
   /**
    * Applies one DevEngine update to every thread. A thread whose generation the
    * patch retired without a replacement fails as if it had crashed, so
-   * recovery restarts the runtime from the output on disk.
+   * recovery restarts the runtime from the output on disk. A replacement may
+   * serve other upstreams, such as a newly assigned port; routing follows
+   * before the runtime reports ready again.
    */
   applyPatch(updates: WorkerUpdateBatch): Effect.Effect<RuntimePatchResult> {
     return Effect.suspend(() => {
@@ -202,6 +206,8 @@ export class RuntimeSupervisor {
         )
       }
       const byId = new Map(threads.map((thread) => [thread.id, thread]))
+      const generation = this.current
+      const served = this.getUpstreams()
       const patch = Effect.forEach(
         updates,
         ({ clientId, update }): Effect.Effect<PatchOutcome> => {
@@ -226,9 +232,32 @@ export class RuntimeSupervisor {
           )
         },
         { concurrency: 'unbounded' },
-      ).pipe(Effect.map((results) => this.summarizePatch(results)))
+      ).pipe(
+        Effect.map((results) => this.summarizePatch(results)),
+        Effect.tap((summary) => {
+          // Recovery withdraws the routes of a runtime left without a
+          // generation, and a runtime replaced or stopped meanwhile published
+          // its own.
+          if (
+            summary.outcome === 'unavailable' ||
+            this.current !== generation ||
+            this.state !== 'ready' ||
+            isDeepStrictEqual(served, this.getUpstreams())
+          ) {
+            return Effect.void
+          }
+          return this.syncRoutes(
+            DeadlineClass.after(
+              lifecycleOf(this.options.snapshot).stopTimeout,
+              this.lifetime.clock,
+            ),
+            'update',
+          ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
+        }),
+      )
       // Only readiness changes: the state stays ready, so a thread the patch
-      // retires still fails into recovery.
+      // retires still fails into recovery. Routing is updated inside, so the
+      // runtime is not ready while the proxy still holds replaced upstreams.
       return Effect.acquireUseRelease(
         Effect.sync(() => this.trackPatch(1)),
         () => patch,
@@ -471,7 +500,7 @@ export class RuntimeSupervisor {
           lifecycleOf(this.options.snapshot).stopTimeout,
           this.lifetime.clock,
         ),
-      ).pipe(Effect.flatMap((error) => this.warnWithdrawal(error)))
+      ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
       yield* this.failHook(initialError)
       if (policy.attempts === 0) {
         this.options.onFailure(initialError)
@@ -536,7 +565,7 @@ export class RuntimeSupervisor {
         this.lifetime.clock,
       )
       return this.withdrawRoutes(deadline).pipe(
-        Effect.flatMap((error) => this.warnWithdrawal(error)),
+        Effect.flatMap((error) => this.warnRoutes(error)),
         Effect.andThen(generation.lifetime.close(deadline)),
         Effect.flatMap((errors) =>
           Effect.sync(() => {
@@ -555,9 +584,12 @@ export class RuntimeSupervisor {
   // Routing changes are normally instant. One stuck in native code may take
   // half of what is left at most, so the threads keep time to stop. Waiting
   // for it stays interruptible, so a stop never joins a stuck update.
-  // Resolves with why routing may still reach the threads; they stop anyway.
+  // Resolves with why routing may not match the threads; they go on anyway.
   // The update covers every runtime, so the failure may be another one's.
-  private withdrawRoutes(deadline: Deadline): Effect.Effect<Error | undefined> {
+  private syncRoutes(
+    deadline: Deadline,
+    change: 'withdrawal' | 'update',
+  ): Effect.Effect<Error | undefined> {
     return Effect.suspend(() =>
       detachedWithin(
         this.options.onUpstreamsChange(),
@@ -572,17 +604,20 @@ export class RuntimeSupervisor {
         (cause) =>
           cause &&
           new Error(
-            `Runtime [${this.name}] route withdrawal was not confirmed`,
-            {
-              cause,
-            },
+            `Runtime [${this.name}] route ${change} was not confirmed`,
+            { cause },
           ),
       ),
     )
   }
 
-  // A recovery goes on without the withdrawal; only a stop reports it.
-  private warnWithdrawal(error: Error | undefined): Effect.Effect<void> {
+  // Routing stops reaching threads that are about to stop.
+  private withdrawRoutes(deadline: Deadline): Effect.Effect<Error | undefined> {
+    return this.syncRoutes(deadline, 'withdrawal')
+  }
+
+  // A recovery or a patch goes on without the change; only a stop reports it.
+  private warnRoutes(error: Error | undefined): Effect.Effect<void> {
     return Effect.sync(() => {
       if (error) this.logger.warn({ err: error }, error.message)
     })

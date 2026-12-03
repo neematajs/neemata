@@ -9,6 +9,7 @@ import type {
   Manifest,
   ManifestArtifact,
 } from '../../../../src/internal/manifest/manifest.ts'
+import type { NeemMode } from '../../../../src/shared/types.ts'
 import type { AppWorkerData } from '../fixtures/app.worker.ts'
 import { createHostHooks } from '../../../../src/internal/hooks.ts'
 import { Deadline } from '../../../../src/internal/lifetime.ts'
@@ -43,6 +44,7 @@ export function createSupervisor(options: {
   hookTimeout?: number
   // `hang` makes the runtime host's stop never settle.
   hostStop?: 'hang'
+  mode?: NeemMode
 }) {
   const manifest: Manifest = {
     schemaVersion: 6,
@@ -75,7 +77,7 @@ export function createSupervisor(options: {
     },
   }
   const snapshot = createRuntimeSnapshot({
-    mode: 'production',
+    mode: options.mode ?? 'production',
     outDir: path('../fixtures'),
     env: {
       NEEM_EFFECT_TEST_PLAN: JSON.stringify(options.plan),

@@ -106,8 +106,8 @@ it('releases the old Effect scope when the worker artifact reloads', async () =>
   )
   await waitFor(
     async () => {
-      // Port 0 changes the upstream on replacement, causing a full recovery.
-      // An earlier v2 start can belong to the rejected, already-closed scope.
+      // Port 0 binds another port in the replacement; a fallback restart
+      // would bind yet another, so only the latest v2 start is serving.
       const latest = (await app.events()).findLast(
         (event) => event.event === 'started' && event.marker === 'effect-v2',
       )

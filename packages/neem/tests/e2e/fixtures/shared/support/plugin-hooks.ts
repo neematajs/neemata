@@ -29,6 +29,13 @@ export default definePluginHooks((ctx) => {
         upstreams: event.upstreams?.length ?? 0,
       })
     },
+    'runtime:reload'(event) {
+      record({
+        event: 'plugin-runtime-reload',
+        name: event.name,
+        upstreams: event.upstreams?.map((upstream) => upstream.url),
+      })
+    },
     'runtime:fail'(event) {
       record({
         event: 'plugin-runtime-fail',

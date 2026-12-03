@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+
 import type { Logger } from 'pino'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
@@ -255,7 +257,36 @@ export class Host {
             reason: `Runtime [${runtimeName}] is not running`,
           })
         }
-        return runtime.applyPatch(updates)
+        const served = runtime.getUpstreams()
+        return runtime.applyPatch(updates).pipe(
+          Effect.tap((result) => {
+            const upstreams = runtime.getUpstreams()
+            if (
+              // Its threads failed into recovery, which reports on its own.
+              result.outcome === 'unavailable' ||
+              runtime.getState() !== 'ready' ||
+              isDeepStrictEqual(served, upstreams)
+            ) {
+              return Effect.void
+            }
+            // Hooks learn a runtime's upstreams from its start or reload, and
+            // a patch that moved them is neither.
+            return callHook(this.hookCall(), 'runtime:reload', {
+              mode: this.snapshot.mode,
+              name: runtimeName,
+              upstreams,
+            }).pipe(
+              Effect.catch((error) =>
+                Effect.sync(() =>
+                  this.logger.warn(
+                    { err: error, runtimeName },
+                    'Neem runtime reload hook failed after a patch',
+                  ),
+                ),
+              ),
+            )
+          }),
+        )
       }),
     )
   }
