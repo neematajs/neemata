@@ -130,14 +130,17 @@ Routing belongs on each runtime's `proxy`, not on `NeemConfig.server`:
   `{ type: 'default' }`. At most one selected runtime may have the default route.
   Missing path/subdomain `name` uses the full runtime name.
 - Runtime `proxy.sni` is optional. Workers report `{ type, url }` upstreams,
-  where `type` is `'http'`, `'http2'`, or `'ws'`.
+  where `type` is `'http'`, `'http2'`, or `'ws'`. A hostname in `url` is
+  resolved once, when the upstream is first reported; a worker has to stop
+  reporting it and report it again for a DNS change to be picked up.
 - Runtime `proxy.maxRequestBodySize` overrides `limits.maxRequestBodySize` for
   that runtime. `null` lets any size through so the runtime enforces its own
   limit, e.g. for large streamed uploads.
 - Proxy errors: no matching route is 404; a matched runtime without a live
   upstream (restarting, failed, or unhealthy) is 503 with `Retry-After: 1`;
-  a failed connection to a chosen upstream is 502; an exceeded limit is 413,
-  414, or 431. These carry a `text/plain` body and echo the request `Origin` in
+  a failed connection to a chosen upstream is retried once on another healthy
+  upstream of the runtime, and is 502 when there is none or that one fails
+  too; an exceeded limit is 413, 414, or 431. These carry a `text/plain` body and echo the request `Origin` in
   CORS headers so browser clients can read them. Application responses pass
   through unchanged.
 
