@@ -5,7 +5,7 @@ allowBuilds:
   esbuild: true
 
 catalog:
-  rolldown: ^1.3.4
+  rolldown: ^1.4.0
   zod: ^4.4.3
 
 # 3 days, in minutes.
@@ -16,6 +16,8 @@ minimumReleaseAgeExclude:
   # as soon as it is published.
   - rolldown
   - '@rolldown/*'
+  # Rolldown pins this to an exact version, often one published days before it.
+  - '@oxc-project/types'
   # The stack installs proxy from npm, so a fresh release must be usable at once.
   - '@nmtjs/proxy'
   - '@nmtjs/proxy-*'
