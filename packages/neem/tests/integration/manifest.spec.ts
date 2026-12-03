@@ -24,17 +24,21 @@ import {
 import { createTempDir } from '../support/temp.ts'
 
 describe('Neem manifest', () => {
-  it('rejects pre-Effect build output before loading artifacts', async () => {
-    const outDir = await createTempDir('neem-old-manifest-')
-    const manifestFile = resolve(outDir, 'neem.manifest.json')
-    await writeFile(
-      manifestFile,
-      JSON.stringify({ ...createManifest(), schemaVersion: 4 }),
-    )
-    await expect(
-      loadRuntimeSnapshot({ mode: 'production', outDir, manifestFile }),
-    ).rejects.toThrow(/rebuild/i)
-  })
+  // 4: the pre-Effect host. 5: workers took a stop budget, not a deadline.
+  it.each([4, 5])(
+    'rejects build output of schema version %i before loading artifacts',
+    async (schemaVersion) => {
+      const outDir = await createTempDir('neem-old-manifest-')
+      const manifestFile = resolve(outDir, 'neem.manifest.json')
+      await writeFile(
+        manifestFile,
+        JSON.stringify({ ...createManifest(), schemaVersion }),
+      )
+      await expect(
+        loadRuntimeSnapshot({ mode: 'production', outDir, manifestFile }),
+      ).rejects.toThrow(/rebuild/i)
+    },
+  )
 
   it('rejects manifest paths outside the output directory', () => {
     const manifest = createManifest({
@@ -100,7 +104,7 @@ describe('Neem manifest', () => {
     )
 
     await expect(readManifest(manifestFile)).rejects.toThrow(
-      /schema version \[1\], expected \[5\]; rebuild it with `neem build`/,
+      /schema version \[1\], expected \[6\]; rebuild it with `neem build`/,
     )
   })
 

@@ -27,7 +27,7 @@ removed. Change imports from that package to `@nmtjs/neem`, including `/host`,
 and replace the `neem-effect` executable with `neem`. The Promise facade is now
 named `HostController`. Remove old build output and run `neem build` again:
 manifest schema version 4 is deliberately rejected, since its bundled worker
-transport is incompatible with this host. Fresh builds use version 5.
+transport is incompatible with this host.
 
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
@@ -187,6 +187,14 @@ host operation removes it before it can mutate the running server.
 
 Lifecycle hooks execute sequentially as Effects. Hooks may return an Effect, a
 Promise, or nothing; an interrupted hook cannot continue invoking later callbacks.
+Each dispatch (every callback of one hook) is bounded by `lifecycle.hookTimeout`
+(milliseconds, default `5000`). A start or ready hook that runs out fails its
+start; a stop or fail hook that runs out is logged and the lifecycle goes on, so
+a hung plugin cannot stall a recovery. A dispatch that runs out is interrupted:
+an Effect callback stops and later callbacks do not run, while a promise
+already returned cannot be cancelled and is only no longer waited for. A
+plugin's cleanup (`dispose` plus the resources of an Effect factory) has the
+same bound.
 Plugin acquisitions register disposal immediately, including partial startup.
 `definePluginHooks` from this package also accepts Effect factories using
 `acquireRelease`; their resources belong to a plugin scope closed within the
@@ -205,8 +213,10 @@ Effect Schema validates manifests, runtime upstreams, and RPC envelopes. Normal
 RPC failures use Effect's error codec; opaque application values retain structured
 clone support (including Maps, BigInts, and typed arrays). Diagnostics therefore
 use Effect's schema errors instead of Zod's. The compiler writes manifest
-schema version 5. Builds from the previous host must be rebuilt before
-starting them with this version.
+schema version 6. Output of an earlier version must be rebuilt before starting
+it with this version: version 5 bundles worker entries that expect a stop
+budget where the host now sends a deadline, and version 4 is from the previous
+host.
 
 Effect Config resolves runtime environment overrides and host settings. Invalid
 `NEEM_HOST_RUNNER_REQUEST_TIMEOUT_MS` values now fail startup instead of accepting
@@ -315,6 +325,29 @@ created directly and their bundles contain no DevEngine instrumentation.
 Host `stop()` hooks, runtime hosts, workers and plugins share it: each step
 gets what earlier steps left over. Anything still running when the budget runs
 out is terminated.
+
+A stopping runtime first stops routing to its workers, so they drain instead of
+receiving new requests; a recovering runtime does the same for the workers it
+replaces. A runtime host's `stop()` runs before its workers stop and gets at
+most half of the remaining budget, so a slow host cannot leave the workers
+without time to drain.
+
+A worker runtime's `stop({ signal })` should finish in-flight work gracefully;
+`signal` aborts once two thirds of the worker's stop budget are spent, when
+anything still waiting should be force-closed. The last third is shared by the
+worker's logger flush and exit and by the hooks, proxy and plugins that stop
+after it. When a
+development reload replaces a runtime, `signal` is already aborted: the old
+runtime makes way at once. `closeHttpServer(server, { signal })` from
+`@nmtjs/neem` does this for a Node HTTP server: it refuses new connections,
+lets in-flight responses finish, closes keep-alive connections once idle, and
+when `signal` aborts closes the rest and resolves. It cannot close upgraded
+connections (WebSockets); their owner should. The Vite and Nuxt production
+presets use it.
+
+A stop that could not confirm a runtime's routes were withdrawn, because the
+proxy update failed or did not finish in time, still stops the workers and
+reports the failure.
 
 Before a worker, host runner or the host itself exits, it flushes its logger
 within what is left of that budget, so asynchronous destinations keep the
