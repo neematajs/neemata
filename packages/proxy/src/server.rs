@@ -74,8 +74,11 @@ impl Server {
             std::mem::take(&mut *guard)
         };
 
-        for (_, handle) in services {
+        for handle in services.values() {
             let _ = handle.shutdown.send(true);
+        }
+
+        for (_, handle) in services {
             let _ = handle.task.await;
         }
     }
