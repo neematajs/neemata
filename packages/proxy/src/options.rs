@@ -144,20 +144,15 @@ pub struct StickySessionOptionsParsed {
     pub max_entries: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ProxyLimitsOptionsParsed {
     /// Checked before routing, so they apply to every request.
-    pub checks: Vec<ProxyLimitCheckParsed>,
+    pub max_uri_bytes: Option<usize>,
+    pub max_request_headers: Option<usize>,
+    pub max_single_header_bytes: Option<usize>,
+    pub max_request_header_bytes: Option<usize>,
     /// Default for applications that do not override it.
     pub max_request_body_bytes: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-pub enum ProxyLimitCheckParsed {
-    UriBytes(usize),
-    RequestHeaders(usize),
-    SingleHeaderBytes(usize),
-    RequestHeaderBytes(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -316,49 +311,36 @@ fn parse_limits_options(
     };
 
     let Either::A(limits) = limits else {
-        return Ok(ProxyLimitsOptionsParsed {
-            checks: Vec::new(),
-            max_request_body_bytes: None,
-        });
+        return Ok(ProxyLimitsOptionsParsed::default());
     };
 
-    let mut checks = Vec::with_capacity(4);
-
-    if let Some(limit) = parse_nullable_positive_usize(
+    let max_uri_bytes = parse_nullable_positive_usize(
         env,
         "limits.maxUriSize",
         limits.max_uri_size,
         defaults::MAX_URI_BYTES,
-    )? {
-        checks.push(ProxyLimitCheckParsed::UriBytes(limit));
-    }
+    )?;
 
-    if let Some(limit) = parse_nullable_positive_usize(
+    let max_request_headers = parse_nullable_positive_usize(
         env,
         "limits.maxRequestHeaders",
         limits.max_request_headers,
         defaults::MAX_REQUEST_HEADERS,
-    )? {
-        checks.push(ProxyLimitCheckParsed::RequestHeaders(limit));
-    }
+    )?;
 
-    if let Some(limit) = parse_nullable_positive_usize(
+    let max_single_header_bytes = parse_nullable_positive_usize(
         env,
         "limits.maxSingleHeaderSize",
         limits.max_single_header_size,
         defaults::MAX_SINGLE_HEADER_BYTES,
-    )? {
-        checks.push(ProxyLimitCheckParsed::SingleHeaderBytes(limit));
-    }
+    )?;
 
-    if let Some(limit) = parse_nullable_positive_usize(
+    let max_request_header_bytes = parse_nullable_positive_usize(
         env,
         "limits.maxRequestHeaderSize",
         limits.max_request_header_size,
         defaults::MAX_REQUEST_HEADER_BYTES,
-    )? {
-        checks.push(ProxyLimitCheckParsed::RequestHeaderBytes(limit));
-    }
+    )?;
 
     let max_request_body_bytes = parse_nullable_positive_u64(
         env,
@@ -369,19 +351,20 @@ fn parse_limits_options(
     )?;
 
     Ok(ProxyLimitsOptionsParsed {
-        checks,
+        max_uri_bytes,
+        max_request_headers,
+        max_single_header_bytes,
+        max_request_header_bytes,
         max_request_body_bytes,
     })
 }
 
 fn default_limit_checks() -> ProxyLimitsOptionsParsed {
     ProxyLimitsOptionsParsed {
-        checks: vec![
-            ProxyLimitCheckParsed::UriBytes(defaults::MAX_URI_BYTES),
-            ProxyLimitCheckParsed::RequestHeaders(defaults::MAX_REQUEST_HEADERS),
-            ProxyLimitCheckParsed::SingleHeaderBytes(defaults::MAX_SINGLE_HEADER_BYTES),
-            ProxyLimitCheckParsed::RequestHeaderBytes(defaults::MAX_REQUEST_HEADER_BYTES),
-        ],
+        max_uri_bytes: Some(defaults::MAX_URI_BYTES),
+        max_request_headers: Some(defaults::MAX_REQUEST_HEADERS),
+        max_single_header_bytes: Some(defaults::MAX_SINGLE_HEADER_BYTES),
+        max_request_header_bytes: Some(defaults::MAX_REQUEST_HEADER_BYTES),
         max_request_body_bytes: Some(defaults::MAX_REQUEST_BODY_BYTES),
     }
 }

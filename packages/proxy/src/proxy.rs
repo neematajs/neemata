@@ -4,7 +4,7 @@ use napi_derive::napi;
 use pingora::lb::health_check::TcpHealthCheck;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::io::IntoRawFd;
 use std::sync::{Arc, Mutex};
@@ -88,7 +88,7 @@ type AppUpstreams = HashMap<PortUpstream, Vec<SocketAddr>>;
 
 #[derive(Clone)]
 struct AppPool {
-    config: router::PoolConfig,
+    config: Arc<router::ResolvedPool>,
     members: lb::Members,
     /// Wakes the pool's health task so backends added while running are probed right away.
     probe_now: Arc<Notify>,
@@ -194,7 +194,7 @@ impl Proxy {
                 max_entries: parsed.sticky_sessions.max_entries,
                 cookie_secure: parsed.tls.is_some(),
             },
-            parsed.limits.clone(),
+            parsed.limits,
             parsed.timeouts.clone(),
             parsed.health.clone(),
         ));
@@ -239,7 +239,7 @@ impl Proxy {
 
     #[napi]
     pub fn start<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
-        let (listen, tls, proxy_runtime, server, inner, shared_router, mut start_rx) = {
+        let (listen, tls, threads, proxy_runtime, server, inner, shared_router, mut start_rx) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -282,6 +282,7 @@ impl Proxy {
 
             let listen = guard.options.listen.clone();
             let tls = guard.options.tls.clone();
+            let threads = guard.options.threads;
             let proxy_runtime = self.runtime.clone();
             let server = guard.server.clone();
             let inner = self.inner.clone();
@@ -290,6 +291,7 @@ impl Proxy {
             (
                 listen,
                 tls,
+                threads,
                 proxy_runtime,
                 server,
                 inner,
@@ -372,7 +374,12 @@ impl Proxy {
             #[cfg(unix)]
             let listen_fds: pingora::server::ListenFds = Arc::new(fds.into());
 
-            let conf = Arc::new(pingora::server::configuration::ServerConf::default());
+            // Scale Pingora's internal shutdown-notify sharding and per-thread upstream keepalive
+            // pool budget to match the configured worker threads.
+            let conf = Arc::new(pingora::server::configuration::ServerConf {
+                threads,
+                ..Default::default()
+            });
             let mut svc = pingora::proxy::http_proxy_service_with_name(
                 &conf,
                 shared_router,
@@ -755,22 +762,32 @@ where
     }
 
     // Retained upstreams keep the addresses they resolved to; only new ones are looked up.
-    let to_resolve = next
-        .iter()
-        .flat_map(|(app_name, upstreams)| {
-            upstreams
-                .iter()
-                .filter(|u| !current[app_name].contains_key(*u))
-                .cloned()
-        })
-        .collect::<HashSet<_>>();
-    let resolved = tokio::task::spawn_blocking(move || resolve_upstreams(to_resolve))
-        .await
-        .map_err(|e| napi::Error::from_reason(format!("Upstream resolution task failed: {e}")))?;
-    let resolved = match resolved {
-        Ok(resolved) => resolved,
-        Err(err) => return Ok(Err(err)),
-    };
+    // IP literals resolve directly in userspace without touching the blocking thread pool.
+    let mut resolved = HashMap::new();
+    let mut to_dns_resolve = HashSet::new();
+    for (app_name, upstreams) in &next {
+        for u in upstreams {
+            if current[app_name].contains_key(u) || resolved.contains_key(u) {
+                continue;
+            }
+            if let Ok(ip) = u.hostname.parse::<IpAddr>() {
+                resolved.insert(u.clone(), vec![SocketAddr::new(ip, u.port)]);
+            } else {
+                to_dns_resolve.insert(u.clone());
+            }
+        }
+    }
+    if !to_dns_resolve.is_empty() {
+        let dns_resolved = tokio::task::spawn_blocking(move || resolve_upstreams(to_dns_resolve))
+            .await
+            .map_err(|e| {
+                napi::Error::from_reason(format!("Upstream resolution task failed: {e}"))
+            })?;
+        match dns_resolved {
+            Ok(dns_resolved) => resolved.extend(dns_resolved),
+            Err(err) => return Ok(Err(err)),
+        }
+    }
 
     let next = next
         .into_iter()
@@ -825,7 +842,7 @@ where
                 // A new pool, or one whose upstreams switched between plain and TLS.
                 (_, Some(addrs)) => {
                     let (secure, verify_hostname) = pool_tls[app_name][&transport].clone();
-                    let pool = new_pool(&addrs, secure, verify_hostname).await?;
+                    let pool = new_pool(&addrs, transport, secure, verify_hostname).await?;
                     created.push((key, pool));
                 }
                 (Some(_), None) => removed.push(key),
@@ -971,39 +988,47 @@ fn build_router_config(
     options: &options::ProxyOptionsParsed,
     pools: &HashMap<(String, lb::TransportKind), AppPool>,
 ) -> router::RouterConfig {
-    let mut cfg = router::RouterConfig::default();
+    let mut subdomain_routes = HashMap::new();
+    let mut path_routes = HashMap::new();
+    let mut default_app = None;
+    let mut apps = Vec::with_capacity(options.applications.len());
 
-    for app in &options.applications {
+    for (app_idx, app) in options.applications.iter().enumerate() {
+        let app_name: Arc<str> = Arc::from(app.name.as_str());
         match &app.routing {
             options::ApplicationRoutingParsed::Subdomain { name } => {
-                cfg.subdomain_routes
-                    .insert(name.to_ascii_lowercase(), app.name.clone());
+                subdomain_routes.insert(name.to_ascii_lowercase(), app_idx);
             }
             options::ApplicationRoutingParsed::Path { name } => {
-                cfg.path_routes.insert(name.clone(), app.name.clone());
+                path_routes.insert(name.clone(), (app_idx, Arc::from(name.as_str())));
             }
             options::ApplicationRoutingParsed::Default => {
-                cfg.default_app = Some(app.name.clone());
+                default_app = Some(app_idx);
             }
         }
 
         let http1 = pools
             .get(&(app.name.clone(), lb::TransportKind::Http1))
-            .map(|pool| pool.config.clone());
+            .map(|pool| Arc::clone(&pool.config));
         let ws = pools
             .get(&(app.name.clone(), lb::TransportKind::Ws))
-            .map(|pool| pool.config.clone());
+            .map(|pool| Arc::clone(&pool.config));
         let http2 = pools
             .get(&(app.name.clone(), lb::TransportKind::Http2))
-            .map(|pool| pool.config.clone());
-        cfg.apps
-            .insert(app.name.clone(), router::AppPools { http1, ws, http2 });
-        if let Some(limit) = app.max_request_body_bytes {
-            cfg.max_request_body_bytes.insert(app.name.clone(), limit);
-        }
+            .map(|pool| Arc::clone(&pool.config));
+        apps.push(router::AppEntry {
+            name: app_name,
+            pools: router::AppPools { http1, ws, http2 },
+            max_request_body_bytes: app.max_request_body_bytes,
+        });
     }
 
-    cfg
+    router::RouterConfig {
+        subdomain_routes,
+        path_routes,
+        default_app,
+        apps: apps.into_boxed_slice(),
+    }
 }
 
 fn lb_service_name(app: &str, transport: lb::TransportKind) -> String {
@@ -1195,9 +1220,7 @@ fn pool_members(upstreams: &AppUpstreams) -> HashMap<lb::TransportKind, BTreeSet
     members
 }
 
-async fn update_lb(
-    lb: &pingora::lb::LoadBalancer<pingora::lb::selection::RoundRobin>,
-) -> Result<()> {
+async fn update_lb(lb: &lb::RoundRobinPool) -> Result<()> {
     // `lb::Members` discovery never fails, so this is not reachable in practice.
     lb.update()
         .await
@@ -1206,12 +1229,13 @@ async fn update_lb(
 
 async fn new_pool(
     addrs: &BTreeSet<SocketAddr>,
+    transport: lb::TransportKind,
     secure: bool,
     verify_hostname: String,
 ) -> Result<AppPool> {
     let members = lb::Members::default();
     members.set(addrs);
-    let mut lb = lb::new_round_robin_lb(members.clone());
+    let mut lb = lb::RoundRobinPool::new(members.clone());
     if secure {
         lb.set_health_check(TcpHealthCheck::new_tls(&verify_hostname));
     } else {
@@ -1223,11 +1247,13 @@ async fn new_pool(
     update_lb(&lb).await?;
 
     Ok(AppPool {
-        config: router::PoolConfig {
+        config: Arc::new(router::ResolvedPool {
             lb: Arc::new(lb),
             secure,
             verify_hostname,
-        },
+            is_http2: transport == lb::TransportKind::Http2,
+            transport,
+        }),
         members,
         probe_now: Arc::new(Notify::new()),
     })
@@ -1248,10 +1274,7 @@ mod tests {
 
     /// A stopped proxy with one application, `app`, and no upstreams.
     fn stopped_proxy() -> Mutex<ProxyInner> {
-        let limits = options::ProxyLimitsOptionsParsed {
-            checks: Vec::new(),
-            max_request_body_bytes: None,
-        };
+        let limits = options::ProxyLimitsOptionsParsed::default();
         let timeouts = options::ProxyTimeoutOptionsParsed {
             downstream_header_timeout_ms: 10_000,
             downstream_body_idle_timeout_ms: 60_000,
@@ -1278,7 +1301,7 @@ mod tests {
                 ttl_ms: 600_000,
                 max_entries: 20_000,
             },
-            limits: limits.clone(),
+            limits,
             timeouts: timeouts.clone(),
             health: None,
         };
@@ -1328,9 +1351,7 @@ mod tests {
         matches!(applied, Ok(Ok(())))
     }
 
-    fn http1_pool(
-        proxy: &Mutex<ProxyInner>,
-    ) -> Arc<pingora::lb::LoadBalancer<pingora::lb::selection::RoundRobin>> {
+    fn http1_pool(proxy: &Mutex<ProxyInner>) -> Arc<lb::RoundRobinPool> {
         let key = ("app".to_string(), TransportKind::Http1);
         proxy.lock().unwrap().pools[&key].config.lb.clone()
     }

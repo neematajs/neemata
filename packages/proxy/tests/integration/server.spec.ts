@@ -899,6 +899,141 @@ describe('Proxy wiring', () => {
     }
   })
 
+  it('multiplexes concurrent requests onto an HTTP/2 upstream connection', async () => {
+    const h2Port = await getFreePort()
+    const activeBySession = new Map<http2.Http2Session, number>()
+    let maxConcurrentOnOneSession = 0
+    let arrivedCount = 0
+    const arrivalResolvers = new Map<string, () => void>()
+    let releaseStreams!: () => void
+    const allArrived = new Promise<void>((resolve) => {
+      releaseStreams = resolve
+    })
+    const concurrency = 6
+
+    const h2 = http2.createServer()
+    h2.on('stream', (stream, headers) => {
+      const path = String(headers[':path'] ?? '')
+      if (path === '/warm') {
+        stream.respond({ ':status': 200 })
+        stream.end('warm')
+        return
+      }
+
+      const session = stream.session
+      if (!session) return
+      const next = (activeBySession.get(session) ?? 0) + 1
+      activeBySession.set(session, next)
+      if (next > maxConcurrentOnOneSession) {
+        maxConcurrentOnOneSession = next
+      }
+
+      arrivalResolvers.get(path)?.()
+      arrivalResolvers.delete(path)
+
+      arrivedCount++
+      if (arrivedCount === concurrency) {
+        releaseStreams()
+      }
+      void allArrived.then(() => {
+        const remaining = (activeBySession.get(session) ?? 1) - 1
+        activeBySession.set(session, remaining)
+        if (!stream.closed && !stream.destroyed) {
+          stream.respond({ ':status': 200 })
+          stream.end(`mux:${path}`)
+        }
+      })
+    })
+    const closeH2Sockets = trackConnections(h2)
+    await new Promise<void>((resolve) =>
+      h2.listen(h2Port, '127.0.0.1', resolve),
+    )
+
+    const port = await getFreePort()
+    const proxy = new NeemataProxy({
+      listen: `127.0.0.1:${port}`,
+      applications: [{ name: 'app', routing: { type: 'default' } }],
+    })
+    await proxy.addUpstream('app', {
+      type: 'port',
+      transport: 'http2',
+      secure: false,
+      hostname: '127.0.0.1',
+      port: h2Port,
+    })
+
+    await proxy.start()
+    try {
+      expect((await httpGet(port, '/warm')).status).toBe(200)
+
+      // Wait for each stream to arrive on the upstream before issuing the next request so
+      // Pingora has returned the connection to its in-use pool while earlier streams stay open.
+      const requests: Array<ReturnType<typeof httpGet>> = []
+      for (let i = 0; i < concurrency; i++) {
+        const path = `/req-${i}`
+        const arrived = new Promise<void>((resolve) => {
+          arrivalResolvers.set(path, resolve)
+        })
+        const req = httpGet(port, path)
+        requests.push(req)
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            arrived,
+            req.then((res) => {
+              throw new Error(
+                `Request ${path} finished early with status ${res.status}`,
+              )
+            }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(`Timed out waiting for upstream stream ${path}`),
+                  ),
+                3000,
+              )
+            }),
+          ])
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+
+      let responseTimer: ReturnType<typeof setTimeout> | undefined
+      const responses = await (async () => {
+        try {
+          return await Promise.race([
+            Promise.all(requests),
+            new Promise<never>((_, reject) => {
+              responseTimer = setTimeout(
+                () =>
+                  reject(
+                    new Error('Timed out waiting for multiplexed H2 responses'),
+                  ),
+                3000,
+              )
+            }),
+          ])
+        } finally {
+          clearTimeout(responseTimer)
+        }
+      })()
+      for (let i = 0; i < concurrency; i++) {
+        expect(responses[i]).toMatchObject({
+          status: 200,
+          body: `mux:/req-${i}`,
+        })
+      }
+      expect(maxConcurrentOnOneSession).toBe(concurrency)
+    } finally {
+      releaseStreams()
+      await proxy.stop()
+      closeH2Sockets()
+      await new Promise<void>((resolve) => h2.close(() => resolve()))
+    }
+  })
+
   it('rewrites path routes by stripping the first segment', async () => {
     proxyPathRewritePort = await getFreePort()
     const proxy = new NeemataProxy({

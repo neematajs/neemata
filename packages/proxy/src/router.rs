@@ -1,11 +1,10 @@
 use crate::{lb, options, runtime::ProxyRuntime};
-use std::borrow::Cow;
-use std::cmp::Reverse;
+use std::borrow::{Borrow, Cow};
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,62 +14,54 @@ use http::header;
 use http::{StatusCode, Uri};
 use pingora::http::RequestHeader;
 use pingora::http::ResponseHeader;
-use pingora::lb::{LoadBalancer, selection::RoundRobin};
 use pingora::protocols::http::ServerSession;
 use pingora::protocols::l4::socket::SocketAddr as PeerAddr;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::{HttpPeer, Peer};
 use pingora::{Error, ErrorSource, ErrorType, Result};
 
+const MAX_UPSTREAM_H2_STREAMS: usize = 100;
+
 #[derive(Clone, Default)]
 pub struct RouterConfig {
-    pub subdomain_routes: HashMap<String, String>,
-    pub path_routes: HashMap<String, String>,
-    pub default_app: Option<String>,
-    pub apps: HashMap<String, AppPools>,
-    /// Apps without an entry accept any declared body size.
-    pub max_request_body_bytes: HashMap<String, u64>,
+    pub subdomain_routes: HashMap<String, usize>,
+    pub path_routes: HashMap<String, (usize, Arc<str>)>,
+    pub default_app: Option<usize>,
+    pub apps: Box<[AppEntry]>,
 }
 
 #[derive(Clone)]
+pub struct AppEntry {
+    pub name: Arc<str>,
+    pub pools: AppPools,
+    /// `None` accepts any declared body size.
+    pub max_request_body_bytes: Option<u64>,
+}
+
+#[derive(Clone, Default)]
 pub struct AppPools {
-    pub http1: Option<PoolConfig>,
-    pub ws: Option<PoolConfig>,
-    pub http2: Option<PoolConfig>,
-}
-
-#[derive(Clone)]
-pub struct PoolConfig {
-    pub lb: Arc<LoadBalancer<RoundRobin>>,
-    pub secure: bool,
-    pub verify_hostname: String,
+    pub http1: Option<Arc<ResolvedPool>>,
+    pub ws: Option<Arc<ResolvedPool>>,
+    pub http2: Option<Arc<ResolvedPool>>,
 }
 
 impl AppPools {
     /// The pool a request goes to: upgrades to the WebSocket pool, everything else to the
     /// HTTP/2 pool when the application has one, and to the HTTP/1 pool otherwise.
-    fn route(&self, is_upgrade: bool) -> Option<ResolvedPool> {
-        let (pool, transport) = if is_upgrade {
-            (&self.ws, lb::TransportKind::Ws)
+    fn route(&self, is_upgrade: bool) -> Option<&Arc<ResolvedPool>> {
+        if is_upgrade {
+            self.ws.as_ref()
         } else if self.http2.is_some() {
-            (&self.http2, lb::TransportKind::Http2)
+            self.http2.as_ref()
         } else {
-            (&self.http1, lb::TransportKind::Http1)
-        };
-        pool.as_ref().map(|pool| ResolvedPool {
-            lb: Arc::clone(&pool.lb),
-            secure: pool.secure,
-            verify_hostname: pool.verify_hostname.clone(),
-            is_http2: transport == lb::TransportKind::Http2,
-            transport,
-        })
+            self.http1.as_ref()
+        }
     }
 }
 
 /// Pre-resolved pool information cached in context to avoid repeated lookups.
-#[derive(Clone)]
 pub struct ResolvedPool {
-    pub lb: Arc<LoadBalancer<RoundRobin>>,
+    pub lb: Arc<lb::RoundRobinPool>,
     pub secure: bool,
     pub verify_hostname: String,
     pub is_http2: bool,
@@ -87,11 +78,61 @@ pub struct StickySessionConfig {
     pub cookie_secure: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AffinityMapKey {
-    app_name: String,
+    app_name: Arc<str>,
     transport: lb::TransportKind,
     affinity_key: String,
+}
+
+trait AffinityKeyLookup {
+    fn parts(&self) -> (&str, lb::TransportKind, &str);
+}
+
+impl AffinityKeyLookup for AffinityMapKey {
+    fn parts(&self) -> (&str, lb::TransportKind, &str) {
+        (&self.app_name, self.transport, &self.affinity_key)
+    }
+}
+
+struct AffinityKeyRef<'a>(&'a str, lb::TransportKind, &'a str);
+
+impl AffinityKeyLookup for AffinityKeyRef<'_> {
+    fn parts(&self) -> (&str, lb::TransportKind, &str) {
+        (self.0, self.1, self.2)
+    }
+}
+
+impl<'a> Borrow<dyn AffinityKeyLookup + 'a> for AffinityMapKey {
+    fn borrow(&self) -> &(dyn AffinityKeyLookup + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn AffinityKeyLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn AffinityKeyLookup + '_ {}
+
+impl Hash for dyn AffinityKeyLookup + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (app, transport, key) = self.parts();
+        app.hash(state);
+        transport.hash(state);
+        key.hash(state);
+    }
+}
+
+impl Hash for AffinityMapKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let (app, transport, key) = self.parts();
+        app.hash(state);
+        transport.hash(state);
+        key.hash(state);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -100,21 +141,29 @@ struct AffinityEntry {
     expires_at: Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct EvictionItem {
+/// Candidate entry for bounded max-heap eviction; ordered by `(expires_at, sequence)` so
+/// the heap top is the newest among the `overflow` earliest-expiring candidates.
+#[derive(Debug, Eq)]
+struct EvictionCandidate<'a> {
     expires_at: Instant,
     sequence: u64,
     shard_index: usize,
-    key: AffinityMapKey,
+    key: &'a AffinityMapKey,
 }
 
-impl PartialOrd for EvictionItem {
+impl PartialEq for EvictionCandidate<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.expires_at == other.expires_at && self.sequence == other.sequence
+    }
+}
+
+impl PartialOrd for EvictionCandidate<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Ord for EvictionItem {
+impl Ord for EvictionCandidate<'_> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.expires_at
             .cmp(&other.expires_at)
@@ -122,19 +171,37 @@ impl Ord for EvictionItem {
     }
 }
 
+struct StickyShardInner {
+    entries: HashMap<AffinityMapKey, AffinityEntry>,
+    lookups: u64,
+    inserts: u64,
+}
+
+// Pad each shard to its own cache line to prevent false sharing across worker threads.
+#[repr(align(128))]
 struct StickyShard {
-    entries: Mutex<HashMap<AffinityMapKey, AffinityEntry>>,
-    op_counter: AtomicU64,
+    inner: Mutex<StickyShardInner>,
 }
 
 struct StickySessionState {
     config: StickySessionConfig,
-    shards: Vec<StickyShard>,
+    header_name: Option<http::HeaderName>,
+    cookie_prefix: String,
+    cookie_suffix: String,
+    key_seed_hex: String,
+    shards: Box<[StickyShard]>,
+    entry_count: AtomicUsize,
+    sweep_cursor: AtomicUsize,
+    cleanup_running: AtomicBool,
     key_counter: AtomicU64,
 }
 
 const STICKY_SHARD_COUNT: usize = 64;
+const _: () = assert!(STICKY_SHARD_COUNT.is_power_of_two());
 const MAX_AFFINITY_KEY_LEN: usize = 256;
+const SHARD_SWEEP_INTERVAL: u64 = 128;
+const LOOKUP_SWEEP_INTERVAL: u64 = 512;
+const MAX_EVICTION_SLACK: usize = 256;
 
 #[allow(dead_code)]
 pub struct Router {
@@ -200,19 +267,7 @@ impl Router {
         health: Option<options::ProxyHealthOptionsParsed>,
     ) -> Self {
         let sticky = if sticky_config.enabled {
-            let mut shards = Vec::with_capacity(STICKY_SHARD_COUNT);
-            for _ in 0..STICKY_SHARD_COUNT {
-                shards.push(StickyShard {
-                    entries: Mutex::new(HashMap::new()),
-                    op_counter: AtomicU64::new(0),
-                });
-            }
-
-            Some(Arc::new(StickySessionState {
-                config: sticky_config,
-                shards,
-                key_counter: AtomicU64::new(1),
-            }))
+            Some(Arc::new(StickySessionState::new(sticky_config)))
         } else {
             None
         };
@@ -250,8 +305,39 @@ impl Router {
 
 #[derive(Clone)]
 struct ResolvedRoute {
-    app_name: String,
-    path_rewrite_segment: Option<String>,
+    app_idx: usize,
+    path_rewrite_segment: Option<Arc<str>>,
+}
+
+fn resolve_route_lazy<'a>(
+    config: &RouterConfig,
+    host: impl FnOnce() -> Option<Cow<'a, str>>,
+    path_first_segment: impl FnOnce() -> Option<&'a str>,
+) -> Option<ResolvedRoute> {
+    if !config.subdomain_routes.is_empty()
+        && let Some(host) = host()
+        && let Some(&app_idx) = config.subdomain_routes.get(host.as_ref())
+    {
+        return Some(ResolvedRoute {
+            app_idx,
+            path_rewrite_segment: None,
+        });
+    }
+
+    if !config.path_routes.is_empty()
+        && let Some(seg) = path_first_segment()
+        && let Some((app_idx, segment)) = config.path_routes.get(seg)
+    {
+        return Some(ResolvedRoute {
+            app_idx: *app_idx,
+            path_rewrite_segment: Some(Arc::clone(segment)),
+        });
+    }
+
+    config.default_app.map(|app_idx| ResolvedRoute {
+        app_idx,
+        path_rewrite_segment: None,
+    })
 }
 
 fn resolve_route(
@@ -259,28 +345,7 @@ fn resolve_route(
     host: Option<&str>,
     path_first_segment: Option<&str>,
 ) -> Option<ResolvedRoute> {
-    if let Some(host) = host
-        && let Some(app_name) = config.subdomain_routes.get(host)
-    {
-        return Some(ResolvedRoute {
-            app_name: app_name.clone(),
-            path_rewrite_segment: None,
-        });
-    }
-
-    if let Some(seg) = path_first_segment
-        && let Some(app_name) = config.path_routes.get(seg)
-    {
-        return Some(ResolvedRoute {
-            app_name: app_name.clone(),
-            path_rewrite_segment: Some(seg.to_string()),
-        });
-    }
-
-    config.default_app.as_ref().map(|app_name| ResolvedRoute {
-        app_name: app_name.clone(),
-        path_rewrite_segment: None,
-    })
+    resolve_route_lazy(config, || host.map(Cow::Borrowed), || path_first_segment)
 }
 
 #[derive(Clone)]
@@ -292,11 +357,12 @@ pub struct SharedRouter {
 
 #[derive(Clone, Default)]
 pub struct RouterCtx {
-    pub app_name: Option<String>,
-    pub path_rewrite_segment: Option<String>,
+    pub app_idx: Option<usize>,
+    pub app_name: Option<Arc<str>>,
+    pub path_rewrite_segment: Option<Arc<str>>,
     pub is_upgrade: bool,
     /// Cached pool resolution from request_filter to avoid re-lookup in upstream_peer.
-    pub resolved_pool: Option<ResolvedPool>,
+    pub resolved_pool: Option<Arc<ResolvedPool>>,
     pub affinity_key: Option<String>,
     pub should_set_cookie: bool,
     /// The backend whose connect failed; set once, when the request is retried.
@@ -349,12 +415,11 @@ impl ProxyHttp for SharedRouter {
             return respond_health(session, probe, status).await;
         }
 
-        let host = extract_host(session);
-        let path_first_segment = extract_first_path_segment(session);
-        let is_upgrade = session.is_upgrade_req();
-
-        let Some(resolved_route) = resolve_route(&config, host.as_deref(), path_first_segment)
-        else {
+        let Some(resolved_route) = resolve_route_lazy(
+            &config,
+            || extract_host(session),
+            || extract_first_path_segment(session),
+        ) else {
             ctx.failure_hint = Some(FailureHint::MissingApplication);
             return Err(Error::explain(
                 ErrorType::HTTPStatus(StatusCode::NOT_FOUND.as_u16()),
@@ -362,66 +427,53 @@ impl ProxyHttp for SharedRouter {
             ));
         };
 
+        let app = &config.apps[resolved_route.app_idx];
+
         // Checked after routing because applications may override the proxy-wide limit.
-        if let Some(limit) = config.max_request_body_bytes.get(&resolved_route.app_name)
-            && request_content_length(session).is_some_and(|n| n > *limit)
+        if let Some(limit) = app.max_request_body_bytes
+            && request_content_length(session).is_some_and(|n| n > limit)
         {
             let body = format!("Request body exceeds the {limit}-byte limit\n");
             return reject_request(session, StatusCode::PAYLOAD_TOO_LARGE, body.into()).await;
         }
 
-        ctx.app_name = Some(resolved_route.app_name);
+        let is_upgrade = session.is_upgrade_req();
+        ctx.app_idx = Some(resolved_route.app_idx);
+        ctx.app_name = Some(Arc::clone(&app.name));
         ctx.path_rewrite_segment = resolved_route.path_rewrite_segment;
         ctx.is_upgrade = is_upgrade;
 
-        // Pre-resolve the pool to avoid repeated HashMap lookups in upstream_peer.
-        if let Some(ref app_name) = ctx.app_name
-            && let Some(pools) = config.apps.get(app_name)
-        {
-            ctx.resolved_pool = pools.route(is_upgrade);
-        }
-
-        if let (Some(sticky), Some(_app_name), Some(_resolved)) = (
-            self.router.sticky.as_ref(),
-            ctx.app_name.as_ref(),
-            ctx.resolved_pool.as_ref(),
-        ) {
-            let cookie_key = extract_cookie_value(session, &sticky.config.cookie_name);
-            let header_key = extract_header_value(session, &sticky.config.header_name);
-
-            let affinity_key = if let Some(key) = cookie_key {
-                key
-            } else if let Some(key) = header_key {
-                key
-            } else {
-                sticky.generate_affinity_key()
-            };
-
-            ctx.affinity_key = Some(affinity_key);
-            // Always refresh cookie for sliding expiration.
-            ctx.should_set_cookie = true;
-        }
-
-        // Deterministic behavior: Upgrade/WebSocket must go to an HTTP/1 pool.
-        // If no HTTP/1 pool exists for the matched app, respond with a consistent error.
-        if ctx.is_upgrade
-            && let Some(app_name) = ctx.app_name.as_deref()
-            && let Some(pools) = config.apps.get(app_name)
-            && pools.ws.is_none()
-        {
-            ctx.failure_hint = Some(FailureHint::MissingWsPool);
-            return Err(Error::explain(
-                ErrorType::HTTPStatus(StatusCode::SERVICE_UNAVAILABLE.as_u16()),
-                "no ws pool available for upgrade request",
-            ));
-        }
-
-        if ctx.resolved_pool.is_none() {
+        // Pre-resolve the pool to avoid repeated lookups in upstream_peer.
+        let Some(resolved_pool) = app.pools.route(is_upgrade) else {
+            // Deterministic behavior: Upgrade/WebSocket must go to a ws pool.
+            if is_upgrade {
+                ctx.failure_hint = Some(FailureHint::MissingWsPool);
+                return Err(Error::explain(
+                    ErrorType::HTTPStatus(StatusCode::SERVICE_UNAVAILABLE.as_u16()),
+                    "no ws pool available for upgrade request",
+                ));
+            }
             ctx.failure_hint = Some(FailureHint::MissingUpstreamPool);
             return Err(Error::explain(
                 ErrorType::HTTPStatus(StatusCode::SERVICE_UNAVAILABLE.as_u16()),
                 "no upstream pool resolved",
             ));
+        };
+        ctx.resolved_pool = Some(Arc::clone(resolved_pool));
+
+        if let Some(sticky) = self.router.sticky.as_ref() {
+            let affinity_key = extract_cookie_value(session, &sticky.config.cookie_name)
+                .or_else(|| {
+                    sticky
+                        .header_name
+                        .as_ref()
+                        .and_then(|name| extract_header_value(session, name))
+                })
+                .unwrap_or_else(|| sticky.generate_affinity_key());
+
+            ctx.affinity_key = Some(affinity_key);
+            // Always refresh cookie for sliding expiration.
+            ctx.should_set_cookie = true;
         }
 
         Ok(false)
@@ -438,10 +490,10 @@ impl ProxyHttp for SharedRouter {
         if ctx.failed_peer.is_some() {
             let config = self.router.config.load();
             ctx.resolved_pool = ctx
-                .app_name
-                .as_ref()
-                .and_then(|app_name| config.apps.get(app_name))
-                .and_then(|pools| pools.route(ctx.is_upgrade));
+                .app_idx
+                .and_then(|idx| config.apps.get(idx))
+                .and_then(|app| app.pools.route(ctx.is_upgrade))
+                .cloned();
             if ctx.resolved_pool.is_none() {
                 return Err(no_retry_upstream());
             }
@@ -459,7 +511,7 @@ impl ProxyHttp for SharedRouter {
 
         let sticky_target = match (
             self.router.sticky.as_ref(),
-            ctx.app_name.as_deref(),
+            ctx.app_name.as_ref(),
             ctx.affinity_key.as_deref(),
         ) {
             (Some(sticky), Some(app_name), Some(affinity_key)) => {
@@ -483,9 +535,7 @@ impl ProxyHttp for SharedRouter {
         let selected_addr = if let Some(mapped) = mapped {
             mapped
         } else {
-            let key =
-                sticky_target.map_or(&b""[..], |(_, _, affinity_key)| affinity_key.as_bytes());
-            let Some(backend) = select_backend(&resolved.lb, key, failed_peer) else {
+            let Some(backend) = select_backend(&resolved.lb, failed_peer) else {
                 if failed_peer.is_some() {
                     return Err(no_retry_upstream());
                 }
@@ -509,9 +559,11 @@ impl ProxyHttp for SharedRouter {
         );
         apply_upstream_timeouts(&mut peer, &self.router.timeouts);
         // For plaintext HTTP/2 upstreams (h2c), Pingora needs the peer's min HTTP version to be 2,
-        // otherwise it will assume HTTP/1.1 when no ALPN is present.
+        // otherwise it will assume HTTP/1.1 when no ALPN is present. Pingora defaults
+        // `max_h2_streams` to 1, which disables upstream H2 multiplexing unless raised.
         if resolved.is_http2 {
             peer.options.set_http_version(2, 2);
+            peer.options.max_h2_streams = MAX_UPSTREAM_H2_STREAMS;
         } else {
             peer.options.set_http_version(1, 1);
         }
@@ -640,27 +692,8 @@ fn usable(addr: &PeerAddr, ready: bool, failed_peer: Option<&PeerAddr>) -> bool 
 }
 
 /// Selects a healthy backend other than `failed_peer`, finding one whenever one exists.
-/// Round robin alone cannot promise that: it stops after a number of steps, and concurrent
-/// selections share its position, so a selection's steps can land on the same members twice
-/// and skip others. When it comes up empty, the members are checked in order.
-fn select_backend(
-    lb: &LoadBalancer<RoundRobin>,
-    key: &[u8],
-    failed_peer: Option<&PeerAddr>,
-) -> Option<SocketAddr> {
-    let backends = lb.backends();
-    let members = backends.get_backend();
-    lb.select_with(key, members.len(), |backend, ready| {
-        usable(&backend.addr, ready, failed_peer)
-    })
-    .or_else(|| {
-        members
-            .iter()
-            .find(|backend| usable(&backend.addr, backends.ready(backend), failed_peer))
-            .cloned()
-    })
-    // Pools hold only the addresses `lb::Members::set` was given.
-    .and_then(|backend| backend.addr.as_inet().copied())
+fn select_backend(lb: &lb::RoundRobinPool, failed_peer: Option<&PeerAddr>) -> Option<SocketAddr> {
+    lb.select_with(|backend, ready| usable(&backend.addr, ready, failed_peer))
 }
 
 /// Retrying a failed connect with no other backend left keeps the 502.
@@ -673,6 +706,80 @@ fn no_retry_upstream() -> Box<Error> {
 }
 
 impl StickySessionState {
+    fn new(config: StickySessionConfig) -> Self {
+        let header_name = http::HeaderName::from_bytes(config.header_name.as_bytes()).ok();
+        let max_age_seconds = config.ttl.as_secs().max(1);
+        let cookie_prefix = format!("{}=", config.cookie_name);
+        let cookie_suffix = if config.cookie_secure {
+            format!("; Max-Age={max_age_seconds}; Path=/; HttpOnly; SameSite=Lax; Secure")
+        } else {
+            format!("; Max-Age={max_age_seconds}; Path=/; HttpOnly; SameSite=Lax")
+        };
+        let seed_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let key_seed_hex = format!("{seed_nanos:x}");
+
+        let shards = (0..STICKY_SHARD_COUNT)
+            .map(|_| StickyShard {
+                inner: Mutex::new(StickyShardInner {
+                    entries: HashMap::new(),
+                    lookups: 0,
+                    inserts: 0,
+                }),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+
+        Self {
+            config,
+            header_name,
+            cookie_prefix,
+            cookie_suffix,
+            key_seed_hex,
+            shards,
+            entry_count: AtomicUsize::new(0),
+            sweep_cursor: AtomicUsize::new(0),
+            cleanup_running: AtomicBool::new(false),
+            key_counter: AtomicU64::new(1),
+        }
+    }
+
+    /// Amortizes the 64-shard global eviction pass across small bursts above `max_entries`
+    /// so steady-state traffic at capacity does not scan every shard on every new bind.
+    fn global_cleanup_trigger(&self) -> usize {
+        let slack = (self.config.max_entries / 16).min(MAX_EVICTION_SLACK);
+        self.config.max_entries.saturating_add(slack)
+    }
+
+    fn sub_entry_count(&self, removed: usize) {
+        if removed == 0 {
+            return;
+        }
+        let _ = self
+            .entry_count
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+                Some(current.saturating_sub(removed))
+            });
+    }
+
+    /// Non-blocking single-shard expiry sweep rotating across shards so expired entries from
+    /// earlier bursts are reclaimed even when traffic settles onto a small set of active keys.
+    fn sweep_one_shard_nonblocking(&self, now: Instant) {
+        let sweep_idx =
+            self.sweep_cursor.fetch_add(1, Ordering::Relaxed) & (STICKY_SHARD_COUNT - 1);
+        let Ok(mut shard) = self.shards[sweep_idx].inner.try_lock() else {
+            return;
+        };
+        if shard.entries.is_empty() {
+            return;
+        }
+        let before = shard.entries.len();
+        shard.entries.retain(|_, entry| entry.expires_at > now);
+        self.sub_entry_count(before - shard.entries.len());
+    }
+
     fn lookup(
         &self,
         app_name: &str,
@@ -681,69 +788,96 @@ impl StickySessionState {
         is_usable: impl Fn(SocketAddr) -> bool,
     ) -> Option<SocketAddr> {
         let now = Instant::now();
-        let key = AffinityMapKey {
-            app_name: app_name.to_string(),
-            transport,
-            affinity_key: affinity_key.to_string(),
+        let shard_index = self.shard_index(app_name, transport, affinity_key);
+        let shard = &self.shards[shard_index];
+        let lookup_key = AffinityKeyRef(app_name, transport, affinity_key);
+
+        let (result, run_rotating_sweep) = {
+            let mut guard = shard.inner.lock().ok()?;
+            guard.lookups = guard.lookups.wrapping_add(1);
+            let run_rotating_sweep = guard.lookups.is_multiple_of(LOOKUP_SWEEP_INTERVAL);
+
+            let result = match guard.entries.get_mut(&lookup_key as &dyn AffinityKeyLookup) {
+                Some(entry) if entry.expires_at > now && is_usable(entry.backend) => {
+                    entry.expires_at = now + self.config.ttl;
+                    Some(entry.backend)
+                }
+                Some(_) => {
+                    guard.entries.remove(&lookup_key as &dyn AffinityKeyLookup);
+                    self.sub_entry_count(1);
+                    None
+                }
+                None => None,
+            };
+
+            (result, run_rotating_sweep)
         };
 
-        let shard_index = self.shard_index_for_key(&key);
-        let shard = &self.shards[shard_index];
-        if self.should_cleanup(shard) {
-            self.cleanup_global(now);
+        if run_rotating_sweep {
+            self.sweep_one_shard_nonblocking(now);
         }
 
-        let mut entries = shard.entries.lock().ok()?;
-
-        match entries.get_mut(&key) {
-            Some(entry) if entry.expires_at > now && is_usable(entry.backend) => {
-                entry.expires_at = now + self.config.ttl;
-                Some(entry.backend)
-            }
-            Some(_) => {
-                entries.remove(&key);
-                None
-            }
-            None => None,
-        }
+        result
     }
 
     fn bind(
         &self,
-        app_name: &str,
+        app_name: &Arc<str>,
         transport: lb::TransportKind,
         affinity_key: &str,
         backend: SocketAddr,
     ) {
-        let key = AffinityMapKey {
-            app_name: app_name.to_string(),
-            transport,
-            affinity_key: affinity_key.to_string(),
-        };
         let now = Instant::now();
-        let shard_index = self.shard_index_for_key(&key);
+        let shard_index = self.shard_index(app_name, transport, affinity_key);
         let shard = &self.shards[shard_index];
         let expires_at = now + self.config.ttl;
+        let lookup_key = AffinityKeyRef(app_name, transport, affinity_key);
 
-        let Ok(mut entries) = shard.entries.lock() else {
-            return;
+        let needs_global_cleanup = {
+            let Ok(mut guard) = shard.inner.lock() else {
+                return;
+            };
+
+            if let Some(existing) = guard.entries.get_mut(&lookup_key as &dyn AffinityKeyLookup) {
+                existing.backend = backend;
+                existing.expires_at = expires_at;
+                return;
+            }
+
+            guard.entries.insert(
+                AffinityMapKey {
+                    app_name: Arc::clone(app_name),
+                    transport,
+                    affinity_key: affinity_key.to_owned(),
+                },
+                AffinityEntry {
+                    backend,
+                    expires_at,
+                },
+            );
+
+            let mut total = self.entry_count.fetch_add(1, Ordering::Relaxed) + 1;
+            guard.inserts = guard.inserts.wrapping_add(1);
+            let trigger = self.global_cleanup_trigger();
+            let over_trigger = total > trigger;
+
+            // Sweep expired entries in this shard only; avoids locking all 64 shards on routine traffic.
+            if guard.inserts.is_multiple_of(SHARD_SWEEP_INTERVAL) || over_trigger {
+                let before = guard.entries.len();
+                guard.entries.retain(|_, entry| entry.expires_at > now);
+                let removed = before - guard.entries.len();
+                if removed > 0 {
+                    self.sub_entry_count(removed);
+                    total = total.saturating_sub(removed);
+                }
+            }
+
+            total > trigger
         };
 
-        entries.insert(
-            key,
-            AffinityEntry {
-                backend,
-                expires_at,
-            },
-        );
-
-        if !self.should_cleanup(shard) {
-            return;
+        if needs_global_cleanup {
+            self.try_cleanup_global(now);
         }
-
-        drop(entries);
-
-        self.cleanup_global(now);
     }
 
     /// Drops the mapping to `failed`, the upstream a connect just failed to. A mapping that
@@ -756,150 +890,175 @@ impl StickySessionState {
         affinity_key: &str,
         failed: &PeerAddr,
     ) {
-        let key = AffinityMapKey {
-            app_name: app_name.to_string(),
-            transport,
-            affinity_key: affinity_key.to_string(),
-        };
-        let shard_index = self.shard_index_for_key(&key);
+        let shard_index = self.shard_index(app_name, transport, affinity_key);
         let shard = &self.shards[shard_index];
+        let lookup_key = AffinityKeyRef(app_name, transport, affinity_key);
 
-        let Ok(mut entries) = shard.entries.lock() else {
+        let Ok(mut guard) = shard.inner.lock() else {
             return;
         };
-        if entries
-            .get(&key)
+        if guard
+            .entries
+            .get(&lookup_key as &dyn AffinityKeyLookup)
             .is_some_and(|entry| failed.as_inet() == Some(&entry.backend))
         {
-            entries.remove(&key);
+            guard.entries.remove(&lookup_key as &dyn AffinityKeyLookup);
+            self.sub_entry_count(1);
         }
     }
 
     fn generate_affinity_key(&self) -> String {
         let tick = self.key_counter.fetch_add(1, Ordering::Relaxed);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        format!("{:x}{:x}", now, tick)
+        let mut buf = [0u8; 16];
+        let tick_hex = format_u64_hex(tick, &mut buf);
+        let mut out = String::with_capacity(self.key_seed_hex.len() + tick_hex.len());
+        out.push_str(&self.key_seed_hex);
+        out.push_str(tick_hex);
+        out
     }
 
     fn cookie_header_value(&self, affinity_key: &str) -> String {
-        let max_age_seconds = (self.config.ttl.as_secs().max(1)).to_string();
-
-        if self.config.cookie_secure {
-            format!(
-                "{}={}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax; Secure",
-                self.config.cookie_name, affinity_key, max_age_seconds
-            )
-        } else {
-            format!(
-                "{}={}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax",
-                self.config.cookie_name, affinity_key, max_age_seconds
-            )
-        }
+        let mut out = String::with_capacity(
+            self.cookie_prefix.len() + affinity_key.len() + self.cookie_suffix.len(),
+        );
+        out.push_str(&self.cookie_prefix);
+        out.push_str(affinity_key);
+        out.push_str(&self.cookie_suffix);
+        out
     }
 
-    fn shard_index_for_key(&self, key: &AffinityMapKey) -> usize {
+    fn shard_index(
+        &self,
+        app_name: &str,
+        transport: lb::TransportKind,
+        affinity_key: &str,
+    ) -> usize {
         let mut hasher = DefaultHasher::new();
-        key.hash(&mut hasher);
-        (hasher.finish() as usize) % self.shards.len()
+        app_name.hash(&mut hasher);
+        transport.hash(&mut hasher);
+        affinity_key.hash(&mut hasher);
+        (hasher.finish() as usize) & (STICKY_SHARD_COUNT - 1)
     }
 
-    fn should_cleanup(&self, shard: &StickyShard) -> bool {
-        shard
-            .op_counter
-            .fetch_add(1, Ordering::Relaxed)
-            .is_multiple_of(128)
+    /// Runs global eviction only if no other thread is already running it, preventing
+    /// multiple workers from piling up on all 64 shard locks simultaneously.
+    fn try_cleanup_global(&self, now: Instant) {
+        if self
+            .cleanup_running
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return;
+        }
+        struct ResetGuard<'a>(&'a AtomicBool);
+        impl Drop for ResetGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard(&self.cleanup_running);
+        self.cleanup_global(now);
     }
 
     fn cleanup_global(&self, now: Instant) {
         let mut shard_guards = self
             .shards
             .iter()
-            .filter_map(|shard| shard.entries.lock().ok())
+            .filter_map(|shard| shard.inner.lock().ok())
             .collect::<Vec<_>>();
 
-        for entries in &mut shard_guards {
-            entries.retain(|_, entry| entry.expires_at > now);
+        let mut current_entries = 0usize;
+        for shard in &mut shard_guards {
+            shard.entries.retain(|_, entry| entry.expires_at > now);
+            current_entries += shard.entries.len();
         }
 
-        let current_entries = shard_guards
-            .iter()
-            .map(|entries| entries.len())
-            .sum::<usize>();
-
         if current_entries <= self.config.max_entries {
+            self.entry_count.store(current_entries, Ordering::Relaxed);
             return;
         }
 
         let overflow = current_entries - self.config.max_entries;
+
+        // Collect only the `overflow` earliest-expiring keys without cloning non-evicted keys.
+        let victims: Vec<(usize, AffinityMapKey)> = if overflow == 1 {
+            let mut oldest: Option<(Instant, usize, &AffinityMapKey)> = None;
+            for (shard_index, shard) in shard_guards.iter().enumerate() {
+                for (key, entry) in shard.entries.iter() {
+                    if oldest
+                        .as_ref()
+                        .is_none_or(|(best_exp, _, _)| entry.expires_at < *best_exp)
+                    {
+                        oldest = Some((entry.expires_at, shard_index, key));
+                    }
+                }
+            }
+            oldest
+                .into_iter()
+                .map(|(_, shard_index, key)| (shard_index, key.clone()))
+                .collect()
+        } else {
+            let mut heap: BinaryHeap<EvictionCandidate<'_>> = BinaryHeap::with_capacity(overflow);
+            let mut sequence = 0u64;
+            for (shard_index, shard) in shard_guards.iter().enumerate() {
+                for (key, entry) in shard.entries.iter() {
+                    let candidate = EvictionCandidate {
+                        expires_at: entry.expires_at,
+                        sequence,
+                        shard_index,
+                        key,
+                    };
+                    sequence += 1;
+
+                    if heap.len() < overflow {
+                        heap.push(candidate);
+                    } else if let Some(mut top) = heap.peek_mut()
+                        && candidate < *top
+                    {
+                        *top = candidate;
+                    }
+                }
+            }
+            heap.into_iter()
+                .map(|c| (c.shard_index, c.key.clone()))
+                .collect()
+        };
+
         let mut removed = 0usize;
-
-        let mut eviction_candidates = BinaryHeap::new();
-        let mut sequence = 0u64;
-
-        for (shard_index, entries) in shard_guards.iter().enumerate() {
-            for (key, entry) in entries.iter() {
-                eviction_candidates.push(Reverse(EvictionItem {
-                    expires_at: entry.expires_at,
-                    sequence,
-                    shard_index,
-                    key: key.clone(),
-                }));
-                sequence += 1;
-            }
-        }
-
-        while removed < overflow {
-            let Some(Reverse(candidate)) = eviction_candidates.pop() else {
-                break;
-            };
-
-            let Some(entries) = shard_guards.get_mut(candidate.shard_index) else {
-                continue;
-            };
-
-            let is_current = entries
-                .get(&candidate.key)
-                .map(|entry| entry.expires_at == candidate.expires_at)
-                .unwrap_or(false);
-
-            if !is_current {
-                continue;
-            }
-
-            if entries.remove(&candidate.key).is_some() {
+        for (shard_index, key) in victims {
+            if let Some(shard) = shard_guards.get_mut(shard_index)
+                && shard.entries.remove(&key).is_some()
+            {
                 removed += 1;
             }
         }
 
-        if removed >= overflow {
-            return;
-        }
-
-        let mut remaining = overflow - removed;
-        for entries in &mut shard_guards {
-            while remaining > 0 {
-                let Some(key) = entries.keys().next().cloned() else {
-                    break;
-                };
-
-                entries.remove(&key);
-                remaining -= 1;
-            }
-
-            if remaining == 0 {
-                break;
-            }
-        }
+        self.entry_count
+            .store(current_entries.saturating_sub(removed), Ordering::Relaxed);
     }
 }
 
+fn format_u64_hex(mut value: u64, buf: &mut [u8; 16]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut index = buf.len();
+    loop {
+        index -= 1;
+        buf[index] = HEX[(value & 0xf) as usize];
+        value >>= 4;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[index..]).expect("hex digits are ASCII")
+}
+
 fn extract_first_path_segment(session: &Session) -> Option<&str> {
-    let path = session.req_header().uri.path();
-    let mut parts = path.split('/').filter(|p| !p.is_empty());
-    parts.next()
+    let trimmed = session.req_header().uri.path().trim_start_matches('/');
+    if trimmed.is_empty() {
+        None
+    } else {
+        trimmed.split('/').next()
+    }
 }
 
 // Missing upstreams are expected to be a short restart gap, so clients should come back soon.
@@ -1025,10 +1184,11 @@ fn health_response(
     method: &http::Method,
 ) -> Result<(ResponseHeader, Bytes)> {
     let is_head = method == http::Method::HEAD;
-    let (code, body) = if method != http::Method::GET && !is_head {
+    let (code, body_bytes): (StatusCode, &'static [u8]) = if method != http::Method::GET && !is_head
+    {
         (
             StatusCode::METHOD_NOT_ALLOWED,
-            r#"{"ok":false,"error":"Method not allowed"}"#.to_string(),
+            br#"{"ok":false,"error":"Method not allowed"}"#,
         )
     } else {
         let ok = match probe {
@@ -1041,17 +1201,23 @@ fn health_response(
             StatusCode::SERVICE_UNAVAILABLE
         };
         // Probes are public on the proxy port, so the body carries no internal detail.
-        let body = format!(
-            r#"{{"ok":{ok},"healthy":{},"ready":{}}}"#,
-            status.healthy, status.ready
-        );
+        let body: &'static [u8] = match (ok, status.healthy, status.ready) {
+            (true, true, true) => br#"{"ok":true,"healthy":true,"ready":true}"#,
+            (true, true, false) => br#"{"ok":true,"healthy":true,"ready":false}"#,
+            (true, false, true) => br#"{"ok":true,"healthy":false,"ready":true}"#,
+            (true, false, false) => br#"{"ok":true,"healthy":false,"ready":false}"#,
+            (false, true, true) => br#"{"ok":false,"healthy":true,"ready":true}"#,
+            (false, true, false) => br#"{"ok":false,"healthy":true,"ready":false}"#,
+            (false, false, true) => br#"{"ok":false,"healthy":false,"ready":true}"#,
+            (false, false, false) => br#"{"ok":false,"healthy":false,"ready":false}"#,
+        };
         (code, body)
     };
 
     let mut resp = ResponseHeader::build(code, Some(4))?;
     resp.insert_header(header::CONTENT_TYPE, "application/json; charset=utf-8")?;
     resp.insert_header(header::CACHE_CONTROL, "no-store")?;
-    resp.set_content_length(body.len())?;
+    resp.set_content_length(body_bytes.len())?;
     if code == StatusCode::METHOD_NOT_ALLOWED {
         resp.insert_header(header::ALLOW, "GET, HEAD")?;
     }
@@ -1060,7 +1226,7 @@ fn health_response(
     let body = if is_head {
         Bytes::new()
     } else {
-        Bytes::from(body)
+        Bytes::from_static(body_bytes)
     };
     Ok((resp, body))
 }
@@ -1094,24 +1260,6 @@ async fn reject_request(
     Ok(true)
 }
 
-fn request_header_count(session: &Session) -> usize {
-    session.req_header().headers.len()
-}
-
-fn request_single_header_size(session: &Session) -> usize {
-    session
-        .req_header()
-        .headers
-        .iter()
-        .map(|(name, value)| name.as_str().len() + value.as_bytes().len())
-        .max()
-        .unwrap_or(0)
-}
-
-fn request_header_size(session: &Session) -> usize {
-    session.downstream_session.to_h1_raw().len()
-}
-
 fn request_content_length(session: &Session) -> Option<u64> {
     session
         .req_header()
@@ -1121,33 +1269,77 @@ fn request_content_length(session: &Session) -> Option<u64> {
         .and_then(|value| value.parse::<u64>().ok())
 }
 
+/// Computes the exact byte length of `http_req_header_to_wire`'s request line and trailing CRLF
+/// so non-HTTP/1 (e.g. HTTP/2) requests avoid allocating and serializing headers just to check size.
+fn h1_wire_request_line_and_end_len(req: &RequestHeader) -> usize {
+    let version_len = match req.version {
+        http::Version::HTTP_2 => 6, // "HTTP/2"
+        _ => 8,                     // "HTTP/0.9", "HTTP/1.0", "HTTP/1.1"
+    };
+    // "<method> <raw_path> <version>\r\n" + trailing "\r\n"
+    req.method.as_str().len() + 1 + req.raw_path().len() + 1 + version_len + 2 + 2
+}
+
 fn request_limit_rejection_status(
     session: &Session,
     limits: &options::ProxyLimitsOptionsParsed,
 ) -> Option<StatusCode> {
-    for check in &limits.checks {
-        match check {
-            options::ProxyLimitCheckParsed::UriBytes(limit) => {
-                if session.req_header().raw_path().len() > *limit {
-                    return Some(StatusCode::URI_TOO_LONG);
-                }
+    let req = session.req_header();
+
+    if let Some(limit) = limits.max_uri_bytes
+        && req.raw_path().len() > limit
+    {
+        return Some(StatusCode::URI_TOO_LONG);
+    }
+
+    if let Some(limit) = limits.max_request_headers
+        && req.headers.len() > limit
+    {
+        return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+    }
+
+    let check_total_without_raw = limits.max_request_header_bytes.is_some()
+        && session.downstream_session.as_http1().is_none();
+
+    if limits.max_single_header_bytes.is_some() || check_total_without_raw {
+        let mut total_bytes = if check_total_without_raw {
+            h1_wire_request_line_and_end_len(req)
+        } else {
+            0
+        };
+
+        for (name, value) in &req.headers {
+            let name_len = name.as_str().len();
+            let value_len = value.as_bytes().len();
+            if let Some(single_limit) = limits.max_single_header_bytes
+                && name_len + value_len > single_limit
+            {
+                return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
             }
-            options::ProxyLimitCheckParsed::RequestHeaders(limit) => {
-                if request_header_count(session) > *limit {
-                    return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
-                }
-            }
-            options::ProxyLimitCheckParsed::SingleHeaderBytes(limit) => {
-                if request_single_header_size(session) > *limit {
-                    return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
-                }
-            }
-            options::ProxyLimitCheckParsed::RequestHeaderBytes(limit) => {
-                if request_header_size(session) > *limit {
+            if check_total_without_raw {
+                // Matches Pingora's `header_to_h1_wire`: "<name>: <value>\r\n"
+                total_bytes += name_len + 2 + value_len + 2;
+                if let Some(total_limit) = limits.max_request_header_bytes
+                    && total_bytes > total_limit
+                {
                     return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
                 }
             }
         }
+
+        if check_total_without_raw
+            && let Some(total_limit) = limits.max_request_header_bytes
+            && total_bytes > total_limit
+        {
+            return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+        }
+    }
+
+    if !check_total_without_raw
+        && let Some(limit) = limits.max_request_header_bytes
+        && session.downstream_session.to_h1_raw().len() > limit
+    {
+        return Some(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
     }
 
     None
@@ -1189,7 +1381,7 @@ fn extract_host(session: &Session) -> Option<Cow<'_, str>> {
     let host_without_port = strip_port_str(host_str);
 
     // Only allocate if lowercase conversion is needed
-    if host_without_port.chars().any(|c| c.is_ascii_uppercase()) {
+    if host_without_port.bytes().any(|b| b.is_ascii_uppercase()) {
         Some(Cow::Owned(host_without_port.to_ascii_lowercase()))
     } else {
         Some(Cow::Borrowed(host_without_port))
@@ -1218,66 +1410,57 @@ fn extract_cookie_value(session: &Session, cookie_name: &str) -> Option<String> 
     })
 }
 
-fn extract_header_value(session: &Session, header_name: &str) -> Option<String> {
-    session
+fn extract_header_value(session: &Session, header_name: &http::HeaderName) -> Option<String> {
+    let value = session
         .req_header()
         .headers
         .get(header_name)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().to_string())
-        .filter(|v| is_cookie_safe_affinity_key(v))
+        .and_then(|v| v.to_str().ok())?
+        .trim();
+
+    if is_cookie_safe_affinity_key(value) {
+        Some(value.to_string())
+    } else {
+        None
+    }
 }
 
 fn is_cookie_safe_affinity_key(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_AFFINITY_KEY_LEN
         && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn strip_first_path_segment<'a>(path_and_query: &'a str, segment: &str) -> Option<Cow<'a, str>> {
-    let (path, query) = match path_and_query.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (path_and_query, None),
-    };
-
     let prefix_len = segment.len() + 1; // "/{segment}".len()
 
-    // Check if path matches "/{segment}" exactly or starts with "/{segment}/"
-    if !path.starts_with('/') || path.len() < prefix_len {
+    // Check if path matches "/{segment}" exactly or starts with "/{segment}/" or "/{segment}?"
+    if !path_and_query.starts_with('/') || path_and_query.len() < prefix_len {
         return None;
     }
 
-    let after_slash = &path[1..];
-    if !after_slash.starts_with(segment) {
+    if !path_and_query[1..].starts_with(segment) {
         return None;
     }
 
-    // Check boundary: must be exact match or followed by '/'
-    let remainder = &path[prefix_len..];
-    let rewritten_path = if remainder.is_empty() {
-        // path == "/{segment}"
-        "/"
+    let remainder = &path_and_query[prefix_len..];
+    if remainder.is_empty() {
+        // path_and_query == "/{segment}"
+        Some(Cow::Borrowed("/"))
     } else if remainder.starts_with('/') {
-        // path starts with "/{segment}/"
-        remainder
+        // "/{segment}/..." (with or without query) is already a contiguous slice.
+        Some(Cow::Borrowed(remainder))
+    } else if remainder.starts_with('?') {
+        // "/{segment}?query" needs a leading '/'.
+        let mut out = String::with_capacity(1 + remainder.len());
+        out.push('/');
+        out.push_str(remainder);
+        Some(Cow::Owned(out))
     } else {
-        // path is like "/{segment}xyz" - not a boundary match
-        return None;
-    };
-
-    // If no query string, we can return a borrowed slice
-    match query {
-        None => Some(Cow::Borrowed(rewritten_path)),
-        Some(q) => {
-            // Must allocate to concatenate path + "?" + query
-            let mut out = String::with_capacity(rewritten_path.len() + 1 + q.len());
-            out.push_str(rewritten_path);
-            out.push('?');
-            out.push_str(q);
-            Some(Cow::Owned(out))
-        }
+        // "/{segment}xyz" - not a boundary match
+        None
     }
 }
 
@@ -1294,7 +1477,7 @@ fn strip_port_str(host: &str) -> &str {
     }
 
     match host.rsplit_once(':') {
-        Some((h, port)) if !h.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => h,
+        Some((h, port)) if !h.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => h,
         _ => host,
     }
 }
@@ -1303,18 +1486,18 @@ fn strip_port_str(host: &str) -> &str {
 pub mod bench {
     use std::collections::HashSet;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
     use std::time::Duration;
 
-    pub use super::RouterConfig;
-    use super::{StickySessionConfig, StickySessionState, StickyShard, resolve_route};
+    pub use super::{AppEntry, AppPools, RouterConfig};
+    use super::{StickySessionConfig, StickySessionState, resolve_route};
     use crate::lb;
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicU64;
 
     const BACKEND: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3000);
 
     pub struct BenchStickySessions {
         state: StickySessionState,
+        app_name: Arc<str>,
         allowed_backends: HashSet<SocketAddr>,
     }
 
@@ -1323,30 +1506,26 @@ pub mod bench {
             let allowed_backends = HashSet::from([BACKEND]);
 
             Self {
-                state: StickySessionState {
-                    config: StickySessionConfig {
-                        enabled: true,
-                        cookie_name: "nmt_affinity".to_string(),
-                        header_name: "x-nmt-affinity-key".to_string(),
-                        ttl: Duration::from_secs(600),
-                        max_entries,
-                        cookie_secure: false,
-                    },
-                    shards: (0..super::STICKY_SHARD_COUNT)
-                        .map(|_| StickyShard {
-                            entries: Mutex::new(std::collections::HashMap::new()),
-                            op_counter: AtomicU64::new(0),
-                        })
-                        .collect(),
-                    key_counter: AtomicU64::new(1),
-                },
+                state: StickySessionState::new(StickySessionConfig {
+                    enabled: true,
+                    cookie_name: "nmt_affinity".to_string(),
+                    header_name: "x-nmt-affinity-key".to_string(),
+                    ttl: Duration::from_secs(600),
+                    max_entries,
+                    cookie_secure: false,
+                }),
+                app_name: Arc::from("app"),
                 allowed_backends,
             }
         }
 
         pub fn bind(&self, affinity_key: &str) {
-            self.state
-                .bind("app", lb::TransportKind::Http1, affinity_key, BACKEND);
+            self.state.bind(
+                &self.app_name,
+                lb::TransportKind::Http1,
+                affinity_key,
+                BACKEND,
+            );
         }
 
         pub fn lookup(&self, affinity_key: &str) -> Option<SocketAddr> {
@@ -1365,29 +1544,31 @@ pub mod bench {
         config: &RouterConfig,
         host: Option<&str>,
         path_first_segment: Option<&str>,
-    ) -> Option<(String, Option<String>)> {
+    ) -> Option<(usize, Option<Arc<str>>)> {
         resolve_route(config, host, path_first_segment)
-            .map(|route| (route.app_name, route.path_rewrite_segment))
+            .map(|route| (route.app_idx, route.path_rewrite_segment))
     }
 
-    pub fn strip_first_path_segment_for_bench(
-        path_and_query: &str,
+    pub fn strip_first_path_segment_for_bench<'a>(
+        path_and_query: &'a str,
         segment: &str,
-    ) -> Option<String> {
-        super::strip_first_path_segment(path_and_query, segment).map(|path| path.into_owned())
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        super::strip_first_path_segment(path_and_query, segment)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        AffinityEntry, AffinityMapKey, FailureHint, HealthProbe, HealthStatus, HealthStatusCell,
-        StickySessionConfig, StickySessionState, StickyShard, apply_upstream_timeouts,
-        failure_body, failure_status, health_response, is_cookie_safe_affinity_key,
-        proxy_error_response, resolve_route, select_backend, strip_first_path_segment,
+        AffinityEntry, AffinityMapKey, AppEntry, AppPools, FailureHint, HealthProbe, HealthStatus,
+        HealthStatusCell, StickySessionConfig, StickySessionState, apply_upstream_timeouts,
+        failure_body, failure_status, h1_wire_request_line_and_end_len, health_response,
+        is_cookie_safe_affinity_key, proxy_error_response, resolve_route, select_backend,
+        strip_first_path_segment,
     };
-    use crate::lb::{self, TransportKind};
+    use crate::lb::{self, RoundRobinPool, TransportKind};
     use crate::options::ProxyTimeoutOptionsParsed;
+    use pingora::http::RequestHeader;
     use pingora::lb::Backend;
     use pingora::lb::health_check::HealthCheck;
     use pingora::protocols::l4::socket::SocketAddr as PeerAddr;
@@ -1395,36 +1576,23 @@ mod tests {
     use pingora::{Error, ErrorType};
     use std::collections::{BTreeSet, HashMap};
     use std::net::SocketAddr;
-    use std::sync::atomic::AtomicU64;
-    use std::sync::{Arc, Barrier, Mutex};
+    use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
 
     fn sticky_state(max_entries: usize) -> StickySessionState {
-        let mut shards = Vec::with_capacity(super::STICKY_SHARD_COUNT);
-        for _ in 0..super::STICKY_SHARD_COUNT {
-            shards.push(StickyShard {
-                entries: Mutex::new(HashMap::new()),
-                op_counter: AtomicU64::new(0),
-            });
-        }
-
-        StickySessionState {
-            config: StickySessionConfig {
-                enabled: true,
-                cookie_name: "nmt_affinity".to_string(),
-                header_name: "x-nmt-affinity-key".to_string(),
-                ttl: Duration::from_secs(60),
-                max_entries,
-                cookie_secure: false,
-            },
-            shards,
-            key_counter: AtomicU64::new(1),
-        }
+        StickySessionState::new(StickySessionConfig {
+            enabled: true,
+            cookie_name: "nmt_affinity".to_string(),
+            header_name: "x-nmt-affinity-key".to_string(),
+            ttl: Duration::from_secs(60),
+            max_entries,
+            cookie_secure: false,
+        })
     }
 
     fn affinity_key(value: &str) -> AffinityMapKey {
         AffinityMapKey {
-            app_name: "app".to_string(),
+            app_name: Arc::from("app"),
             transport: TransportKind::Http1,
             affinity_key: value.to_string(),
         }
@@ -1456,7 +1624,7 @@ mod tests {
         let healthy = SocketAddr::from(([127, 0, 0, 1], 5));
         let members = lb::Members::default();
         members.set(&addrs);
-        let mut pool = lb::new_round_robin_lb(members);
+        let mut pool = RoundRobinPool::new(members);
         pool.set_health_check(Box::new(OnlyHealthy(healthy)));
         pool.update().await.unwrap();
         pool.backends().run_health_check(false).await;
@@ -1464,8 +1632,111 @@ mod tests {
         // Round robin starts each selection one member further, so nine selections start from
         // every member once.
         for _ in 0..addrs.len() {
-            assert_eq!(select_backend(&pool, b"", None), Some(healthy));
+            assert_eq!(select_backend(&pool, None), Some(healthy));
         }
+    }
+
+    #[tokio::test]
+    async fn round_robin_distributes_evenly_across_healthy_backends_when_one_is_down() {
+        /// Fails only the probe of `down`.
+        struct OnlyDown(SocketAddr);
+
+        #[async_trait::async_trait]
+        impl HealthCheck for OnlyDown {
+            async fn check(&self, target: &Backend) -> pingora::Result<()> {
+                if target.addr == PeerAddr::Inet(self.0) {
+                    Err(Error::new_str("down"))
+                } else {
+                    Ok(())
+                }
+            }
+
+            fn health_threshold(&self, _success: bool) -> usize {
+                1
+            }
+        }
+
+        let down = SocketAddr::from(([127, 0, 0, 1], 1));
+        let healthy_b = SocketAddr::from(([127, 0, 0, 1], 2));
+        let healthy_c = SocketAddr::from(([127, 0, 0, 1], 3));
+        let members = lb::Members::default();
+        members.set(&BTreeSet::from([down, healthy_b, healthy_c]));
+        let mut pool = RoundRobinPool::new(members);
+        pool.set_health_check(Box::new(OnlyDown(down)));
+        pool.update().await.unwrap();
+        pool.backends().run_health_check(false).await;
+
+        let mut counts = HashMap::new();
+        for _ in 0..60 {
+            let selected = select_backend(&pool, None).expect("healthy backend");
+            *counts.entry(selected).or_insert(0usize) += 1;
+        }
+
+        assert_eq!(counts.get(&down), None);
+        assert_eq!(counts.get(&healthy_b), Some(&30));
+        assert_eq!(counts.get(&healthy_c), Some(&30));
+    }
+
+    #[tokio::test]
+    async fn concurrent_round_robin_distributes_evenly_after_multiple_down_backends() {
+        /// Passes probes only for `healthy_a` and `healthy_b`.
+        struct TwoHealthy(SocketAddr, SocketAddr);
+
+        #[async_trait::async_trait]
+        impl HealthCheck for TwoHealthy {
+            async fn check(&self, target: &Backend) -> pingora::Result<()> {
+                if target.addr == PeerAddr::Inet(self.0) || target.addr == PeerAddr::Inet(self.1) {
+                    Ok(())
+                } else {
+                    Err(Error::new_str("down"))
+                }
+            }
+
+            fn health_threshold(&self, _success: bool) -> usize {
+                1
+            }
+        }
+
+        // Seven down backends immediately followed by two healthy ones.
+        let healthy_b = SocketAddr::from(([127, 0, 0, 1], 8));
+        let healthy_c = SocketAddr::from(([127, 0, 0, 1], 9));
+        let addrs = (1..=9)
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+            .collect::<BTreeSet<_>>();
+        let members = lb::Members::default();
+        members.set(&addrs);
+        let mut pool = RoundRobinPool::new(members);
+        pool.set_health_check(Box::new(TwoHealthy(healthy_b, healthy_c)));
+        pool.update().await.unwrap();
+        pool.backends().run_health_check(false).await;
+
+        let pool = Arc::new(pool);
+        let start = Arc::new(Barrier::new(8));
+        let threads = (0..8)
+            .map(|_| {
+                let (pool, start) = (pool.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    let mut b_count = 0usize;
+                    let mut c_count = 0usize;
+                    for _ in 0..2_000 {
+                        match select_backend(&pool, None) {
+                            Some(addr) if addr == healthy_b => b_count += 1,
+                            Some(addr) if addr == healthy_c => c_count += 1,
+                            other => panic!("unexpected backend selection: {other:?}"),
+                        }
+                    }
+                    (b_count, c_count)
+                })
+            })
+            .collect::<Vec<_>>();
+
+        let (total_b, total_c) = threads
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .fold((0usize, 0usize), |(ab, ac), (b, c)| (ab + b, ac + c));
+        assert_eq!(total_b, 8_000);
+        assert_eq!(total_c, 8_000);
     }
 
     #[tokio::test]
@@ -1474,13 +1745,13 @@ mod tests {
         let other = SocketAddr::from(([127, 0, 0, 1], 2));
         let members = lb::Members::default();
         members.set(&BTreeSet::from([failed, other]));
-        let pool = lb::new_round_robin_lb(members);
+        let pool = RoundRobinPool::new(members);
         // Both are healthy: nothing but the exclusion keeps a retry off the failed one.
         pool.update().await.unwrap();
 
         // Round robin alternates, so four selections start from each member twice.
         for _ in 0..4 {
-            let selected = select_backend(&pool, b"", Some(&PeerAddr::Inet(failed)));
+            let selected = select_backend(&pool, Some(&PeerAddr::Inet(failed)));
             assert_eq!(selected, Some(other));
         }
     }
@@ -1488,12 +1759,13 @@ mod tests {
     #[test]
     fn a_failed_connect_drops_only_the_mapping_to_that_upstream() {
         let state = sticky_state(8);
+        let app: Arc<str> = Arc::from("app");
         let failed = SocketAddr::from(([127, 0, 0, 1], 1));
         let other = SocketAddr::from(([127, 0, 0, 1], 2));
         let mapped = || state.lookup("app", TransportKind::Http1, "client", |_| true);
 
         // Another request of this client already moved it to an upstream that works.
-        state.bind("app", TransportKind::Http1, "client", other);
+        state.bind(&app, TransportKind::Http1, "client", other);
         state.unbind(
             "app",
             TransportKind::Http1,
@@ -1519,13 +1791,11 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], 1)),
             healthy,
         ]));
-        let mut pool = lb::new_round_robin_lb(members);
+        let mut pool = RoundRobinPool::new(members);
         pool.set_health_check(Box::new(OnlyHealthy(healthy)));
         pool.update().await.unwrap();
         pool.backends().run_health_check(false).await;
 
-        // Selections share the round-robin position, so one can step onto the down member
-        // twice while another takes the healthy one in between.
         let pool = Arc::new(pool);
         let start = Arc::new(Barrier::new(8));
         let threads = (0..8)
@@ -1534,7 +1804,7 @@ mod tests {
                 std::thread::spawn(move || {
                     start.wait();
                     (0..20_000)
-                        .filter(|_| select_backend(&pool, b"", None).is_none())
+                        .filter(|_| select_backend(&pool, None).is_none())
                         .count()
                 })
             })
@@ -1774,12 +2044,12 @@ mod tests {
         backend: &str,
         expires_at: Instant,
     ) {
-        let shard_index = state.shard_index_for_key(&key);
-        let mut entries = state.shards[shard_index]
-            .entries
+        let shard_index = state.shard_index(&key.app_name, key.transport, &key.affinity_key);
+        let mut shard = state.shards[shard_index]
+            .inner
             .lock()
             .expect("sticky shard mutex should not be poisoned");
-        entries.insert(
+        shard.entries.insert(
             key,
             AffinityEntry {
                 backend: backend.parse().expect("socket address"),
@@ -1789,11 +2059,12 @@ mod tests {
     }
 
     fn contains_entry(state: &StickySessionState, key: &AffinityMapKey) -> bool {
-        let shard_index = state.shard_index_for_key(key);
+        let shard_index = state.shard_index(&key.app_name, key.transport, &key.affinity_key);
         state.shards[shard_index]
-            .entries
+            .inner
             .lock()
             .expect("sticky shard mutex should not be poisoned")
+            .entries
             .contains_key(key)
     }
 
@@ -1803,9 +2074,10 @@ mod tests {
             .iter()
             .map(|shard| {
                 shard
-                    .entries
+                    .inner
                     .lock()
                     .expect("sticky shard mutex should not be poisoned")
+                    .entries
                     .len()
             })
             .sum()
@@ -1814,26 +2086,42 @@ mod tests {
     #[test]
     fn route_resolution_prefers_subdomain_then_path_then_default() {
         let config = super::RouterConfig {
-            subdomain_routes: HashMap::from([("app.test".to_string(), "subdomain".to_string())]),
-            path_routes: HashMap::from([("app".to_string(), "path".to_string())]),
-            default_app: Some("default".to_string()),
-            apps: HashMap::new(),
-            max_request_body_bytes: HashMap::new(),
+            subdomain_routes: HashMap::from([("app.test".to_string(), 0)]),
+            path_routes: HashMap::from([("app".to_string(), (1, Arc::from("app")))]),
+            default_app: Some(2),
+            apps: vec![
+                AppEntry {
+                    name: Arc::from("subdomain"),
+                    pools: AppPools::default(),
+                    max_request_body_bytes: None,
+                },
+                AppEntry {
+                    name: Arc::from("path"),
+                    pools: AppPools::default(),
+                    max_request_body_bytes: None,
+                },
+                AppEntry {
+                    name: Arc::from("default"),
+                    pools: AppPools::default(),
+                    max_request_body_bytes: None,
+                },
+            ]
+            .into_boxed_slice(),
         };
 
         let route =
             resolve_route(&config, Some("app.test"), Some("app")).expect("subdomain should match");
-        assert_eq!(route.app_name, "subdomain");
+        assert_eq!(config.apps[route.app_idx].name.as_ref(), "subdomain");
         assert_eq!(route.path_rewrite_segment, None);
 
         let route =
             resolve_route(&config, Some("missing.test"), Some("app")).expect("path should match");
-        assert_eq!(route.app_name, "path");
-        assert_eq!(route.path_rewrite_segment, Some("app".to_string()));
+        assert_eq!(config.apps[route.app_idx].name.as_ref(), "path");
+        assert_eq!(route.path_rewrite_segment.as_deref(), Some("app"));
 
         let route = resolve_route(&config, Some("missing.test"), Some("missing"))
             .expect("default should match");
-        assert_eq!(route.app_name, "default");
+        assert_eq!(config.apps[route.app_idx].name.as_ref(), "default");
         assert_eq!(route.path_rewrite_segment, None);
     }
 
@@ -1937,15 +2225,23 @@ mod tests {
     }
 
     #[test]
-    fn path_rewrite_returns_borrowed_when_no_query() {
+    fn path_rewrite_borrows_contiguous_slices_and_allocates_only_for_root_query() {
         use std::borrow::Cow;
-        // Without query string, should return Cow::Borrowed
+        // Without query string, should return Cow::Borrowed.
         let result = strip_first_path_segment("/auth/login", "auth");
-        assert!(matches!(result, Some(Cow::Borrowed(_))));
+        assert!(matches!(result, Some(Cow::Borrowed("/login"))));
 
-        // With query string, must allocate (Cow::Owned)
+        // Non-root path with query string is already a contiguous slice ("/login?x=1").
         let result = strip_first_path_segment("/auth/login?x=1", "auth");
-        assert!(matches!(result, Some(Cow::Owned(_))));
+        assert!(matches!(result, Some(Cow::Borrowed("/login?x=1"))));
+
+        // Trailing slash with query string is also a contiguous slice ("/?x=1").
+        let result = strip_first_path_segment("/auth/?x=1", "auth");
+        assert!(matches!(result, Some(Cow::Borrowed("/?x=1"))));
+
+        // Root segment directly followed by query must allocate to prepend '/'.
+        let result = strip_first_path_segment("/auth?x=1", "auth");
+        assert!(matches!(result, Some(Cow::Owned(ref s)) if s == "/?x=1"));
     }
 
     #[test]
@@ -2073,5 +2369,103 @@ mod tests {
         assert!(contains_entry(&state, &newer));
         assert!(contains_entry(&state, &newest));
         assert_eq!(sticky_entry_count(&state), 2);
+    }
+
+    #[test]
+    fn sticky_cleanup_bounded_heap_evicts_multiple_oldest_entries() {
+        let state = sticky_state(2);
+        let now = Instant::now();
+        let keys = ["k1", "k2", "k3", "k4", "k5"].map(affinity_key);
+        let offsets = [20u64, 5, 30, 10, 15];
+
+        for (key, secs) in keys.iter().zip(offsets) {
+            insert_entry(
+                &state,
+                key.clone(),
+                "127.0.0.1:3001",
+                now + Duration::from_secs(secs),
+            );
+        }
+
+        state.cleanup_global(now);
+
+        // Two newest (t+20 and t+30) survive; three oldest (t+5, t+10, t+15) are evicted.
+        assert!(contains_entry(&state, &keys[0]));
+        assert!(!contains_entry(&state, &keys[1]));
+        assert!(contains_entry(&state, &keys[2]));
+        assert!(!contains_entry(&state, &keys[3]));
+        assert!(!contains_entry(&state, &keys[4]));
+        assert_eq!(sticky_entry_count(&state), 2);
+    }
+
+    #[test]
+    fn sticky_bind_updates_in_place_and_enforces_capacity() {
+        let state = sticky_state(2);
+        let app: Arc<str> = Arc::from("app");
+        let b1 = SocketAddr::from(([127, 0, 0, 1], 3001));
+        let b2 = SocketAddr::from(([127, 0, 0, 1], 3002));
+
+        state.bind(&app, TransportKind::Http1, "a", b1);
+        state.bind(&app, TransportKind::Http1, "a", b2);
+        assert_eq!(sticky_entry_count(&state), 1);
+        assert_eq!(
+            state.lookup("app", TransportKind::Http1, "a", |_| true),
+            Some(b2)
+        );
+
+        state.bind(&app, TransportKind::Http1, "b", b1);
+        state.bind(&app, TransportKind::Http1, "c", b1);
+        assert_eq!(sticky_entry_count(&state), 2);
+    }
+
+    #[test]
+    fn sticky_lookups_reclaim_expired_entries_across_other_shards() {
+        let state = sticky_state(1_000);
+        let app: Arc<str> = Arc::from("app");
+        let backend = SocketAddr::from(([127, 0, 0, 1], 3001));
+        let past = Instant::now() - Duration::from_secs(1);
+
+        // Seed expired entries across many shards, then settle into hits on a single active key.
+        for i in 0..128 {
+            insert_entry(
+                &state,
+                affinity_key(&format!("expired-{i}")),
+                "127.0.0.1:3001",
+                past,
+            );
+        }
+        state.bind(&app, TransportKind::Http1, "active", backend);
+
+        for _ in 0..(super::LOOKUP_SWEEP_INTERVAL * super::STICKY_SHARD_COUNT as u64) {
+            assert_eq!(
+                state.lookup("app", TransportKind::Http1, "active", |_| true),
+                Some(backend)
+            );
+        }
+
+        assert_eq!(sticky_entry_count(&state), 1);
+    }
+
+    #[test]
+    fn h1_wire_length_matches_pingora_serialization_for_http2() {
+        let mut req = RequestHeader::build("POST", b"/api/items?limit=10", None).unwrap();
+        req.set_version(http::Version::HTTP_2);
+        req.insert_header("host", "example.com").unwrap();
+        req.insert_header("x-custom-token", "abcdef123456").unwrap();
+        req.insert_header("content-type", "application/json")
+            .unwrap();
+
+        let expected = pingora::protocols::http::v1::client::http_req_header_to_wire(&req)
+            .expect("valid h2 request header")
+            .len();
+
+        let computed = h1_wire_request_line_and_end_len(&req)
+            + req
+                .headers
+                .iter()
+                .map(|(n, v)| n.as_str().len() + 2 + v.as_bytes().len() + 2)
+                .sum::<usize>();
+
+        assert_eq!(computed, expected);
     }
 }
