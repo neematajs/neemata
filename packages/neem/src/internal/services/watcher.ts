@@ -19,7 +19,11 @@ import { watchGraph } from '../build/compiler.ts'
 import { resolveNeemRuntimeDeclarations } from '../build/declarations.ts'
 import { createBuildGraph } from '../build/graph.ts'
 import { createLoggerFromConfigInput } from '../logger.ts'
-import { createManifest, writeManifest } from '../manifest/manifest.ts'
+import {
+  createManifest,
+  preloadManifestSchema,
+  writeManifest,
+} from '../manifest/manifest.ts'
 import { importDefault, serializeError } from '../utils.ts'
 
 export type WatcherServiceOptions = {
@@ -157,6 +161,7 @@ export class WatcherService {
       configDir: dirname(this.options.configFile),
     })
     await cleanNeemOutDir(this.options.outDir)
+    preloadManifestSchema()
     const graphWatcher = await watchGraph(graph, {
       onChange: (change) => this.handleChange(change),
       onError: (error) => this.reportError(error),

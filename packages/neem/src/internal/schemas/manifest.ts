@@ -3,13 +3,9 @@ import { isAbsolute, normalize } from 'node:path'
 import * as Schema from 'effect/Schema'
 
 import type { Manifest } from '../manifest/manifest.ts'
+import { NEEM_MANIFEST_SCHEMA_VERSION } from './version.ts'
 
-// Raised with the manifest's shape, and with the protocol between the host and
-// the worker and runner entries: those are bundled into the output, so output
-// built for another protocol must be rebuilt rather than started. Patch
-// messages are exempt: patches come from the development build that also
-// wrote the output they apply to.
-export const NEEM_MANIFEST_SCHEMA_VERSION = 6
+export { NEEM_MANIFEST_SCHEMA_VERSION }
 
 // Strict objects throughout: the manifest is written and read by the same
 // schema version, so unknown keys mean corruption, not forward compatibility.
@@ -220,4 +216,10 @@ export function parseManifest(manifest: unknown): Manifest {
   return Schema.decodeUnknownSync(manifestSchema, {
     onExcessProperty: 'error',
   })(manifest) as Manifest
+}
+
+export function validateManifest(
+  manifest: unknown,
+): asserts manifest is Manifest {
+  parseManifest(manifest)
 }

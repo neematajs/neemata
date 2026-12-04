@@ -31,11 +31,11 @@ export async function watchConfigSignal({
     experimental: { chunkOptimization: false },
     optimization: { inlineConst: false, pifeForModuleWrappers: false },
     watch: {
-      buildDelay: 100,
       clearScreen: false,
       skipWrite: true,
       exclude: 'node_modules/**',
-      watcher: { debounceDelay: 50, useDebounce: true },
+      // The bundle watchers' default; see the compiler.
+      watcher: { debounceDelay: 10, useDebounce: true },
     },
   })
   const ready = createFuture<void>()

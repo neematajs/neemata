@@ -13,13 +13,11 @@ import {
 } from './manifest/env-overrides.ts'
 import {
   assertManifestFilesExist,
+  loadManifestSchema,
   selectManifestRuntimes,
 } from './manifest/manifest.ts'
 import { createRuntimeSnapshot } from './manifest/snapshot.ts'
-import {
-  manifestSchema,
-  NEEM_MANIFEST_SCHEMA_VERSION,
-} from './schemas/manifest.ts'
+import { NEEM_MANIFEST_SCHEMA_VERSION } from './schemas/version.ts'
 import { normalizeError } from './utils.ts'
 
 export const loadSnapshot = (options: LoadRuntimeSnapshotOptions) =>
@@ -41,6 +39,7 @@ export const loadSnapshot = (options: LoadRuntimeSnapshotOptions) =>
           `Manifest schema version mismatch in [${options.manifestFile}]; rebuild the output`,
         ),
       )
+    const { manifestSchema } = yield* attempt(loadManifestSchema)
     const parsed = yield* Schema.decodeUnknownEffect(manifestSchema, {
       onExcessProperty: 'error',
     })(json)

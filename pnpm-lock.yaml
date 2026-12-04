@@ -256,7 +256,7 @@ importers:
         specifier: ^2.38.2
         version: 2.38.2
       '@effect/platform-node':
-        specifier: ^4.1.4
+        specifier: 4.1.4
         version: 4.1.4(effect@4.1.4)(redis@6.3.1(@opentelemetry/api@1.10.0))
       '@nmtjs/common':
         specifier: workspace:*
@@ -268,19 +268,19 @@ importers:
         specifier: ^6.1.7
         version: 6.1.7
       effect:
-        specifier: ^4.1.4
+        specifier: 4.1.4
         version: 4.1.4
       oxc-resolver:
         specifier: ^11.24.2
         version: 11.24.2
       pino:
-        specifier: ^10.4.0
+        specifier: 10.4.0
         version: 10.4.0
       pino-pretty:
-        specifier: ^13.2.0
+        specifier: 13.2.0
         version: 13.2.0
       pino-std-serializers:
-        specifier: ^7.0.0
+        specifier: 7.1.0
         version: 7.1.0
       rolldown:
         specifier: 'catalog:'

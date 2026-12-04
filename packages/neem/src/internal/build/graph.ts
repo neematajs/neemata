@@ -103,11 +103,12 @@ export function createBuildGraph(options: {
   assertRuntimeNamesExist(names, Object.keys(config.runtimes))
   const selected = names ? new Set(names) : undefined
   const rootRolldown = createRootBuildRolldownOptions(config.build)
+  const infraRolldown = createInfraBuildRolldownOptions(config.build)
   const plugins = createPluginNodes(configFile, outDir, config, rootRolldown)
   const pluginRolldown = mergePluginRolldownOptions(plugins)
-  const startEntry = createStartEntryTarget(outDir, rootRolldown)
-  const workerEntry = createWorkerEntryTarget(outDir, rootRolldown)
-  const hostRunnerEntry = createHostRunnerEntryTarget(outDir, rootRolldown)
+  const startEntry = createStartEntryTarget(outDir, infraRolldown)
+  const workerEntry = createWorkerEntryTarget(outDir, infraRolldown)
+  const hostRunnerEntry = createHostRunnerEntryTarget(outDir, infraRolldown)
   const logger = createLoggerTarget(configFile, outDir, config, rootRolldown)
   const runtimes: RuntimeBuildNode[] = []
   for (const [name, runtime] of Object.entries(config.runtimes)) {
@@ -415,6 +416,23 @@ function createRootBuildRolldownOptions(
   }
 
   return Object.keys(rolldown).length > 0 ? rolldown : undefined
+}
+
+// Infrastructure entries are Neem's own runtime bootstrap; user `define` and
+// `minify` target application code so pre-bundled infra can be reused across
+// build configs without falling back to Rolldown.
+function createInfraBuildRolldownOptions(
+  build: NeemBuildConfig | undefined,
+): RolldownOptions | undefined {
+  if (!build) return undefined
+
+  const output: OutputOptions = {}
+  if (build.sourcemap !== undefined) output.sourcemap = build.sourcemap
+  if (build.sourcemapSources !== undefined) {
+    output.sourcemapExcludeSources = build.sourcemapSources === 'exclude'
+  }
+
+  return Object.keys(output).length > 0 ? { output } : undefined
 }
 
 function normalizeUserRolldownOptions(

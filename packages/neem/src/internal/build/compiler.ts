@@ -37,6 +37,11 @@ import type { WorkerUpdate, WorkerUpdateBatch } from './updates.ts'
 import { mergeRolldownOptions } from '../../shared/rolldown.ts'
 import { normalizeError, toFilePath } from '../utils.ts'
 import { NEEM_DEV_RUNTIME } from './dev-runtime.ts'
+import {
+  DEFAULT_PROD_MINIFY,
+  isSourceInfraGroup,
+  tryMaterializePrebuiltInfra,
+} from './infra.ts'
 
 type ArtifactInput = { entry: string; input: string; targetKey?: string }
 
@@ -122,6 +127,8 @@ async function compileBuildGroup(
   group: BuildGroup,
 ): Promise<readonly CompiledTarget[]> {
   if (group.kind === 'target') return [await compileTarget(group.target)]
+  const prebuilt = await tryMaterializePrebuiltInfra(group.targets)
+  if (prebuilt) return prebuilt
   return compileTargetGroup(group.targets)
 }
 
@@ -251,6 +258,18 @@ async function watchBuildGroup(
   }
 
   const { targets } = group
+  const prebuilt = await tryMaterializePrebuiltInfra(targets)
+  if (prebuilt) {
+    return { ready: Promise.resolve(prebuilt), close: async () => {} }
+  }
+  // Installed packages hitting the Rolldown fallback (e.g. inline maps,
+  // embedded sources, or overridden dependency versions) build once without
+  // keeping a persistent watcher open on immutable node_modules.
+  if (!isSourceInfraGroup(targets)) {
+    const compiled = await compileTargetGroup(targets)
+    return { ready: Promise.resolve(compiled), close: async () => {} }
+  }
+
   const metadata: ArtifactBuildMetadata = {
     entryFileNames: new Map(),
     watch: true,
@@ -316,11 +335,27 @@ function watchBundle<TCompiled>(
   const watcher = rolldown.watch(options)
   let initialWatchBuild = true
   let initialCompiled: TCompiled | undefined
+  let pendingBuilds = 0
   const ready = createFuture<TCompiled>()
+
+  const startBuild = () => {
+    pendingBuilds++
+    onWatchBuildStarted()
+  }
+
+  const finishBuild = () => {
+    if (pendingBuilds === 0) return
+    pendingBuilds--
+    onWatchBuildFinished()
+  }
 
   watcher.on('event', async (event) => {
     const code = event?.code
-    if (code === 'START' || code === 'BUNDLE_START') return
+    if (code === 'START') return
+    if (code === 'BUNDLE_START') {
+      startBuild()
+      return
+    }
 
     if (code === 'BUNDLE_END') {
       try {
@@ -333,10 +368,7 @@ function watchBundle<TCompiled>(
         await handlers.onRebuild(compiled)
       } finally {
         if ('result' in event) await event.result?.close?.()
-        // Rolldown rebuilds retain sizeable allocations between watch builds;
-        // nudge V8 to release them during long dev sessions (no-op unless the
-        // process runs with --expose-gc, which bin/neem.js enables).
-        globalThis.gc?.()
+        finishBuild()
       }
       return
     }
@@ -350,6 +382,7 @@ function watchBundle<TCompiled>(
     }
 
     if (code === 'ERROR') {
+      finishBuild()
       ready.reject(event.error)
       await handlers.onError?.(event.error)
       if ('result' in event) await event.result?.close?.()
@@ -359,10 +392,41 @@ function watchBundle<TCompiled>(
   return {
     ready: ready.promise,
     async close() {
+      while (pendingBuilds > 0) finishBuild()
       await watcher.close()
     },
   }
 }
+
+// Rolldown rebuilds retain sizeable allocations between watch builds; nudge V8
+// to release them during long dev sessions (no-op unless the process runs with
+// --expose-gc, which bin/neem.js enables). A full collection blocks this
+// thread, so it cancels whenever a build starts and only arms once every
+// active watch build has settled.
+const GC_IDLE_MS = 1_000
+let gcTimer: NodeJS.Timeout | undefined
+let activeWatchBuilds = 0
+
+function onWatchBuildStarted(): void {
+  activeWatchBuilds++
+  clearTimeout(gcTimer)
+  gcTimer = undefined
+}
+
+function onWatchBuildFinished(): void {
+  activeWatchBuilds = Math.max(0, activeWatchBuilds - 1)
+  if (!globalThis.gc || activeWatchBuilds > 0) return
+  clearTimeout(gcTimer)
+  gcTimer = setTimeout(() => {
+    gcTimer = undefined
+    if (activeWatchBuilds === 0) globalThis.gc?.()
+  }, GC_IDLE_MS)
+  gcTimer.unref()
+}
+
+// Rolldown's own default. Every edit waits this long before it rebuilds, so it
+// is most of a worker patch's latency; it still coalesces an editor's save.
+const DEFAULT_DEBOUNCE_DELAY_MS = 10
 
 function createWatchOptions(
   config: NeemBuildWatchConfig | undefined,
@@ -373,7 +437,7 @@ function createWatchOptions(
       : {}),
     clearScreen: false,
     watcher: {
-      debounceDelay: config?.debounceDelay ?? 50,
+      debounceDelay: config?.debounceDelay ?? DEFAULT_DEBOUNCE_DELAY_MS,
       useDebounce: true,
       ...resolvePollingOptions(config),
     },
@@ -448,7 +512,7 @@ async function watchWorkerTarget(
       skipWrite: false,
       watcher: {
         useDebounce: true,
-        debounceDelay: watchConfig?.debounceDelay ?? 50,
+        debounceDelay: watchConfig?.debounceDelay ?? DEFAULT_DEBOUNCE_DELAY_MS,
         ...resolvePollingOptions(watchConfig),
       },
     },
@@ -472,12 +536,15 @@ async function watchWorkerTarget(
     },
   })
 
+  onWatchBuildStarted()
   try {
     await engine.run()
     await ready.promise
   } catch (error) {
     await engine.close()
     throw error
+  } finally {
+    onWatchBuildFinished()
   }
 
   return {
@@ -496,16 +563,21 @@ async function watchWorkerTarget(
           await engine.notifyPayloadDelivered(filename)
       },
       async ensureOutput() {
-        await engine.ensureLatestBuildOutput()
-        // While the latest source fails to build, DevEngine resolves without
-        // writing output, so the files on disk may predate accepted patches.
-        const state = await engine.getBundleState()
-        if (state.lastBuildErrored || state.hasStaleOutput) {
-          throw new Error(
-            `Worker [${target.key}] source has build errors; its output was not refreshed`,
-          )
+        onWatchBuildStarted()
+        try {
+          await engine.ensureLatestBuildOutput()
+          // While the latest source fails to build, DevEngine resolves without
+          // writing output, so the files on disk may predate accepted patches.
+          const state = await engine.getBundleState()
+          if (state.lastBuildErrored || state.hasStaleOutput) {
+            throw new Error(
+              `Worker [${target.key}] source has build errors; its output was not refreshed`,
+            )
+          }
+          await outputApplied
+        } finally {
+          onWatchBuildFinished()
         }
-        await outputApplied
       },
     },
     async close() {
@@ -674,7 +746,7 @@ function createRolldownOptions(
   const output: OutputOptions = Object.assign(
     {
       sourcemap: true,
-      minify: false,
+      minify: metadata.watch ? false : DEFAULT_PROD_MINIFY,
       dir: target.outDir,
       format: 'esm' as const,
       entryFileNames: resolveTargetFileNames(target, metadata),
@@ -698,7 +770,7 @@ function createRolldownOptions(
       incrementalBuild: metadata.watch,
       ...userOptions.experimental,
     },
-    external: createExternalMatcher(
+    external: createExternalOption(
       target.bundleDependencies ? undefined : userOptions.external,
     ),
     plugins: [
@@ -725,11 +797,12 @@ function createGroupedRolldownOptions(
   const output: OutputOptions = Object.assign(
     {
       sourcemap: true,
-      // Every isolate caches these infrastructure maps. Keep their locations
-      // without embedding dependency source text in each worker; application
-      // artifacts still include sources, and an explicit root option wins.
+      // When source maps are enabled at startup, every isolate caches these
+      // infrastructure maps. Keep their locations without embedding dependency
+      // source text; application artifacts still include sources, and an
+      // explicit root option wins.
       sourcemapExcludeSources: true,
-      minify: false,
+      minify: DEFAULT_PROD_MINIFY,
       dir: firstTarget.outDir,
       format: 'esm' as const,
     },
@@ -740,10 +813,6 @@ function createGroupedRolldownOptions(
       assetFileNames: metadata.watch
         ? createStableWatchAssetFileName
         : '[name]-[hash][extname]',
-      codeSplitting: resolveCodeSplitting(
-        firstTarget.artifact.chunks,
-        inputs.map((input) => input.entry),
-      ),
     },
   )
 
@@ -754,7 +823,7 @@ function createGroupedRolldownOptions(
     platform: 'node',
     ...userOptions,
     experimental: { chunkOptimization: false, ...userOptions.experimental },
-    external: createExternalMatcher(
+    external: createExternalOption(
       firstTarget.bundleDependencies ? undefined : userOptions.external,
     ),
     plugins: [
@@ -795,7 +864,6 @@ const DEFAULT_DEPS_CHUNK_GROUP = {
 
 function resolveCodeSplitting(
   chunks: NeemChunkingOptions | undefined,
-  excludeFromDefaultDeps: readonly string[] = [],
 ): OutputOptions['codeSplitting'] {
   if (chunks === false) return undefined
 
@@ -805,26 +873,11 @@ function resolveCodeSplitting(
   }
 
   return {
-    groups: [...groups, createDefaultDepsChunkGroup(excludeFromDefaultDeps)],
+    groups: [...groups, DEFAULT_DEPS_CHUNK_GROUP],
   }
 }
 
-// When Neem itself is installed as a dependency, the grouped infra entry
-// modules resolve under node_modules and would match the default deps test —
-// merging eagerly-guarded worker/runner entry code into the shared chunk that
-// start.js imports on the main thread. Exclude the entry ids explicitly.
-function createDefaultDepsChunkGroup(
-  excludedIds: readonly string[],
-): NeemChunkGroup {
-  if (excludedIds.length === 0) return DEFAULT_DEPS_CHUNK_GROUP
-  const excluded = new Set(excludedIds)
-  return {
-    name: DEFAULT_DEPS_CHUNK_GROUP.name,
-    test: (id) => !excluded.has(id) && DEFAULT_DEPS_CHUNK_TEST.test(id),
-  }
-}
-
-function createExternalMatcher(
+function createExternalOption(
   userExternal: rolldown.BuildOptions['external'],
 ): rolldown.BuildOptions['external'] {
   return (id, importer, isResolved) => {
@@ -838,7 +891,9 @@ function createExternalMatcher(
         typeof external === 'string' ? external === id : external.test(id),
       )
     }
-    return userExternal === id
+    return typeof userExternal === 'string'
+      ? userExternal === id
+      : userExternal.test(id)
   }
 }
 
@@ -955,26 +1010,29 @@ function createArtifactMetadataPlugin(
 function createNativeAddonPlugin(): rolldown.RolldownPlugin {
   return {
     name: 'neem:native-addon',
-    async load(this: rolldown.PluginContext, id: string) {
-      if (!id.endsWith('.node')) return null
-      const accessible = await this.fs.stat(id).then(
-        () => true,
-        () => false,
-      )
-      if (!accessible) return null
+    load: {
+      // Without a filter, Rolldown calls into JS for every module it loads.
+      filter: { id: /\.node$/ },
+      async handler(this: rolldown.PluginContext, id: string) {
+        const accessible = await this.fs.stat(id).then(
+          () => true,
+          () => false,
+        )
+        if (!accessible) return null
 
-      const refId = this.emitFile({
-        type: 'asset',
-        name: basename(id),
-        source: await this.fs.readFile(id),
-      })
-      const runtimePath = `./${this.getFileName(refId)}`
+        const refId = this.emitFile({
+          type: 'asset',
+          name: basename(id),
+          source: await this.fs.readFile(id),
+        })
+        const runtimePath = `./${this.getFileName(refId)}`
 
-      return [
-        'import { createRequire } from "node:module"',
-        'const require = createRequire(import.meta.url)',
-        `export default require(${JSON.stringify(runtimePath)})`,
-      ].join('\n')
+        return [
+          'import { createRequire } from "node:module"',
+          'const require = createRequire(import.meta.url)',
+          `export default require(${JSON.stringify(runtimePath)})`,
+        ].join('\n')
+      },
     },
   }
 }
