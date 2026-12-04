@@ -97,7 +97,9 @@ export function spawnNode(
   const exit = new Promise<{ code: number | null; signal: string | null }>(
     (resolveExit, reject) => {
       child.once('error', reject)
-      child.once('exit', (code, signal) => {
+      // Wait for `close` so piped stdout/stderr finish draining before callers
+      // inspect them after `waitForExit()`.
+      child.once('close', (code, signal) => {
         exitState = { code, signal }
         resolveExit(exitState)
       })

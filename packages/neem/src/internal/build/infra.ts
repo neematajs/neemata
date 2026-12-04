@@ -24,11 +24,14 @@ export const PREBUILT_INFRA_DIR = fileURLToPath(
   new URL('../../infra/', import.meta.url),
 )
 
-// Preserve function and class names so server-side reflection (ORMs, DI,
-// Effect tagged errors/services) and unmapped stack frames remain intact.
+// Preserve function/class names and line breaks so server-side reflection
+// (ORMs, DI, Effect tagged errors/services) works, unmapped stack frames stay
+// readable, and Node's uncaught-exception printer never dumps a huge single
+// minified line (which overflows non-blocking stderr pipes on macOS).
 export const DEFAULT_PROD_MINIFY: OutputOptions['minify'] = {
   compress: { keepNames: { function: true, class: true } },
   mangle: { keepNames: true },
+  codegen: { removeWhitespace: false },
 }
 
 // Direct runtime dependencies inlined into prebuilt infra and exact-pinned in
