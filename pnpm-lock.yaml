@@ -290,8 +290,8 @@ importers:
         specifier: workspace:*
         version: link:../metrics
       '@nmtjs/proxy':
-        specifier: 1.0.0-beta.12
-        version: 1.0.0-beta.12
+        specifier: 1.0.0-beta.13
+        version: 1.0.0-beta.13
       '@types/node':
         specifier: ^24.19.2
         version: 24.19.2
@@ -411,8 +411,8 @@ importers:
         specifier: workspace:*
         version: link:../effect
       '@nmtjs/proxy':
-        specifier: 1.0.0-beta.12
-        version: 1.0.0-beta.12
+        specifier: 1.0.0-beta.13
+        version: 1.0.0-beta.13
       drizzle-orm:
         specifier: 1.0.0-rc.5
         version: 1.0.0-rc.5(@effect/sql-pg@4.1.4(effect@4.1.4))(@effect/sql-pglite@4.1.4(effect@4.1.4))(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.10.0)(@types/pg@8.20.0)(bun-types@1.3.2(@types/react@19.1.9))(effect@4.1.4)(pg@8.22.0)(valibot@1.4.2(typescript@6.0.3))(zod@4.4.3)
@@ -1361,47 +1361,47 @@ packages:
     resolution: {integrity: sha512-VM6AVh5aYrUZtadC/ozmyx6lr1mE5RKqBXSrF6HkTrft9wFhHKD8hcKJ9v7QeA0H0QX5Og/7L21hILAICqFLww==}
     engines: {node: '>= 12.22.0'}
 
-  '@nmtjs/proxy-darwin-arm64@1.0.0-beta.12':
-    resolution: {integrity: sha512-vAfL8WWMdAyHlBWvHLQpibxKDfFObWS87QNidSg6sVm/B2sW5GIaWNHPMb/B0tJK+IALN+jyqxPEJzWMAnaUGg==}
+  '@nmtjs/proxy-darwin-arm64@1.0.0-beta.13':
+    resolution: {integrity: sha512-QTYO5qxFn4M+wdKOKLq2dfM3XfWxBk0bTFNijLJBtgFTWb675ehgD3xuh40g1C7HKOIHthiKXq+UF9dmxRVQPQ==}
     cpu: [arm64]
     os: [darwin]
 
-  '@nmtjs/proxy-darwin-x64@1.0.0-beta.12':
-    resolution: {integrity: sha512-JrM4a6FislbC904FUtO1pc8+CgIRX3FbR0gtymhQjVKhJ8qnWyt0FGyn5yPlfC/S0cOksj0Coc6k/zTBJpL62w==}
+  '@nmtjs/proxy-darwin-x64@1.0.0-beta.13':
+    resolution: {integrity: sha512-slduwkNyHT6E51mwIYtCMmzvmyiRXf+XvbJa4iOgg0q8s9S9J3GK0CP5vEXfZS/d/ejr+QMhHRFC5SHYkXdVBQ==}
     cpu: [x64]
     os: [darwin]
 
-  '@nmtjs/proxy-linux-arm-gnueabihf@1.0.0-beta.12':
-    resolution: {integrity: sha512-RuTweEfIKVTSwjDpBnjVop59N5dC1Ao49I/rv5USIZe7RNRKrga0hyd3w+gSEhUHFQlXBivUKALeB9FEwVm73A==}
+  '@nmtjs/proxy-linux-arm-gnueabihf@1.0.0-beta.13':
+    resolution: {integrity: sha512-ieQSSxLfDdRtOsq+mstyN7iRFrrFanXEdgwSN9JzXiKaBlRIclMZV4G2kmpj/pq8pTngeLe6dpGRFAIwMFNF0g==}
     cpu: [arm]
     os: [linux]
 
-  '@nmtjs/proxy-linux-arm64-gnu@1.0.0-beta.12':
-    resolution: {integrity: sha512-uQ+GrBwi2ZqSWreKhXPxLKLt7b2OJNQGzhSdJx80h/iKlhSsHiCiDVCuXEEB3Lkc/8E+uNCwaPcEPlRkk1nBzQ==}
+  '@nmtjs/proxy-linux-arm64-gnu@1.0.0-beta.13':
+    resolution: {integrity: sha512-Pg2lWIpS9J0RItxueYX1vF7iGNawc5nhHjb/9yC4G/eG2O2FGKQwcC5A+mI7euR4/C5IP0wPwg59Da3F7MJEuw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@nmtjs/proxy-linux-arm64-musl@1.0.0-beta.12':
-    resolution: {integrity: sha512-1qdEgmuNyO0MjqY51C5HWQduWmpF3dGcKLW9bpOGIOoA0GmjfjacfA8j2ZHRNSfnMwdxtlUlLw5oLhIoLcRgKQ==}
+  '@nmtjs/proxy-linux-arm64-musl@1.0.0-beta.13':
+    resolution: {integrity: sha512-g5MqaP+UAimfZKrAejyvJNa0jw88beb/WvVlHVTvCud+cDnmB8WrTjH6qsBlxhRpMm/42y70YPIHOSpgLYMGzw==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@nmtjs/proxy-linux-x64-gnu@1.0.0-beta.12':
-    resolution: {integrity: sha512-9cl0ynHT7wF8YXNyrEvW0oCKHHKGknrB0pShWBhMbNYmmDZIuWK5EkpxgF3Kv8hkcTTFoHjdZamq8lOe/l8FZA==}
+  '@nmtjs/proxy-linux-x64-gnu@1.0.0-beta.13':
+    resolution: {integrity: sha512-3hiTmN79Mn/Plj/JhZ3Nhki4mezqiTSLuT+oQvlV6RvvIaFMpn7R9g49LICmNlfUcPTlbUatppyMF6csh+owhQ==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@nmtjs/proxy-linux-x64-musl@1.0.0-beta.12':
-    resolution: {integrity: sha512-9V/AwQ/7mtl4dLZ5MfET6S7sX9XxIxTNPQ3MPikTXYGRD3h3dOblboDLckvzEksURDbtnlB4SvUnTOpqsOQcyg==}
+  '@nmtjs/proxy-linux-x64-musl@1.0.0-beta.13':
+    resolution: {integrity: sha512-Ipic7SFm1OpCsOlQaYr4kTajW411Y1btit6jh5kNh9iFypyhVdo2kmnEc+kz9pbiTYJ4N09rM4kqQFiLAK0oMA==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@nmtjs/proxy@1.0.0-beta.12':
-    resolution: {integrity: sha512-PcH4i/bnw0KV5ETC1A7hUu35fzkHslzOvzPtnvebhNSoXOm7vYL1CU1VvkN5IwPvvvscMR4ni6kUh+4Zs83zlg==}
+  '@nmtjs/proxy@1.0.0-beta.13':
+    resolution: {integrity: sha512-dvCzwqw+TFS0Y9r77fOHrcz1srPc/gezKYj9+meDARMg5oMchJ/CkMEvygKJLkzf3joXMGWpSKgdLtkee1/x/g==}
 
   '@nodelib/fs.scandir@2.1.5':
     resolution: {integrity: sha512-vq24Bq3ym5HEQm2NKCr3yXDwjc7vTsEThRDnkp2DK9p1uqLR+DHurm/NOTo0KG7HYHU7eppKZj3MyqYuMBf62g==}
@@ -7524,36 +7524,36 @@ snapshots:
       '@napi-rs/wasm-tools-win32-ia32-msvc': 1.1.2
       '@napi-rs/wasm-tools-win32-x64-msvc': 1.1.2
 
-  '@nmtjs/proxy-darwin-arm64@1.0.0-beta.12':
+  '@nmtjs/proxy-darwin-arm64@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy-darwin-x64@1.0.0-beta.12':
+  '@nmtjs/proxy-darwin-x64@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy-linux-arm-gnueabihf@1.0.0-beta.12':
+  '@nmtjs/proxy-linux-arm-gnueabihf@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy-linux-arm64-gnu@1.0.0-beta.12':
+  '@nmtjs/proxy-linux-arm64-gnu@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy-linux-arm64-musl@1.0.0-beta.12':
+  '@nmtjs/proxy-linux-arm64-musl@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy-linux-x64-gnu@1.0.0-beta.12':
+  '@nmtjs/proxy-linux-x64-gnu@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy-linux-x64-musl@1.0.0-beta.12':
+  '@nmtjs/proxy-linux-x64-musl@1.0.0-beta.13':
     optional: true
 
-  '@nmtjs/proxy@1.0.0-beta.12':
+  '@nmtjs/proxy@1.0.0-beta.13':
     optionalDependencies:
-      '@nmtjs/proxy-darwin-arm64': 1.0.0-beta.12
-      '@nmtjs/proxy-darwin-x64': 1.0.0-beta.12
-      '@nmtjs/proxy-linux-arm-gnueabihf': 1.0.0-beta.12
-      '@nmtjs/proxy-linux-arm64-gnu': 1.0.0-beta.12
-      '@nmtjs/proxy-linux-arm64-musl': 1.0.0-beta.12
-      '@nmtjs/proxy-linux-x64-gnu': 1.0.0-beta.12
-      '@nmtjs/proxy-linux-x64-musl': 1.0.0-beta.12
+      '@nmtjs/proxy-darwin-arm64': 1.0.0-beta.13
+      '@nmtjs/proxy-darwin-x64': 1.0.0-beta.13
+      '@nmtjs/proxy-linux-arm-gnueabihf': 1.0.0-beta.13
+      '@nmtjs/proxy-linux-arm64-gnu': 1.0.0-beta.13
+      '@nmtjs/proxy-linux-arm64-musl': 1.0.0-beta.13
+      '@nmtjs/proxy-linux-x64-gnu': 1.0.0-beta.13
+      '@nmtjs/proxy-linux-x64-musl': 1.0.0-beta.13
 
   '@nodelib/fs.scandir@2.1.5':
     dependencies:

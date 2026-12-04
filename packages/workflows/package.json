@@ -149,7 +149,7 @@
     "@effect/sql-pglite": "4.1.4",
     "@effect/vitest": "4.1.4",
     "@nmtjs/effect": "workspace:*",
-    "@nmtjs/proxy": "1.0.0-beta.12",
+    "@nmtjs/proxy": "1.0.0-beta.13",
     "drizzle-orm": "1.0.0-rc.5",
     "effect": "4.1.4",
     "redis": "6.3.1"
