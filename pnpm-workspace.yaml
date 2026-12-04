@@ -6,7 +6,7 @@ allowBuilds:
 
 catalog:
   rolldown: ^1.4.0
-  zod: ^4.4.3
+  zod: ^4.6.6
 
 # 3 days, in minutes.
 minimumReleaseAge: 4320
