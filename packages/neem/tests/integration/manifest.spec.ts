@@ -18,9 +18,9 @@ import {
   readManifest,
   selectManifestRuntimes,
   toManifestPath,
-  validateManifest,
   writeStartEntries,
 } from '../../src/internal/manifest/manifest.ts'
+import { validateManifest } from '../../src/internal/schemas/manifest.ts'
 import { createTempDir } from '../support/temp.ts'
 
 describe('Neem manifest', () => {

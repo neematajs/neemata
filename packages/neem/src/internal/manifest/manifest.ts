@@ -17,15 +17,30 @@ import {
   assertRuntimeNamesExist,
   normalizeRuntimeNames,
 } from '../runtime-selection.ts'
-import {
-  NEEM_MANIFEST_SCHEMA_VERSION,
-  parseManifest,
-} from '../schemas/manifest.ts'
+import { NEEM_MANIFEST_SCHEMA_VERSION } from '../schemas/version.ts'
 import { toSafeDirName } from '../utils.ts'
 
 export const MANIFEST_FILE = 'neem.manifest.json'
 export const MANIFEST_SCHEMA_VERSION = NEEM_MANIFEST_SCHEMA_VERSION
-export { parseManifest } from '../schemas/manifest.ts'
+
+// The schema pulls in Effect's Schema module, which a watcher thread or a
+// `neem build` would otherwise load before it starts bundling. Loaded on
+// demand, and preloaded while Rolldown builds.
+let manifestSchema: Promise<typeof import('../schemas/manifest.ts')> | undefined
+
+export function loadManifestSchema() {
+  return (manifestSchema ??= import('../schemas/manifest.ts'))
+}
+
+/** Starts loading the manifest schema, for a build to overlap with it. */
+export function preloadManifestSchema(): void {
+  loadManifestSchema().catch(() => undefined)
+}
+
+async function parseManifest(manifest: unknown): Promise<Manifest> {
+  const schema = await loadManifestSchema()
+  return schema.parseManifest(manifest)
+}
 
 export type ManifestArtifact = {
   id: string
@@ -123,7 +138,7 @@ export function createManifest(compiled: CompiledGraph): Manifest {
     manifest.runtimes[name] = { name, env, worker, host, planner }
   }
 
-  validateManifest(manifest)
+  // writeManifest validates it.
   return manifest
 }
 
@@ -154,7 +169,7 @@ export async function writeManifest(
   outDir: string,
   manifest: Manifest,
 ): Promise<string> {
-  const parsed = parseManifest(manifest)
+  const parsed = await parseManifest(manifest)
   await mkdir(outDir, { recursive: true })
   const manifestFile = resolve(outDir, MANIFEST_FILE)
   await writeFile(`${manifestFile}.tmp`, `${JSON.stringify(parsed, null, 2)}\n`)
@@ -201,12 +216,6 @@ export function toManifestArtifact(
   const file = toManifestPath(manifestDir, artifact.file)
   const outDir = toManifestPath(manifestDir, artifact.outDir)
   return { id, kind, owner, file, outDir }
-}
-
-export function validateManifest(
-  manifest: unknown,
-): asserts manifest is Manifest {
-  parseManifest(manifest)
 }
 
 export async function assertManifestFilesExist(

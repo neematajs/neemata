@@ -137,9 +137,20 @@ flags.
 Bun 1.4.3 reports generated locations in the tested error stacks for these external
 Rolldown maps; mapped-stack guarantees below apply to Node.
 
-Application maps embed their original source text. Infrastructure maps retain
-file/line/column mappings but omit embedded dependency sources by default, since
-each worker otherwise caches another copy. Stack locations still map to the
+Application maps embed their original source text. Neem's own runtime
+infrastructure (`runtime/start.js`, `worker-entry.js`, `runner-entry.js`) is
+pre-bundled with `@nmtjs/neem` using preserved function/class names and copied
+into output on `build`, `preview`, and `dev` without running Rolldown, falling
+back automatically when `build.sourcemap: 'inline'`,
+`build.sourcemapSources: 'include'`, or overridden direct runtime dependency
+versions require a local rebuild (set `NEEM_REBUILD_INFRA=1` when overriding a
+transitive dependency or applying same-version patches). `build.minify`
+(defaults to `false` in `dev` and minifying with preserved function/class names
+in `build` and `preview`) and `build.define` apply to application artifacts
+only.
+Infrastructure maps retain file/line/column mappings but omit embedded
+dependency sources by default, since each worker otherwise caches another copy
+when source maps are enabled at startup. Stack locations still map to the
 original files; a debugger needs those files to display infrastructure source.
 Set `build.sourcemapSources: 'include'` to embed sources in every map, or
 `'exclude'` to omit them from application maps as well. `build.sourcemap: false`

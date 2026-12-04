@@ -101,7 +101,13 @@ export type NeemBuildConfig = {
   sourcemap?: OutputOptions['sourcemap']
   /** Defaults to include for application artifacts, exclude for Neem infrastructure. */
   sourcemapSources?: 'include' | 'exclude'
+  /**
+   * Minification for application artifacts (`worker`, `host`, `planner`,
+   * `plugin`, `logger`). Defaults to `false` in `dev` and minifying with
+   * preserved function/class names in `build` and `preview`.
+   */
   minify?: boolean | 'dce-only'
+  /** Compile-time replacements for application artifacts (not Neem infrastructure). */
   define?: Record<string, string>
   watch?: NeemBuildWatchConfig
   /** Restart the runtime once a thread has accepted this many development patches. */

@@ -5,7 +5,7 @@
   "license": "MIT",
   "scripts": {
     "clean-build": "pnpm run --parallel -r clean-build",
-    "build": "pnpm run build:ts",
+    "build": "pnpm run build:ts && node packages/neem/scripts/build-infra.mjs",
     "dev": "pnpm run clean-build && pnpm tsrs -b tsconfig.build.json --watch",
     "clean": "rm -rf dist node_modules && pnpm -r exec rm -rf dist node_modules",
     "test": "pnpm build && vitest run --project '*:unit' && vitest run --project '*:integration' && vitest run --project '*:e2e'",

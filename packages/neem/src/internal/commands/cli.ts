@@ -1,10 +1,7 @@
 import * as module from 'node:module'
 import { resolve } from 'node:path'
 
-import * as Effect from 'effect/Effect'
-
 import type { NeemTestProbe } from '../test-probe.ts'
-import { loadRuntimeSnapshot, runHostUntilClosed } from '../host/bootstrap.ts'
 import { MANIFEST_FILE } from '../manifest/manifest.ts'
 import { enableDefaultSourceMaps } from '../source-maps.ts'
 import { createNeemTestProbe } from '../test-probe.ts'
@@ -134,6 +131,9 @@ async function serveBuiltOutput(options: {
   signal: AbortSignal
   probe: NeemTestProbe | undefined
 }): Promise<void> {
+  // Loaded on demand: `build` and `--help` never start a host.
+  const { loadRuntimeSnapshot, runHostUntilClosed } =
+    await import('../host/bootstrap.ts')
   const { outDir, probe } = options
   const snapshot = await loadRuntimeSnapshot({
     mode: 'production',
@@ -206,7 +206,10 @@ export async function runDevCommand(
 
 async function loadCliEnvFiles(value: string | undefined): Promise<void> {
   if (value === undefined) return
-  const { loadEnvFiles } = await import('../env-files.ts')
+  const [Effect, { loadEnvFiles }] = await Promise.all([
+    import('effect/Effect'),
+    import('../env-files.ts'),
+  ])
   const paths = value.split(',').map((path) => path.trim())
   if (paths.some((path) => !path)) {
     throw new Error('--env-files requires non-empty file paths')

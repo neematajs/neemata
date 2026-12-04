@@ -252,10 +252,13 @@ describe('createBuildGraph', () => {
     const api = graph.runtimes.find((runtime) => runtime.name === 'api')
     expect(graph.startEntry.artifact.rolldown?.output).toMatchObject({
       entryFileNames: 'start.js',
-      minify: 'dce-only',
       sourcemap: 'hidden',
       sourcemapExcludeSources: true,
     })
+    expect(graph.startEntry.artifact.rolldown?.output).not.toHaveProperty(
+      'minify',
+    )
+    expect(graph.startEntry.artifact.rolldown?.transform).toBeUndefined()
     expect(api?.worker?.artifact.rolldown?.transform?.define).toEqual({
       __NEEM_ROOT__: '"root"',
       __NEEM_SHARED__: '"worker"',

@@ -93,8 +93,8 @@ jobs:
           pnpm --filter "./packages/*" --filter "!@nmtjs/proxy" --filter "!@nmtjs/prom-client" -r --no-sort exec sh -c 'test -f README.md || cp "$GITHUB_WORKSPACE/README.md" ./'
           pnpm --filter "./packages/*" --filter "!@nmtjs/proxy" --filter "!@nmtjs/prom-client" -r --no-sort exec cp "$GITHUB_WORKSPACE/LICENSE.md" ./
 
-      - name: Build TypeScript packages
-        run: pnpm run build:ts
+      - name: Build packages
+        run: pnpm run build
 
       - name: Dry-run publish and publish
         run: |

@@ -72,10 +72,31 @@ describe('Neem package consumer smoke', () => {
         installedPackageJson.exports['.'].types,
       ),
     )
+    await expectFile(
+      resolve(
+        fixture.consumerDir,
+        `node_modules/@nmtjs/${implementation}/dist/infra/meta.json`,
+      ),
+    )
 
     await runPnpm(['run', 'typecheck'], fixture.consumerDir, 90_000)
     await runPnpm(['run', 'build'], fixture.consumerDir, 90_000)
     await expectFile(resolve(fixture.consumerDir, 'dist/start.js'))
+
+    // Confirm the installed build copied the packaged prebuilt infra rather
+    // than falling back to Rolldown.
+    const packagedWorkerMap = await readFile(
+      resolve(
+        fixture.consumerDir,
+        `node_modules/@nmtjs/${implementation}/dist/infra/worker-entry.js.map`,
+      ),
+      'utf8',
+    )
+    const emittedWorkerMap = await readFile(
+      resolve(fixture.consumerDir, 'dist/runtime/worker-entry.js.map'),
+      'utf8',
+    )
+    expect(emittedWorkerMap).toBe(packagedWorkerMap)
 
     const node = spawnNode([resolve(fixture.consumerDir, 'dist/start.js')], {
       cwd: fixture.consumerDir,
@@ -213,7 +234,7 @@ function toPublishedManifest(
   // exports to the already built package and rewriting monorepo-only specs.
   const published: PackageJson = {
     ...manifest,
-    version: '0.0.0',
+    version: manifest.version ?? '0.0.0',
     exports: manifest.publishConfig?.exports ?? manifest.exports,
     dependencies: rewriteDependencies(
       manifest.dependencies,

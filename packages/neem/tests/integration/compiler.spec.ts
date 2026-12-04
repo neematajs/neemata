@@ -25,6 +25,7 @@ import {
   watchTarget,
 } from '../../src/internal/build/compiler.ts'
 import { createBuildGraph } from '../../src/internal/build/graph.ts'
+import { DEFAULT_PROD_MINIFY } from '../../src/internal/build/infra.ts'
 import { raceWithTimeout } from '../../src/internal/utils.ts'
 import { defineRuntime } from '../../src/public/config.ts'
 import { createTempDir } from '../support/temp.ts'
@@ -79,11 +80,54 @@ describe('Neem compiler', () => {
     await compileTarget(target)
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
-    if (typeof options.external !== 'function')
-      throw new Error('Missing external matcher')
-    expect(options.external('effect/Effect', undefined, false)).toBe(false)
-    expect(options.external('@nmtjs/neem/host', undefined, false)).toBe(false)
-    expect(options.external('node:worker_threads', undefined, false)).toBe(true)
+    expect(isExternal(options.external, 'effect/Effect')).toBe(false)
+    expect(isExternal(options.external, '@nmtjs/neem/host')).toBe(false)
+  })
+
+  it('matches runtime builtins and declarative application externals', async () => {
+    const target = await createTarget()
+    target.artifact.rolldown = { external: ['pg', /^@aws-sdk\//] }
+    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
+    await compileTarget(target)
+
+    const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
+    expect(isExternal(options.external, 'node:fs')).toBe(true)
+    expect(isExternal(options.external, 'fs')).toBe(true)
+    expect(isExternal(options.external, 'pg')).toBe(true)
+    expect(isExternal(options.external, '@aws-sdk/client-s3')).toBe(true)
+    expect(isExternal(options.external, 'effect/Effect')).toBe(false)
+  })
+
+  it('keeps an application external function and short-circuits builtins before calling it', async () => {
+    const target = await createTarget()
+    const matcher = vi.fn((id: string) => id === 'pg')
+    target.artifact.rolldown = { external: matcher }
+    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
+    await compileTarget(target)
+
+    const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
+    expect(isExternal(options.external, 'node:fs')).toBe(true)
+    expect(isExternal(options.external, 'fs')).toBe(true)
+    expect(matcher).not.toHaveBeenCalled()
+    expect(isExternal(options.external, 'pg')).toBe(true)
+    expect(isExternal(options.external, 'effect/Effect')).toBe(false)
+    expect(matcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('filters the native addon loader to .node modules', async () => {
+    const target = await createTarget()
+    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
+    await compileTarget(target)
+
+    const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
+    const plugin = normalizePluginOptions(options.plugins).find(
+      (plugin) => isRecord(plugin) && plugin.name === 'neem:native-addon',
+    )
+    const load = isRecord(plugin) ? plugin.load : undefined
+    if (!isRecord(load)) throw new Error('Missing filtered load hook')
+    const filter = load.filter as { id: RegExp }
+    expect(filter.id.test('/app/node_modules/pkg/addon.node')).toBe(true)
+    expect(filter.id.test('/app/src/index.ts')).toBe(false)
   })
 
   it('compiles infra targets with one multi-entry rolldown build', async () => {
@@ -113,22 +157,12 @@ describe('Neem compiler', () => {
     expect(infraOptions.output).toMatchObject({
       dir: resolve(root, 'dist/runtime'),
       entryFileNames: '[name].js',
+      minify: DEFAULT_PROD_MINIFY,
     })
     expect(infraOptions.treeshake).toBeUndefined()
-    // The default deps group must not swallow the grouped entry modules: when
-    // Neem is installed as a dependency they resolve under node_modules, and
-    // merging worker/runner entry code into the shared deps chunk breaks the
-    // main-thread start path (see packaging e2e).
-    const depsGroup = getCodeSplittingGroups(infraOptions).at(-1) as {
-      name: string
-      test: (id: string) => boolean
-    }
-    expect(depsGroup.name).toBe('deps')
-    expect(depsGroup.test).toBeTypeOf('function')
-    expect(depsGroup.test('/repo/node_modules/zod/index.js')).toBe(true)
-    expect(depsGroup.test(entryPath(graph.workerEntry))).toBe(false)
-    expect(depsGroup.test(entryPath(graph.hostRunnerEntry))).toBe(false)
-    expect(depsGroup.test(entryPath(graph.startEntry))).toBe(false)
+    // Infra relies on Rolldown's natural chunking rather than a catch-all
+    // node_modules group so host-only code stays out of worker/runner threads.
+    expect(getCodeSplittingGroups(infraOptions)).toEqual([])
     expect(compiled.targets).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -166,6 +200,26 @@ describe('Neem compiler', () => {
     )
     expect(compiled.bundle).toBeUndefined()
     expect(options.treeshake).toBeUndefined()
+    expect(options.output).toMatchObject({ minify: DEFAULT_PROD_MINIFY })
+  })
+
+  it('defaults user targets to unminified in watch mode and honors explicit minify overrides', async () => {
+    const target = await createTarget()
+    const watcher = createWatcher()
+    rolldownMock.watch.mockReturnValue(watcher)
+
+    const watched = await watchTarget(target)
+    const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
+    expect(watchOptions.output).toMatchObject({ minify: false })
+    watcher.emit('event', { code: 'END' })
+    await watched.ready
+    await watched.close()
+
+    target.artifact.rolldown = { output: { minify: false } }
+    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
+    await compileTarget(target)
+    const buildOptions = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
+    expect(buildOptions.output).toMatchObject({ minify: false })
   })
 
   it('appends default deps chunk group after user chunk groups', async () => {
@@ -289,7 +343,7 @@ describe('Neem compiler', () => {
     const options = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(options.watch).toMatchObject({
       clearScreen: false,
-      watcher: { debounceDelay: 50, useDebounce: true },
+      watcher: { debounceDelay: 10, useDebounce: true },
     })
     expect(options.watch).not.toHaveProperty('buildDelay')
   })
@@ -849,6 +903,16 @@ function collectEntryMetadata(
   if (!handler) throw new Error('Expected Neem metadata plugin hook')
 
   handler.call({}, {}, bundle)
+}
+
+// How Rolldown applies an `external` option to an unresolved id.
+function isExternal(external: BuildOptions['external'], id: string): boolean {
+  if (typeof external === 'function') return !!external(id, undefined, false)
+  return [external ?? []]
+    .flat()
+    .some((pattern) =>
+      typeof pattern === 'string' ? pattern === id : pattern.test(id),
+    )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

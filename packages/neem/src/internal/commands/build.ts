@@ -9,7 +9,11 @@ import { assertSafeNeemOutDir, cleanNeemOutDir } from '../build/clean.ts'
 import { compileGraph } from '../build/compiler.ts'
 import { resolveNeemRuntimeDeclarations } from '../build/declarations.ts'
 import { createBuildGraph } from '../build/graph.ts'
-import { createManifest, writeManifest } from '../manifest/manifest.ts'
+import {
+  createManifest,
+  preloadManifestSchema,
+  writeManifest,
+} from '../manifest/manifest.ts'
 import { importDefault } from '../utils.ts'
 import { resolveBuildOutDir } from './out-dir.ts'
 
@@ -69,6 +73,7 @@ export async function buildNeem(
 
   assertSafeNeemOutDir({ outDir, configDir: dirname(configFile) })
   await cleanNeemOutDir(outDir)
+  preloadManifestSchema()
   const compiled = await compileGraph(graph, command)
   const manifest = createManifest(compiled)
   const manifestFile = await writeManifest(outDir, manifest)

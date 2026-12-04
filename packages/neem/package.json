@@ -9,7 +9,8 @@
     "directory": "packages/neem"
   },
   "scripts": {
-    "build": "tsrs -b tsconfig.build.json",
+    "build": "tsrs -b tsconfig.build.json && node scripts/build-infra.mjs",
+    "build:infra": "node scripts/build-infra.mjs",
     "clean-build": "rm -rf ./dist",
     "check:type": "tsrs -p tsconfig.json --noEmit",
     "test": "pnpm run test:unit && pnpm run test:integration && pnpm run test:e2e",
@@ -63,12 +64,12 @@
     "consola": "^3.4.2",
     "defu": "^6.1.7",
     "oxc-resolver": "^11.24.2",
-    "pino": "^10.4.0",
-    "pino-pretty": "^13.2.0",
-    "pino-std-serializers": "^7.0.0",
+    "pino": "10.4.0",
+    "pino-pretty": "13.2.0",
+    "pino-std-serializers": "7.1.0",
     "rolldown": "catalog:",
-    "effect": "^4.1.4",
-    "@effect/platform-node": "^4.1.4"
+    "effect": "4.1.4",
+    "@effect/platform-node": "4.1.4"
   },
   "peerDependencies": {
     "@nmtjs/proxy": "^1.0.0-beta.13"
