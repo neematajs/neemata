@@ -541,7 +541,7 @@ export type NeemRuntimeWorkerContext<Data = unknown, Definition = unknown> = {
 
 export type NeemRuntimeWorker<Data = unknown, Definition = unknown> = {
   readonly _?: { data: Data; definition: Definition }
-  reload?: 'generation' | 'thread'
+  reload?: 'in-place' | 'thread'
   definition: Definition
   createRuntime: (
     ctx: NeemRuntimeWorkerContext<Data, Definition>,

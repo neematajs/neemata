@@ -29,6 +29,9 @@ named `HostController`. Remove old build output and run `neem build` again:
 manifest schema version 4 is deliberately rejected, since its bundled worker
 transport is incompatible with this host.
 
+The worker option `reload: 'generation'` is now `reload: 'in-place'`. It is
+still the default, so only a worker that sets it explicitly needs the change.
+
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
 Effect resources. Embedded hooks use `createHostHooks()` from `@nmtjs/neem/host`.
@@ -148,9 +151,9 @@ for repeatable development, production runtime, and build measurements.
 ## Ownership and transport
 
 The host serializes mutations with `Semaphore`; shutdown interrupts the active
-operation and closes its resources. Each runtime owns a generation scope, which
-owns its planner/host runner and parallel worker scopes. A generation's failure
-`Deferred` cannot restart a newer generation. Application replacement is serialized
+operation and closes its resources. Each start of a runtime owns a run scope, which
+owns its planner/host runner and parallel worker scopes. A run's failure
+`Deferred` cannot restart a newer run. Application replacement is serialized
 inside each worker, and a cancelled queued patch cannot release another patch's permit.
 
 Effect `RpcClient` / `RpcServer`, schemas, `Transferable`, and
@@ -205,7 +208,7 @@ Plugins dispose in reverse acquisition order. Embedded hosts use the native
 
 The proxy controller uses Effect serialization and scheduled retries. The native
 proxy still forwards traffic. Neem retains route selection, readiness policy,
-restart decisions, generation identity, and the single shared shutdown budget.
+restart decisions, run identity, and the single shared shutdown budget.
 A native call or Promise that cannot be cancelled may finish after the caller's
 budget; its cleanup remains owned and workers can still be forcibly terminated.
 
@@ -264,13 +267,13 @@ Conventional runtime and planner lookup recognizes `.ts`, `.mts`, `.js` and
 ## Runtime restart
 
 `neem dev` builds runtime workers with Rolldown DevEngine. An edit to a worker
-or its bundled dependencies stops the current runtime generation and creates
-and starts the updated worker in the same thread. Neem awaits cleanup before
+or its bundled dependencies stops the thread's current runtime instance and
+creates and starts the updated one in the same thread. Neem awaits cleanup before
 starting the replacement; planners and hosts keep their existing rebuild and
 reload behavior. The replacement may report other upstreams, such as a port
 the system assigned: the proxy routes to them before the runtime is ready
 again, and `runtime:reload` hooks receive them. Requests arriving between the
-old generation's stop and that update fail. Every restart of a patched runtime,
+old instance's stop and that update fail. Every restart of a patched runtime,
 including host recovery after a crash, first rewrites the worker output so it
 loads the accepted patches.
 
@@ -279,15 +282,15 @@ registered for the update, an update to a module that has not run yet (such as
 one reached only through a pending dynamic `import()`), or a worker declaring
 `reload: 'thread'` falls back to restarting the runtime: all of its worker
 threads and its host runner start again from fresh output. Fallback logs
-include the reason. Syntax errors are logged and leave the last good generation
+include the reason. Syntax errors are logged and leave the last good instance
 running until the source is fixed. A restart never loads output older than the
-running generation; when the latest worker output cannot be written, the
+running code; when the latest worker output cannot be written, the
 restart is deferred until the worker builds again.
 
 Each thread reports one of three patch outcomes: `applied`; `rejected`, which
-retired nothing, so the old generation keeps serving and the runtime falls back
+retired nothing, so the old instance keeps serving and the runtime falls back
 to the restart above; or `unavailable`, when the patch failed after it began
-disposing the old generation (a throwing dispose callback, an updated worker
+disposing the old instance (a throwing dispose callback, an updated worker
 that declares `reload: 'thread'`, a replacement that failed to start) or the
 worker never answered it, so recovery restarts the
 runtime from the current output at once. If
@@ -313,8 +316,8 @@ self-accepting boundaries are supported.
 
 Use `defineRuntimeWorker({ definition, createRuntime, reload: 'thread' })` when
 every edit needs that runtime restart with fresh threads. The default is
-`reload: 'generation'`; `stop()` must release the generation's resources before
-its replacement can start.
+`reload: 'in-place'`; `stop()` must release the runtime's resources before its
+replacement can start.
 
 `build.updates.maxPatches` limits accepted patches per thread (default `50`).
 After that many patches, the next update restarts the runtime from fresh

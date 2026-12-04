@@ -18,7 +18,7 @@ export default defineEffectWorker(() => ({
   main: (ready) =>
     Effect.gen(function* () {
       // Register before acquiring the server so this runs after its listener
-      // closes. The URL identifies a generation even when a reload starts
+      // closes. The URL identifies an instance even when a reload starts
       // several servers with the same marker.
       const listener: { url?: string } = {}
       yield* Effect.addFinalizer(() =>

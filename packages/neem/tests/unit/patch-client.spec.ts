@@ -186,7 +186,7 @@ describe('patch client', () => {
     expect(app.events).toEqual([])
   })
 
-  it('reports the generation unavailable when a disposer throws', async () => {
+  it('reports the instance unavailable when a disposer throws', async () => {
     const { client, runtime } = install()
     const app = acceptingApp(runtime, {
       dispose: () => {
@@ -232,7 +232,7 @@ describe('patch client', () => {
     expect(guard).not.toHaveBeenCalled()
   })
 
-  it('reports the generation unavailable when the accept callback fails', async () => {
+  it('reports the instance unavailable when the accept callback fails', async () => {
     const { client, runtime } = install()
     const app = acceptingApp(runtime, {
       accept: () => {
@@ -260,7 +260,7 @@ describe('patch client', () => {
     const { client, runtime } = install()
     const app = acceptingApp(runtime, {
       dispose: (data) => {
-        data.generation = 1
+        data.instance = 1
       },
     })
     const load = vi.fn(async () => app.registerFactories())
@@ -312,7 +312,7 @@ function acceptingApp(
     return { value: `v${version}` }
   }
   const entry: ModuleBody = (hot) => {
-    if (version > 1) events.push(`run:entry:${String(hot.data.generation)}`)
+    if (version > 1) events.push(`run:entry:${String(hot.data.instance)}`)
     hot.dispose((data) => {
       events.push('dispose:entry')
       hooks.dispose?.(data)

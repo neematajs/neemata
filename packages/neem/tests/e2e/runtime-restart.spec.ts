@@ -20,10 +20,10 @@ describe('Neem runtime restart', () => {
   it('patches both threads in place after a leaf edit', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    const initial = await generations(fixture, neem, 'v1', 1)
+    const initial = await instances(fixture, neem, 'v1', 1)
 
     await editMarker(fixture, neem, 'v1', 'v2')
-    const updated = await generations(fixture, neem, 'v2', 2)
+    const updated = await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
 
     expect(new Set(updated.map((event) => event.threadId))).toEqual(
@@ -36,17 +36,17 @@ describe('Neem runtime restart', () => {
     for (const next of updated) {
       const stopped = events.findIndex(
         (event) =>
-          event.event === 'worker-generation-stop' &&
+          event.event === 'worker-instance-stop' &&
           event.threadId === next.threadId &&
-          event.generation === 1,
+          event.instance === 1,
       )
       expect(stopped).toBeGreaterThanOrEqual(0)
       expect(stopped).toBeLessThan(
         events.findIndex(
           (event) =>
-            event.event === 'worker-generation-start' &&
+            event.event === 'worker-instance-start' &&
             event.threadId === next.threadId &&
-            event.generation === 2,
+            event.instance === 2,
         ),
       )
     }
@@ -55,7 +55,7 @@ describe('Neem runtime restart', () => {
   it('keeps both threads running after an edit that changes no code', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
 
     // A comment-only edit reaches the threads as an update with no patch file.
     await replaceInFile(
@@ -76,7 +76,7 @@ describe('Neem runtime restart', () => {
     ).toHaveLength(0)
   }, 60_000)
 
-  it('routes to the ports a patched generation bound, without restarting its threads', async () => {
+  it('routes to the ports a patched instance bound, without restarting its threads', async () => {
     const fixture = await createFixture()
     const [serverPort] = await getDistinctFreePorts(1)
     await replaceInFile(fixture.valueFile, 'upstream: false', 'upstream: true')
@@ -141,13 +141,13 @@ export default defineConfig({
   it('starts the patched marker after a planner-only reload', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await editMarker(fixture, neem, 'v1', 'v2')
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
 
     await replaceInFile(fixture.plannerFile, "label: 'one'", "label: 'changed'")
-    await generations(fixture, neem, 'v2', 1)
+    await instances(fixture, neem, 'v2', 1)
     expect(
       neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
     ).toHaveLength(2)
@@ -161,11 +161,11 @@ export default defineConfig({
       'defineConfig({ build: { updates: { maxPatches: 2 } },',
     )
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
 
     for (let patch = 1; patch <= 2; patch++) {
       await editMarker(fixture, neem, `v${patch}`, `v${patch + 1}`)
-      await generations(fixture, neem, `v${patch + 1}`, patch + 1)
+      await instances(fixture, neem, `v${patch + 1}`, patch + 1)
       await applied(neem, patch)
     }
     expect(
@@ -178,7 +178,7 @@ export default defineConfig({
       30_000,
     )
     expect(fallback.reason).toContain('patch budget')
-    await generations(fixture, neem, 'v4', 1)
+    await instances(fixture, neem, 'v4', 1)
     expect(
       neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
     ).toHaveLength(2)
@@ -190,18 +190,18 @@ export default defineConfig({
     const neem = await startWithPatchClients(fixture, {
       NEEM_RESTART_CRASH_FILE: crashFile,
     })
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await editMarker(fixture, neem, 'v1', 'v2')
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
 
     const crashed = neem.events().length
     await writeFile(crashFile, '')
-    await generations(fixture, neem, 'v2', 1)
+    await instances(fixture, neem, 'v2', 1)
     // Recovery-created threads must also be registered as patch clients.
     await patchClients(neem, crashed)
     await editMarker(fixture, neem, 'v2', 'v3')
-    await generations(fixture, neem, 'v3', 2)
+    await instances(fixture, neem, 'v3', 2)
     await applied(neem, 2)
   }, 60_000)
 
@@ -213,15 +213,15 @@ export default defineConfig({
       NEEM_RESTART_CRASH_FILE: crashFile,
       NEEM_RESTART_RETIRED_FILE: retiredFile,
     })
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await editMarker(fixture, neem, 'v1', 'v2')
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
 
     // Pre-patch output would fail before readiness and exhaust recovery.
     await writeFile(retiredFile, '')
     await writeFile(crashFile, '')
-    await generations(fixture, neem, 'v2', 1)
+    await instances(fixture, neem, 'v2', 1)
   }, 60_000)
 
   it('loads an edit to a lazily imported module that has not run yet', async () => {
@@ -230,7 +230,7 @@ export default defineConfig({
     const neem = await startWithPatchClients(fixture, {
       NEEM_RESTART_LAZY_FILE: lazyFile,
     })
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await replaceInFile(
       resolve(fixture.caseDir, 'lazy-value.ts'),
       "lazyValue = 'l1'",
@@ -244,7 +244,7 @@ export default defineConfig({
       30_000,
     )
     expect(fallback.reason).toContain('not run yet')
-    await generations(fixture, neem, 'v1', 1, 4)
+    await instances(fixture, neem, 'v1', 1, 4)
 
     await writeFile(lazyFile, '')
     const loaded = await waitFor(async () => {
@@ -264,7 +264,7 @@ export default defineConfig({
       "runtimes: ['./api.runtime.ts', './aux.runtime.ts']",
     )
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await auxStarted(fixture, 'one')
 
     // The replacement starts slowly and then fails, so the aux planner change
@@ -281,7 +281,7 @@ export default defineConfig({
         )
         .replace(failStart, "failStart: string = 'patched'")
     })
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await replaceInFile(
       resolve(fixture.caseDir, 'aux.planner.ts'),
       "label: 'one'",
@@ -299,11 +299,11 @@ export default defineConfig({
   it('runs dispose callbacks of replaced modules with their hot data', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await editMarker(fixture, neem, 'v1', 'v2')
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await editMarker(fixture, neem, 'v2', 'v3')
-    await generations(fixture, neem, 'v3', 3)
+    await instances(fixture, neem, 'v3', 3)
 
     const disposed = (await readRuntimeEvents(fixture.eventsFile))
       .filter((event) => event.event === 'definition-dispose')
@@ -339,13 +339,13 @@ export default defineConfig({
       'workers: []',
       "workers: [{ label: 'one' }]",
     )
-    await generations(fixture, neem, 'v2', 1, 1)
+    await instances(fixture, neem, 'v2', 1, 1)
   }, 60_000)
 
-  it('keeps the last generation on a syntax error and patches after repair', async () => {
+  it('keeps the last instance on a syntax error and patches after repair', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await replaceInFile(fixture.valueFile, "marker: 'v1'", 'marker: !!!', neem)
     await neem.waitForEvent(
       (event) => event.event === 'watcher:worker-patch-failed',
@@ -356,16 +356,16 @@ export default defineConfig({
     ).toHaveLength(0)
 
     await replaceInFile(fixture.valueFile, 'marker: !!!', "marker: 'v2'", neem)
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
   }, 60_000)
 
   it('defers a restart while the worker source fails to build', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await editMarker(fixture, neem, 'v1', 'v2')
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
 
     await replaceInFile(fixture.valueFile, "marker: 'v2'", 'marker: !!!', neem)
@@ -385,18 +385,18 @@ export default defineConfig({
     ).toHaveLength(0)
 
     await replaceInFile(fixture.valueFile, 'marker: !!!', "marker: 'v3'", neem)
-    await generations(fixture, neem, 'v3', 1)
+    await instances(fixture, neem, 'v3', 1)
     const v1Starts = (await readRuntimeEvents(fixture.eventsFile)).filter(
       (event) =>
-        event.event === 'worker-generation-start' && event.marker === 'v1',
+        event.event === 'worker-instance-start' && event.marker === 'v1',
     )
     expect(v1Starts).toHaveLength(2)
   }, 60_000)
 
-  it('restarts from current output when a patch retires the generation', async () => {
+  it('restarts from current output when a patch retires the instance', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
 
     const retired = neem.events().length
     await editDefinition(fixture, neem, ['v1', 'v2'], ['never', 'patched'])
@@ -406,7 +406,7 @@ export default defineConfig({
     )
     expect(unavailable.reason).toContain('Worker start failed for v2')
     // Recovery starts fresh threads from output that includes the edit.
-    await generations(fixture, neem, 'v2', 1)
+    await instances(fixture, neem, 'v2', 1)
     expect(
       neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
     ).toHaveLength(2)
@@ -414,14 +414,14 @@ export default defineConfig({
     // The recovered threads are patch clients again.
     await patchClients(neem, retired)
     await editDefinition(fixture, neem, ['v2', 'v3'], ['patched', 'never'])
-    await generations(fixture, neem, 'v3', 2)
+    await instances(fixture, neem, 'v3', 2)
     await applied(neem, 1)
   }, 60_000)
 
   it('waits for the next successful build when the restarted output also fails', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
 
     await editDefinition(fixture, neem, ['v1', 'v2'], ['never', 'always'])
     await neem.waitForEvent(
@@ -434,10 +434,10 @@ export default defineConfig({
       (event) => event.event === 'runtime:error' && event.runtimeName === 'api',
       30_000,
     )
-    await generations(fixture, neem, 'v2', 1)
+    await instances(fixture, neem, 'v2', 1)
 
     await editDefinition(fixture, neem, ['v2', 'v3'], ['always', 'never'])
-    await generations(fixture, neem, 'v3', 1)
+    await instances(fixture, neem, 'v3', 1)
   }, 60_000)
 
   it('restarts a crashed watcher and applies patches afterwards', async () => {
@@ -446,7 +446,7 @@ export default defineConfig({
     const neem = await startWithPatchClients(fixture, {
       NEEM_TEST_WATCHER_CRASH_FILE: crashFile,
     })
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
 
     const crashed = neem.events().length
     await writeFile(crashFile, '')
@@ -456,18 +456,18 @@ export default defineConfig({
     )
     // The new watcher's build restarts the runtime, whose threads register
     // with it as patch clients.
-    await generations(fixture, neem, 'v1', 1, 4)
+    await instances(fixture, neem, 'v1', 1, 4)
     await patchClients(neem, crashed)
 
     await editMarker(fixture, neem, 'v1', 'v2')
-    await generations(fixture, neem, 'v2', 2)
+    await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
   }, 60_000)
 
   it('honors thread reload on the next worker definition', async () => {
     const fixture = await createFixture()
     const neem = await startWithPatchClients(fixture)
-    await generations(fixture, neem, 'v1', 1)
+    await instances(fixture, neem, 'v1', 1)
     await replaceInFile(
       resolve(fixture.caseDir, 'api.worker.ts'),
       '  definition,',
@@ -480,7 +480,7 @@ export default defineConfig({
     )
     expect(fallback.reason).toContain("reload: 'thread'")
     // Only the re-executed definition declares it, after the running
-    // generation was disposed, so recovery restarts the runtime.
+    // instance was disposed, so recovery restarts the runtime.
     expect(
       neem
         .events()
@@ -582,20 +582,20 @@ async function replaceInFile(
   }
 }
 
-async function generations(
+async function instances(
   fixture: { eventsFile: string },
   neem: SpawnedNeem,
   marker: string,
-  generation: number,
+  instance: number,
   count = 2,
 ) {
   return waitFor(
     async () => {
       const events = (await readRuntimeEvents(fixture.eventsFile)).filter(
         (event) =>
-          event.event === 'worker-generation-start' &&
+          event.event === 'worker-instance-start' &&
           event.marker === marker &&
-          event.generation === generation,
+          event.instance === instance,
       )
       return events.length >= count ? events : undefined
     },
@@ -634,7 +634,7 @@ async function routedPorts(
     },
     30_000,
     () =>
-      `reached ${[...reached]} of ${ports} for ${marker} at ${url}\nlast: ${last}\n${JSON.stringify(neem.events())}\n${neem.stderr()}`,
+      `reached ${[...reached].join()} of ${ports.join()} for ${marker} at ${url}\nlast: ${last}\n${JSON.stringify(neem.events())}\n${neem.stderr()}`,
   )
   return new Set(ports)
 }

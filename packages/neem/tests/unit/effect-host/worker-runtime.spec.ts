@@ -118,7 +118,7 @@ describe('WorkerRuntime', () => {
     expect(abortedAfter).toBeLessThan(900)
   })
 
-  it('force-stops a generation a reload replaces, with a fresh signal for the next', async () => {
+  it('force-stops an instance a reload replaces, with a fresh signal for the next', async () => {
     const { runtime, events, worker, boot } = createHarness()
     // Like a server with an open request: stops only once force-closed.
     const drain: NeemRuntime['stop'] = (options) =>
@@ -144,7 +144,7 @@ describe('WorkerRuntime', () => {
     expect(
       await Effect.runPromise(runtime.stop(Deadline.after(5_000))),
     ).toEqual([])
-    // The first generation's abort did not carry over.
+    // The first instance's abort did not carry over.
     expect(abortedAtStop).toBe(false)
   }, 2_000)
 
@@ -197,14 +197,14 @@ describe('WorkerRuntime', () => {
     expect(ran).toEqual([])
   })
 
-  it('reports only an unexpected end of the generation that is current', async () => {
+  it('reports only an unexpected end of the instance that is current', async () => {
     const { runtime, finished, worker, boot } = createHarness()
     const firstDone = gate()
     boot(worker('first', { finished: firstDone.promise }))
     await Effect.runPromise(Deferred.await(runtime.ready))
 
     await Effect.runPromise(runtime.replace(worker('second')))
-    // The replaced generation ending is expected and must not fail the worker.
+    // The replaced instance ending is expected and must not fail the worker.
     firstDone.open()
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(finished).toEqual([])
@@ -242,7 +242,7 @@ describe('WorkerRuntime', () => {
       'second:start',
     ])
 
-    // The second generation stopped before the third failed to start.
+    // The second instance stopped before the third failed to start.
     await Effect.runPromise(
       Effect.flip(
         runtime.replace(worker('third', { startError: new Error('boom') })),
@@ -254,12 +254,12 @@ describe('WorkerRuntime', () => {
     ).toEqual([])
   })
 
-  it('refuses generation reloads outside development', async () => {
+  it('refuses in-place reloads outside development', async () => {
     const { runtime, worker, boot } = createHarness('production')
     boot(worker('first'))
     await Effect.runPromise(Deferred.await(runtime.ready))
     expect(runtime.refusal()).toBe(
-      'Worker generation reload is only available in development',
+      'In-place worker reload is only available in development',
     )
   })
 })

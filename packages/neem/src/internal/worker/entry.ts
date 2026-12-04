@@ -96,9 +96,9 @@ const load = Effect.gen(function* () {
   return { worker, context }
 })
 
-// Called by the patch client once it disposed the running generation's
+// Called by the patch client once it disposed the running instance's
 // modules and re-ran the worker definition: every failure here leaves no
-// generation serving.
+// instance serving.
 async function acceptWorker(next: unknown): Promise<void> {
   if (!isNeemRuntimeWorker(next)) {
     throw new Error(

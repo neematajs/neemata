@@ -41,7 +41,7 @@ const threads = [
 
 type Recorded = {
   readonly event: string
-  readonly generation: string
+  readonly version: string
   readonly thread: number
   readonly name?: string
   readonly role?: string
@@ -225,9 +225,9 @@ it('replaces the workers of an edited worker in development, stopping the old on
   await editWorkerFile(
     neem,
     resolve(fixture.fixtureDir, 'workflows.worker.ts'),
-    (source) => source.replace('generation-1', 'generation-2'),
+    (source) => source.replace('version-1', 'version-2'),
   )
-  // Each thread answers the patch once it released the old generation and
+  // Each thread answers the patch once it released the old runtime instance and
   // acquired the new one. The heavy threads can complete their runs before
   // another thread acquires, so their runs alone do not show the replacement.
   const outcome = await neem.waitForEvent(
@@ -243,24 +243,22 @@ it('replaces the workers of an edited worker in development, stopping the old on
   const events = await waitFor(
     async () => {
       const events = await fixture.events()
-      const next = events.filter(
-        ({ generation }) => generation === 'generation-2',
-      )
+      const next = events.filter(({ version }) => version === 'version-2')
       return named(next, 'completed').length === 2 ? events : undefined
     },
     60_000,
     () => output(neem),
   )
-  const of = (events: readonly Recorded[], generation: string) =>
-    events.filter((recorded) => recorded.generation === generation)
-  // Every worker of the old generation released what it held, and the new
+  const of = (events: readonly Recorded[], version: string) =>
+    events.filter((recorded) => recorded.version === version)
+  // Every worker of the old version released what it held, and the new
   // ones serve in its place.
-  expect(named(of(events, 'generation-1'), 'released')).toStrictEqual(threads)
-  expect(named(of(events, 'generation-2'), 'acquired')).toStrictEqual(threads)
+  expect(named(of(events, 'version-1'), 'released')).toStrictEqual(threads)
+  expect(named(of(events, 'version-2'), 'acquired')).toStrictEqual(threads)
 
   await stop(neem)
   expect(
-    named(of(await fixture.events(), 'generation-2'), 'released'),
+    named(of(await fixture.events(), 'version-2'), 'released'),
   ).toStrictEqual(threads)
 }, 120_000)
 

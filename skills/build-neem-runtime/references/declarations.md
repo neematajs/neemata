@@ -61,7 +61,7 @@ clients, sockets, and schedulers would be created in that process.
   are supported. Neem's own start/worker/host-runner infrastructure is built
   together and can share chunks, while retaining separate entry modules.
 - Planner and host changes reload the runtime: threads stop and restart.
-  Worker changes in `neem dev` replace the runtime generation inside the
+  Worker changes in `neem dev` replace the runtime instance inside the
   running thread; see [entries](entries.md). Neither path hot-swaps an
   individual entry while preserving the others' state.
 

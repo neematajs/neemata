@@ -15,7 +15,7 @@ export type AppWorkerData = {
   holdPatch?: boolean
   // Advertised as this worker's upstream; nothing listens on it.
   upstream?: string
-  // A patch replaces the generation with one advertising this upstream.
+  // A patch replaces the runtime instance with one advertising this upstream.
   patchUpstream?: string
 }
 
@@ -75,7 +75,7 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
     return {
       start() {
         emit(data.id, 'start')
-        // Crash only after the test has observed readiness of the entire generation.
+        // Crash only after the test has observed readiness of every worker.
         // A short timer could instead crash during sibling startup on a busy runner.
         channel.onmessage = (event) => {
           if (event.data?.busy === data.id) {

@@ -80,7 +80,7 @@ planned application worker threads.
 - Initial watcher readiness starts the runtime service.
 - Config or selected runtime declaration changes restart watcher and runtime.
 - Worker edits are patched into the running threads through Rolldown DevEngine:
-  each thread stops its current runtime generation (`stop()` is awaited), then
+  each thread stops its current runtime instance (`stop()` is awaited), then
   creates and starts the updated worker in the same thread. Modules on the
   import path from the edited module to the worker entry re-execute; other
   module state survives. Every restart of a patched runtime, including host
@@ -100,8 +100,8 @@ planned application worker threads.
 - Planner or runtime host artifact changes restart that runtime.
 - Plugin or logger artifact changes restart the runtime service.
 - Rebuild errors are reported without automatically exiting. A worker syntax
-  error leaves the last good generation running; the fix is patched in. A
-  restart never loads worker output older than the running generation: when
+  error leaves the last good instance running; the fix is patched in. A
+  restart never loads worker output older than the running code: when
   Neem cannot write the latest output, it logs that the restart is deferred and
   runs it after the worker's next successful build.
 - An invalid config edit stops the runtime; fixing the watched

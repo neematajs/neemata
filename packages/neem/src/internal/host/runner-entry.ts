@@ -48,7 +48,7 @@ const logger = Deferred.makeUnsafe<Logger, Error>()
 // The user's runtime host lives here; stopping closes it, including a host
 // whose factory resolves only after the stop.
 const hostScope = Scope.makeUnsafe()
-// Planning and starting each run once per generation, never side by side.
+// Planning and starting each run once per runner, never side by side.
 const serial = Semaphore.makeUnsafe(1)
 let plannerOptions: unknown
 let starting: Fiber.Fiber<void, Error> | undefined

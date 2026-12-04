@@ -1,5 +1,5 @@
-let generation = 0
+let instance = 0
 
-export function nextGeneration(): number {
-  return ++generation
+export function nextInstance(): number {
+  return ++instance
 }

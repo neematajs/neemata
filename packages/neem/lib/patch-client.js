@@ -205,7 +205,7 @@
       return pending.filter((id) => !reached.has(id))
     }
 
-    // Every rejection leaves the running generation serving, so every check
+    // Every rejection leaves the running instance serving, so every check
     // that can refuse a patch, the worker's guard included, runs before the
     // first disposer. Once one has run, any failure leaves nothing serving.
     /**

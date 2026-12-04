@@ -11,7 +11,7 @@ export type LoadRuntimeSnapshotOptions = {
   manifestFile: string
   env?: NodeJS.ProcessEnv
   runtimes?: readonly string[]
-  // Dev sessions resolve the logger once per host generation and reuse it for
+  // Dev sessions resolve the logger once per host start and reuse it for
   // runtime reloads, so a reload does not re-import the logger module.
   logger?: Logger
 }
