@@ -196,6 +196,47 @@ describe('RuntimeSupervisor', () => {
     expect(supervisor.getHealth().ready).toBe(true)
   })
 
+  it('routes to the upstream a patch moved before the runtime is ready again', async () => {
+    const published: { ready: boolean; upstreams: readonly unknown[] }[] = []
+    const { supervisor } = createSupervisor({
+      mode: 'development',
+      plan: [
+        {
+          id: 'moved',
+          upstream: 'http://127.0.0.1:1',
+          patchUpstream: 'http://127.0.0.1:2',
+        },
+      ],
+      onUpstreamsChange: () => {
+        published.push({
+          ready: supervisor.getHealth().ready,
+          upstreams: supervisor.getUpstreams(),
+        })
+      },
+    })
+    await Effect.runPromise(supervisor.start())
+    published.length = 0
+
+    const [thread] = supervisor.listThreads()
+    const update = { type: 'FullReload' as const }
+    const patch = () =>
+      Effect.runPromise(
+        supervisor.applyPatch([{ clientId: thread!.id, update }]),
+      )
+    expect(await patch()).toMatchObject({ outcome: 'applied' })
+    expect(published).toEqual([
+      {
+        ready: false,
+        upstreams: [{ type: 'http', url: 'http://127.0.0.1:2' }],
+      },
+    ])
+    expect(supervisor.getHealth().ready).toBe(true)
+
+    // A patch that leaves the upstreams alone publishes nothing.
+    expect(await patch()).toMatchObject({ outcome: 'applied' })
+    expect(published).toHaveLength(1)
+  })
+
   it('fails the runtime when preparing every recovery attempt fails', async () => {
     workers = listenToWorkers()
     const marker = join(await createTempDir('neem-recovery-'), 'crash')

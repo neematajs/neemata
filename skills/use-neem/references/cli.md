@@ -85,10 +85,12 @@ planned application worker threads.
   import path from the edited module to the worker entry re-execute; other
   module state survives. Every restart of a patched runtime, including host
   recovery after a crash, first rewrites the worker output so it loads the
-  accepted patches.
+  accepted patches. A replacement may report other upstreams, such as a port
+  the system assigned: the proxy routes to them before the runtime is ready
+  again, and `runtime:reload` hooks receive them.
 - A worker update restarts the whole runtime (all its worker threads and its
-  host runner) from fresh output instead when the new generation reports
-  different upstreams, a patch is rejected or fails, the worker declares
+  host runner) from fresh output instead when a patch is rejected or fails,
+  the worker declares
   `reload: 'thread'`, a thread reaches `build.updates.maxPatches` accepted
   patches (default `50`; `0` restarts on every update), a thread is not
   registered for the update (none running, or started while it was built),

@@ -84,7 +84,8 @@ export default defineRuntimeWorker<WorkerData, Definition>({
   from the edited module to the worker entry re-execute, so their module-level
   state resets; state in other modules survives, runtime resources do not.
   Release module-level timers or listeners with `import.meta.hot.dispose`.
-  Changed upstreams, rejected or failed patches, and the
+  `start()` may return other upstreams than before, such as a newly assigned
+  port; the proxy follows them. Rejected or failed patches and the
   `build.updates.maxPatches` budget (default 50) restart the whole runtime (all
   its worker threads and its host runner) instead. Declare `reload: 'thread'`
   on the worker when every edit needs that restart.
@@ -249,6 +250,8 @@ Every event has `{ mode, error? }`. Runtime events add `name` and optional
 `upstreams`; worker events add `id`, `name`, `artifactId`, and `owner`.
 These are `NeemHostHookEvent`, `NeemHostRuntimeHookEvent`, and
 `NeemHostWorkerHookEvent`. `NeemHostHooks` is the typed Hookable container.
+`runtime:reload` also fires when a development patch changed the runtime's
+upstreams without restarting it.
 Hooks are awaited serially in registration order; exceptions can fail the
 lifecycle operation. Use `initialize`/`dispose` for plugin-owned resources;
 failed initialize triggers dispose cleanup and hook removal.

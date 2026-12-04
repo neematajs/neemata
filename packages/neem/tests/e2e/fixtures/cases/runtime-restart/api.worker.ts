@@ -1,4 +1,6 @@
+import type { AddressInfo } from 'node:net'
 import { existsSync, unlinkSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { threadId } from 'node:worker_threads'
 
 import { defineRuntimeWorker } from '@nmtjs/neem'
@@ -18,6 +20,15 @@ export default defineRuntimeWorker({
     const holdFile = process.env.NEEM_RESTART_HOLD_FILE
     let crashTimer: NodeJS.Timeout | undefined
     let lazyTimer: NodeJS.Timeout | undefined
+    // Listens on a port the system picks, so every generation binds another.
+    const server = upstream
+      ? createServer((request, response) => {
+          response.setHeader('content-type', 'application/json')
+          response.end(
+            JSON.stringify({ marker, port: request.socket.localPort }),
+          )
+        })
+      : undefined
     return {
       async start() {
         record({
@@ -31,13 +42,13 @@ export default defineRuntimeWorker({
         if (retiredFile && marker === 'v1' && existsSync(retiredFile)) {
           throw new Error('The v1 dependency is retired')
         }
+        if (startDelayMs) await wait(startDelayMs)
         if (
           failStart === 'always' ||
           (failStart === 'patched' && generation > 1)
         ) {
           throw new Error(`Worker start failed for ${marker}`)
         }
-        if (startDelayMs) await wait(startDelayMs)
         // Keeps a replacement generation starting until the test releases it.
         while (holdFile && generation > 1 && !existsSync(holdFile)) {
           await wait(25)
@@ -63,13 +74,22 @@ export default defineRuntimeWorker({
             )
           }, 25)
         }
-        return upstream
-          ? [{ type: 'http' as const, url: 'http://127.0.0.1:12345' }]
-          : undefined
+        if (!server) return undefined
+        await new Promise<void>((listening, reject) => {
+          server.once('error', reject)
+          server.listen(0, '127.0.0.1', listening)
+        })
+        const { port } = server.address() as AddressInfo
+        record({ event: 'worker-bound', threadId, generation, marker, port })
+        return [{ type: 'http' as const, url: `http://127.0.0.1:${port}` }]
       },
-      stop() {
+      async stop() {
         clearInterval(crashTimer)
         clearInterval(lazyTimer)
+        if (server?.listening) {
+          server.closeAllConnections()
+          await new Promise((closed) => server.close(closed))
+        }
         record({
           event: 'worker-generation-stop',
           name: ctx.name,

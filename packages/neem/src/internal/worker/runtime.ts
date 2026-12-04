@@ -1,5 +1,3 @@
-import { isDeepStrictEqual } from 'node:util'
-
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -80,6 +78,11 @@ export class WorkerRuntime {
     this.options = options
   }
 
+  /** What the running generation serves; empty while none runs. */
+  getUpstreams(): readonly NeemRuntimeUpstream[] {
+    return this.upstreams
+  }
+
   /** Starts the first generation as soon as the thread boots. */
   boot(load: Effect.Effect<Bootstrap, Error>): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
@@ -118,8 +121,9 @@ export class WorkerRuntime {
   }
 
   /**
-   * Replaces the running generation with one from `next`. Anything failing
-   * after the old generation stopped leaves none serving.
+   * Replaces the running generation with one from `next`, which may serve
+   * other upstreams. Anything failing after the old generation stopped leaves
+   * none serving.
    */
   replace(next: NeemRuntimeWorker): Effect.Effect<void, Error> {
     return Effect.gen({ self: this }, function* () {
@@ -134,6 +138,7 @@ export class WorkerRuntime {
       const previous = this.current
       if (previous) {
         this.current = undefined
+        this.upstreams = []
         // A reload has no drain budget: the old generation makes way at once.
         previous.forceStop.abort()
         const errors = yield* closeScope(previous.scope)
@@ -141,15 +146,7 @@ export class WorkerRuntime {
       }
       const context = { ...this.context!, definition: next.definition }
       const generation = yield* this.acquire(next, context)
-      const upstreams = yield* this.startGeneration(generation)
-      if (!isDeepStrictEqual(upstreams, this.upstreams)) {
-        yield* this.discard(generation)
-        return yield* Effect.fail(
-          new Error(
-            'Worker update changed runtime upstreams; a runtime restart is required',
-          ),
-        )
-      }
+      this.upstreams = yield* this.startGeneration(generation)
       this.worker = next
       this.context = context
     }).pipe(

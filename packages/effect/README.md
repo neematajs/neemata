@@ -46,10 +46,8 @@ export default defineEffectWorker(() => ({
 }))
 ```
 
-Under `neem dev`, an edit restarts the worker in its existing thread only when the
-new generation reports the same upstreams. With `port: 0` every generation binds a new
-port, so each edit falls back to restarting the runtime; use a fixed port in
-development to keep in-place restarts.
+Under `neem dev`, an edit restarts the worker in its existing thread. With `port: 0`
+every generation binds a new port, and Neem's proxy follows it.
 
 Register `./neem.runtime.ts` in Neem's `runtimes`. Normal `neem dev`, `neem build`,
 and `neem start` commands apply. The default planner starts one worker; a custom

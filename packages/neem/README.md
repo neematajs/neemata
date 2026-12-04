@@ -267,11 +267,14 @@ Conventional runtime and planner lookup recognizes `.ts`, `.mts`, `.js` and
 or its bundled dependencies stops the current runtime generation and creates
 and starts the updated worker in the same thread. Neem awaits cleanup before
 starting the replacement; planners and hosts keep their existing rebuild and
-reload behavior. Every restart of a patched runtime, including host recovery
-after a crash, first rewrites the worker output so it loads the accepted
-patches.
+reload behavior. The replacement may report other upstreams, such as a port
+the system assigned: the proxy routes to them before the runtime is ready
+again, and `runtime:reload` hooks receive them. Requests arriving between the
+old generation's stop and that update fail. Every restart of a patched runtime,
+including host recovery after a crash, first rewrites the worker output so it
+loads the accepted patches.
 
-A changed upstream list, a rejected or failed patch, a thread that was not
+A rejected or failed patch, a thread that was not
 registered for the update, an update to a module that has not run yet (such as
 one reached only through a pending dynamic `import()`), or a worker declaring
 `reload: 'thread'` falls back to restarting the runtime: all of its worker
@@ -285,8 +288,8 @@ Each thread reports one of three patch outcomes: `applied`; `rejected`, which
 retired nothing, so the old generation keeps serving and the runtime falls back
 to the restart above; or `unavailable`, when the patch failed after it began
 disposing the old generation (a throwing dispose callback, an updated worker
-that declares `reload: 'thread'`, a replacement that failed to start or changed
-the upstream list) or the worker never answered it, so recovery restarts the
+that declares `reload: 'thread'`, a replacement that failed to start) or the
+worker never answered it, so recovery restarts the
 runtime from the current output at once. If
 that restart fails too, the runtime stays failed and unready without ending
 `neem dev` until its next successful build restarts it. A crashed watcher

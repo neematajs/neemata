@@ -36,6 +36,7 @@ function createHarness(mode: 'development' | 'production' = 'development') {
       created?: Promise<void>
       finished?: Promise<void>
       upstreams?: { type: 'http'; url: string }[]
+      startError?: Error
       stop?: NeemRuntime['stop']
     } = {},
   ): NeemRuntimeWorker =>
@@ -48,6 +49,7 @@ function createHarness(mode: 'development' | 'production' = 'development') {
         const created: NeemRuntime = {
           start: () => {
             events.push(`${name}:start`)
+            if (options.startError) throw options.startError
             return options.upstreams ?? []
           },
           stop: (stopOptions) => {
@@ -218,19 +220,18 @@ describe('WorkerRuntime', () => {
     ])
   })
 
-  it('stops a replacement that changed its upstreams and leaves none serving', async () => {
+  it('serves the upstreams of a replacement, and none once a replacement fails', async () => {
     const { runtime, events, worker, boot } = createHarness()
     boot(worker('first', { upstreams: [{ type: 'http', url: 'http://a' }] }))
     await Effect.runPromise(Deferred.await(runtime.ready))
+    expect(runtime.getUpstreams()).toEqual([{ type: 'http', url: 'http://a' }])
 
-    const error = await Effect.runPromise(
-      Effect.flip(
-        runtime.replace(
-          worker('second', { upstreams: [{ type: 'http', url: 'http://b' }] }),
-        ),
+    await Effect.runPromise(
+      runtime.replace(
+        worker('second', { upstreams: [{ type: 'http', url: 'http://b' }] }),
       ),
     )
-    expect(error.message).toContain('changed runtime upstreams')
+    expect(runtime.getUpstreams()).toEqual([{ type: 'http', url: 'http://b' }])
     expect(events).toEqual([
       'first:create',
       'first:created',
@@ -239,8 +240,15 @@ describe('WorkerRuntime', () => {
       'second:create',
       'second:created',
       'second:start',
-      'second:stop',
     ])
+
+    // The second generation stopped before the third failed to start.
+    await Effect.runPromise(
+      Effect.flip(
+        runtime.replace(worker('third', { startError: new Error('boom') })),
+      ),
+    )
+    expect(runtime.getUpstreams()).toEqual([])
     expect(
       await Effect.runPromise(runtime.stop(Deadline.after(1_000))),
     ).toEqual([])

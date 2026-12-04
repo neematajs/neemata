@@ -138,7 +138,9 @@ async function applyUpdate(
       reason: normalizeError(error).message,
     }
   }
-  return { ...result, patches }
+  return result.outcome === 'applied'
+    ? { ...result, patches, upstreams: runtime.getUpstreams() }
+    : { ...result, patches }
 }
 
 const stop = (exitBy: number) =>

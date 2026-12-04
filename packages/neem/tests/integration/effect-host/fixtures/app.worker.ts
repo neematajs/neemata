@@ -15,6 +15,8 @@ export type AppWorkerData = {
   holdPatch?: boolean
   // Advertised as this worker's upstream; nothing listens on it.
   upstream?: string
+  // A patch replaces the generation with one advertising this upstream.
+  patchUpstream?: string
 }
 
 // Every event reaches the test through this channel.
@@ -42,6 +44,31 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
               resolve({ outcome: 'rejected', delivered: false, reason: 'held' })
             }
           })
+        },
+      }
+    }
+    if (data.patchUpstream) {
+      const accept = (
+        globalThis as {
+          __neem_accept_worker__?: (worker: unknown) => Promise<void>
+        }
+      ).__neem_accept_worker__!
+      ;(globalThis as { __neem_patches__?: unknown }).__neem_patches__ = {
+        clientId: data.id,
+        // What the DevEngine client does once the worker module re-ran.
+        apply: async () => {
+          await accept(
+            defineRuntimeWorker<AppWorkerData, { app: true }>({
+              definition: { app: true },
+              createRuntime: () => ({
+                start: () => [
+                  { type: 'http' as const, url: data.patchUpstream! },
+                ],
+                stop() {},
+              }),
+            }),
+          )
+          return { outcome: 'applied', delivered: true }
         },
       }
     }
