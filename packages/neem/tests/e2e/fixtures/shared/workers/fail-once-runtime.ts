@@ -27,7 +27,7 @@ export default defineRuntimeWorker<{ label: string }>({
         // The test requests failure after host readiness; a startup timer can
         // otherwise fail the initial start instead of exercising recovery.
         // The request stands until the host's fail hook has recorded a
-        // failure, which it does before starting a replacement: a generation
+        // failure, which it does before starting a replacement: an instance
         // retired by a dev reload reports one the host ignores.
         failureTimer = setInterval(() => {
           if (!existsSync(trigger) || hostReportedFailure()) return

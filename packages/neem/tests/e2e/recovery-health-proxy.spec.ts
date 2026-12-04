@@ -361,7 +361,7 @@ describe('Neem recovery health and proxy behavior', () => {
 })
 
 describe('Neem readiness during worker patches', () => {
-  it('reports /ready as unavailable while a patch replaces the worker generation', async () => {
+  it('reports /ready as unavailable while a patch replaces the runtime instance', async () => {
     const fixture = await createNeemFixture({ config: 'runtime-restart' })
     const caseDir = resolve(fixture.fixtureDir, 'cases/runtime-restart')
     const holdFile = resolve(fixture.dir, 'restart-hold')
@@ -395,13 +395,13 @@ describe('Neem readiness during worker patches', () => {
     await editWorkerFile(neem, resolve(caseDir, 'definition.ts'), (content) =>
       content.replace("marker: 'v1'", "marker: 'v2'"),
     )
-    // Both threads closed their first generation; the replacements are held.
+    // Both threads closed their first instance; the replacements are held.
     await waitForMatchingEventCount(
       fixture.eventsFile,
       (event) =>
-        event.event === 'worker-generation-start' &&
+        event.event === 'worker-instance-start' &&
         event.marker === 'v2' &&
-        event.generation === 2,
+        event.instance === 2,
       2,
     )
     const patching = await waitForJson(

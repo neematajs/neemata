@@ -9,7 +9,7 @@ import * as Layer from 'effect/Layer'
 import { Greeter, Greeting, Orphaned, Shout, Unplanned } from './app.ts'
 import { store } from './store.ts'
 
-const generation = 'generation-1'
+const version = 'version-1'
 // Chosen when the worker starts, so one build serves every registry; without
 // a choice the registry is valid.
 const invalid = process.env.WORKFLOWS_REGISTRY
@@ -17,7 +17,7 @@ const invalid = process.env.WORKFLOWS_REGISTRY
 const record = (event: string, fields: Record<string, unknown>) =>
   appendFileSync(
     process.env.WORKFLOWS_EVENTS_FILE!,
-    `${JSON.stringify({ event, generation, thread: threadId, ...fields })}\n`,
+    `${JSON.stringify({ event, version, thread: threadId, ...fields })}\n`,
   )
 
 // Application code reaches runs through the store its worker was given. A

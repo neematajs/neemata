@@ -7,12 +7,12 @@ import { defineRuntimeWorker } from '@nmtjs/neem'
 
 import { record, wait } from '../../shared/support/_events.ts'
 import { definition, failStart } from './definition.ts'
-import { nextGeneration } from './state.ts'
+import { nextInstance } from './state.ts'
 
 export default defineRuntimeWorker({
   definition,
   createRuntime(ctx) {
-    const generation = nextGeneration()
+    const instance = nextInstance()
     const { marker, upstream, startDelayMs } = ctx.definition
     const crashFile = process.env.NEEM_RESTART_CRASH_FILE
     const retiredFile = process.env.NEEM_RESTART_RETIRED_FILE
@@ -20,7 +20,7 @@ export default defineRuntimeWorker({
     const holdFile = process.env.NEEM_RESTART_HOLD_FILE
     let crashTimer: NodeJS.Timeout | undefined
     let lazyTimer: NodeJS.Timeout | undefined
-    // Listens on a port the system picks, so every generation binds another.
+    // Listens on a port the system picks, so every instance binds another.
     const server = upstream
       ? createServer((request, response) => {
           response.setHeader('content-type', 'application/json')
@@ -32,10 +32,10 @@ export default defineRuntimeWorker({
     return {
       async start() {
         record({
-          event: 'worker-generation-start',
+          event: 'worker-instance-start',
           name: ctx.name,
           threadId,
-          generation,
+          instance,
           marker,
         })
         // Stands for a service the first definition used and that is gone now.
@@ -45,12 +45,12 @@ export default defineRuntimeWorker({
         if (startDelayMs) await wait(startDelayMs)
         if (
           failStart === 'always' ||
-          (failStart === 'patched' && generation > 1)
+          (failStart === 'patched' && instance > 1)
         ) {
           throw new Error(`Worker start failed for ${marker}`)
         }
-        // Keeps a replacement generation starting until the test releases it.
-        while (holdFile && generation > 1 && !existsSync(holdFile)) {
+        // Keeps a replacement instance starting until the test releases it.
+        while (holdFile && instance > 1 && !existsSync(holdFile)) {
           await wait(25)
         }
         // One thread consumes the signal; host recovery restarts the pool.
@@ -80,7 +80,7 @@ export default defineRuntimeWorker({
           server.listen(0, '127.0.0.1', listening)
         })
         const { port } = server.address() as AddressInfo
-        record({ event: 'worker-bound', threadId, generation, marker, port })
+        record({ event: 'worker-bound', threadId, instance, marker, port })
         return [{ type: 'http' as const, url: `http://127.0.0.1:${port}` }]
       },
       async stop() {
@@ -91,10 +91,10 @@ export default defineRuntimeWorker({
           await new Promise((closed) => server.close(closed))
         }
         record({
-          event: 'worker-generation-stop',
+          event: 'worker-instance-stop',
           name: ctx.name,
           threadId,
-          generation,
+          instance,
           marker,
         })
       },

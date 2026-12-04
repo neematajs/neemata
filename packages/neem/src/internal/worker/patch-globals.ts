@@ -14,10 +14,10 @@ export type PatchGlobal = typeof globalThis & {
   __neem_dev_runtime__?: unknown
   __neem_patch_client_id__?: string
   // Called before the client disposes anything: a reason refuses the patch
-  // while the running generation is still intact.
+  // while the running runtime instance is still intact.
   __neem_patch_guard__?: () => string | undefined
   // Called from the worker definition's accept callback, after disposal: any
-  // failure leaves no generation serving.
+  // failure leaves no instance serving.
   __neem_accept_worker__?: (worker: unknown) => Promise<void>
   __neem_patches__?: PatchClient
 }

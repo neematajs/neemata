@@ -67,11 +67,11 @@ export class DevSession {
   private readonly recoveries = new Map<string, Future<void>>()
   private manifestFile: string | undefined
   // Restarts that find a stale worker failing to build wait here for its next
-  // successful build rather than load output older than the running generation.
+  // successful build rather than load output older than the running code.
   private readonly freshness = new DevFreshness()
   // Threads registered with the current watcher; a new watcher knows none.
   private readonly patchClients = new Set<string>()
-  // Resolved once per host generation; runtime reloads reuse it.
+  // Resolved once per host start; runtime reloads reuse it.
   private hostLogger: Logger | undefined
   // From the latest manifest; sizes the session's stop budget.
   private lifecycle: NeemLifecycleConfig | undefined
@@ -606,7 +606,7 @@ export class DevSession {
       }
     } catch (error) {
       if (isOperationAborted(error) || this.stopped) return
-      // An unavailable generation is already recovering; a reload on top of
+      // An unavailable runtime is already recovering; a reload on top of
       // that recovery would restart the runtime twice.
       if (patch?.outcome !== 'unavailable') {
         await this.fallback(runtimeName, normalizeError(error).message)
@@ -620,7 +620,7 @@ export class DevSession {
         this.freshness.markStale(runtimeName)
         this.options.probe?.emit('runtime:patch-applied', {
           runtimeName,
-          reason: 'Worker generation updated',
+          reason: 'Worker updated in place',
         })
         return
       case 'unavailable':
@@ -641,7 +641,7 @@ export class DevSession {
     this.freshness.markStale(runtimeName)
     this.logger.warn(
       { runtimeName, reason },
-      'Neem worker generation retired by a failed patch; restarting the runtime from current output',
+      'Neem worker runtime retired by a failed patch; restarting the runtime from current output',
     )
     this.options.probe?.emit('runtime:patch-unavailable', {
       runtimeName,
@@ -658,7 +658,7 @@ export class DevSession {
     this.logger.warn(
       { runtimeName },
       serving
-        ? 'Neem restart deferred until the runtime worker builds again; the running generation keeps serving'
+        ? 'Neem restart deferred until the runtime worker builds again; the running workers keep serving'
         : 'Neem restart deferred until the runtime worker builds again; the runtime is not serving',
     )
     this.options.probe?.emit('runtime:restart-deferred', { runtimeName })
@@ -710,7 +710,7 @@ export class DevSession {
     }
   }
 
-  // A restart replaces the generation either way; an unclean stop of the old
+  // A restart replaces the host either way; an unclean stop of the old
   // one is reported without ending the session.
   private async retireController(): Promise<void> {
     await this.stopController().catch((error) => {

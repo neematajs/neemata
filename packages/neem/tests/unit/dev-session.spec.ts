@@ -239,7 +239,7 @@ describe('DevSession', () => {
     await expectOpen(session)
   })
 
-  it('recovers a runtime whose patch left no generation from refreshed output', async () => {
+  it('recovers a runtime whose patch left no runtime instance from refreshed output', async () => {
     const { session, probe } = await startSession()
     const [controller] = state.controllers
     controller!.applyPatch.mockResolvedValueOnce({

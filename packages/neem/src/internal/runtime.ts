@@ -50,7 +50,7 @@ export type RuntimeSupervisorOptions = {
   snapshot: RuntimeSnapshot
   runtimeName: string
   recovery?: RecoveryOptions
-  // Runs after the failed generation is released and before the next starts.
+  // Runs after the failed run is released and before the next starts.
   prepareRecovery?: () => Promise<void>
   /** A failure recovery could not repair. */
   onFailure: (error: Error) => void
@@ -71,9 +71,9 @@ type PatchOutcome = {
 /**
  * One start attempt: the host runner and the threads it planned, all owned by
  * one lifetime. Members report failures to `failure`; only the attempt that is
- * still current listens, so a released generation cannot steer its successor.
+ * still current listens, so a released run cannot steer its successor.
  */
-type Generation = {
+type RuntimeRun = {
   readonly lifetime: Lifetime
   readonly failure: Deferred.Deferred<never, Error>
   threads: readonly Thread[]
@@ -92,7 +92,7 @@ export class RuntimeSupervisor {
   private state: NeemRuntimeState = 'idle'
   private lastError: Error | undefined
   private patching = 0
-  private current: Generation | undefined
+  private current: RuntimeRun | undefined
   private recovery: Fiber.Fiber<void> | undefined
   private stopping: Fiber.Fiber<readonly Error[]> | undefined
   private runRecovery:
@@ -128,9 +128,10 @@ export class RuntimeSupervisor {
     return {
       name: this.name,
       // A recovering runtime has no threads for a moment and still serves nothing.
-      // Neither does a patching one: a worker closes its generation before it
-      // starts the replacement, so nothing serves the runtime meanwhile, and
-      // routing may still hold the upstreams the replacement left.
+      // Neither does a patching one: a worker closes its runtime instance
+      // before it starts the replacement, so nothing serves the runtime
+      // meanwhile, and routing may still hold the upstreams the replacement
+      // left.
       ready: this.state === 'ready' && this.patching === 0,
       state: this.state,
       pool: this.getPoolHealth(),
@@ -138,7 +139,7 @@ export class RuntimeSupervisor {
     }
   }
 
-  /** Brings the first generation up; an interrupted start leaves it to `stop`. */
+  /** Brings the first run up; an interrupted start leaves it to `stop`. */
   start(): Effect.Effect<void, Error> {
     return Effect.suspend(() => {
       if (this.state !== 'idle') {
@@ -150,7 +151,7 @@ export class RuntimeSupervisor {
       return Effect.gen({ self: this }, function* () {
         this.lifetime.clock = yield* Clock.Clock
         this.runRecovery = yield* callbackRunner(this.lifetime)
-        yield* this.startGeneration()
+        yield* this.startRun()
       }).pipe(
         Effect.tapError((error) =>
           Effect.sync(() => this.setState('failed', error)),
@@ -174,9 +175,9 @@ export class RuntimeSupervisor {
   }
 
   /**
-   * Applies one DevEngine update to every thread. A thread whose generation the
-   * patch retired without a replacement fails as if it had crashed, so
-   * recovery restarts the runtime from the output on disk. A replacement may
+   * Applies one DevEngine update to every thread. A thread whose runtime
+   * instance the patch retired without a replacement fails as if it had
+   * crashed, so recovery restarts the runtime from the output on disk. A replacement may
    * serve other upstreams, such as a newly assigned port; routing follows
    * before the runtime reports ready again.
    */
@@ -206,7 +207,7 @@ export class RuntimeSupervisor {
         )
       }
       const byId = new Map(threads.map((thread) => [thread.id, thread]))
-      const generation = this.current
+      const run = this.current
       const served = this.getUpstreams()
       const patch = Effect.forEach(
         updates,
@@ -224,7 +225,7 @@ export class RuntimeSupervisor {
           }
           return thread.applyPatch(update).pipe(
             // A timed-out patch or a worker gone mid-patch: neither shows
-            // that the generation survived.
+            // that the runtime instance survived.
             Effect.catch((error) =>
               Effect.succeed(patchResult('unavailable', error.message)),
             ),
@@ -235,12 +236,12 @@ export class RuntimeSupervisor {
       ).pipe(
         Effect.map((results) => this.summarizePatch(results)),
         Effect.tap((summary) => {
-          // Recovery withdraws the routes of a runtime left without a
-          // generation, and a runtime replaced or stopped meanwhile published
+          // Recovery withdraws the routes of threads left without a runtime
+          // instance, and a runtime replaced or stopped meanwhile published
           // its own.
           if (
             summary.outcome === 'unavailable' ||
-            this.current !== generation ||
+            this.current !== run ||
             this.state !== 'ready' ||
             isDeepStrictEqual(served, this.getUpstreams())
           ) {
@@ -283,7 +284,7 @@ export class RuntimeSupervisor {
         unavailable ??= result.reason
         thread?.reportFailure(
           new Error(
-            `Worker [${thread.name}] has no running generation after a failed patch: ${result.reason}`,
+            `Worker [${thread.name}] has no running runtime after a failed patch: ${result.reason}`,
           ),
         )
       }
@@ -309,7 +310,7 @@ export class RuntimeSupervisor {
       const recovery = this.recovery
       if (recovery) {
         recovery.interruptUnsafe()
-        // A recovery releasing a generation finishes that release first.
+        // A recovery releasing a run finishes that release first.
         const joined = yield* within(Fiber.await(recovery), deadline)
         if (Option.isNone(joined)) {
           errors.push(
@@ -326,17 +327,17 @@ export class RuntimeSupervisor {
     })
   }
 
-  // One start attempt: a generation brought to ready, or released and failed.
-  // An interrupted attempt leaves its generation to whoever interrupted it.
-  private startGeneration(): Effect.Effect<void, Error> {
+  // One start attempt: a run brought to ready, or released and failed.
+  // An interrupted attempt leaves its run to whoever interrupted it.
+  private startRun(): Effect.Effect<void, Error> {
     return Effect.gen({ self: this }, function* () {
       const lifetime = this.lifetime.fork()
-      const generation: Generation = {
+      const run: RuntimeRun = {
         lifetime,
         failure: Deferred.makeUnsafe(),
         threads: [],
       }
-      this.current = generation
+      this.current = run
       this.logger.debug('Neem runtime starting')
 
       // Registered first, so it runs last, after the threads and runner.
@@ -359,7 +360,7 @@ export class RuntimeSupervisor {
           data: this.runnerData(),
           env: this.runtimeEnv(),
           registry: this.options.context.registry,
-          onFailure: (error) => this.report(generation, error, 'host'),
+          onFailure: (error) => this.report(run, error, 'host'),
         })
         const plan = yield* runner.plan()
         const plans = yield* Effect.try({
@@ -381,7 +382,7 @@ export class RuntimeSupervisor {
           'Neem runtime worker topology',
         )
         const threadsLifetime = lifetime.fork('parallel')
-        generation.threads = plans.map(
+        run.threads = plans.map(
           (plan, index) =>
             new Thread({
               context: this.options.context,
@@ -390,11 +391,11 @@ export class RuntimeSupervisor {
               plan,
               index,
               onFailure: (error, thread) =>
-                this.report(generation, error, `worker ${thread.name}`),
+                this.report(run, error, `worker ${thread.name}`),
             }),
         )
         yield* Effect.forEach(
-          generation.threads,
+          run.threads,
           (thread) => thread.start(threadsLifetime.fork()),
           { concurrency: 'unbounded', discard: true },
         )
@@ -409,23 +410,21 @@ export class RuntimeSupervisor {
             ),
           ),
         )
-        yield* runner.start(
-          generation.threads.map((thread) => thread.getHandle()),
-        )
+        yield* runner.start(run.threads.map((thread) => thread.getHandle()))
         yield* this.hook('runtime:ready', this.getUpstreams())
       })
 
       // A member failing while the attempt starts fails the attempt.
       const started = yield* Effect.raceFirst(
         bringUp,
-        Deferred.await(generation.failure),
+        Deferred.await(run.failure),
       ).pipe(Effect.exit)
 
       if (started._tag === 'Success') {
-        yield* Deferred.await(generation.failure).pipe(
+        yield* Deferred.await(run.failure).pipe(
           Effect.flatMap(() => Effect.void),
           Effect.catch((error) =>
-            Effect.sync(() => this.onFailure(generation, error)),
+            Effect.sync(() => this.onFailure(run, error)),
           ),
           Effect.forkIn(lifetime.scope),
         )
@@ -437,7 +436,7 @@ export class RuntimeSupervisor {
       }
       const error = Cause.squash(started.cause) as Error
       yield* this.failHook(error)
-      if (this.current === generation) this.current = undefined
+      if (this.current === run) this.current = undefined
       const cleanup = yield* lifetime.close(
         DeadlineClass.after(
           lifecycleOf(this.options.snapshot).stopTimeout,
@@ -455,15 +454,15 @@ export class RuntimeSupervisor {
     })
   }
 
-  private report(generation: Generation, error: Error, source: string): void {
-    if (this.current !== generation) return
+  private report(run: RuntimeRun, error: Error, source: string): void {
+    if (this.current !== run) return
     this.logger.warn({ err: error }, `Neem runtime ${source} failed`)
-    Deferred.doneUnsafe(generation.failure, Effect.fail(error))
+    Deferred.doneUnsafe(run.failure, Effect.fail(error))
   }
 
   // Only a ready runtime recovers; any other state already has an owner.
-  private onFailure(generation: Generation, error: Error): void {
-    if (this.current !== generation || this.state !== 'ready') return
+  private onFailure(run: RuntimeRun, error: Error): void {
+    if (this.current !== run || this.state !== 'ready') return
     const policy = createRecoveryPolicy(
       this.options.snapshot.mode,
       this.options.recovery,
@@ -528,7 +527,7 @@ export class RuntimeSupervisor {
         yield* this.releaseCurrent()
         if (this.options.prepareRecovery)
           yield* attempt(this.options.prepareRecovery)
-        yield* this.startGeneration()
+        yield* this.startRun()
       }).pipe(
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
@@ -552,13 +551,13 @@ export class RuntimeSupervisor {
     })
   }
 
-  // A replaced generation is gone either way: what missed the deadline was
+  // A replaced run is gone either way: what missed the deadline was
   // terminated. Its replacement still starts. Its surviving threads leave
   // routing before they stop, so they drain instead of failing requests.
   private releaseCurrent(): Effect.Effect<void> {
     return Effect.suspend(() => {
-      const generation = this.current
-      if (!generation) return Effect.void
+      const run = this.current
+      if (!run) return Effect.void
       this.current = undefined
       const deadline = DeadlineClass.after(
         lifecycleOf(this.options.snapshot).stopTimeout,
@@ -566,7 +565,7 @@ export class RuntimeSupervisor {
       )
       return this.withdrawRoutes(deadline).pipe(
         Effect.flatMap((error) => this.warnRoutes(error)),
-        Effect.andThen(generation.lifetime.close(deadline)),
+        Effect.andThen(run.lifetime.close(deadline)),
         Effect.flatMap((errors) =>
           Effect.sync(() => {
             for (const error of errors) {
@@ -741,6 +740,7 @@ export type RuntimePatchResult = (
   // `reset` marks the patch budget: the runtime restarts although nothing
   // failed, so the next bundle carries every patch.
   | { outcome: 'rejected'; reason: string; reset?: true }
-  // Recovery is already replacing the threads whose generation was retired.
+  // A thread was left without a runtime instance, so recovery is already
+  // restarting the runtime.
   | { outcome: 'unavailable'; reason: string }
 ) & { deliveredFiles: readonly string[] }

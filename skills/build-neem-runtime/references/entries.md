@@ -79,7 +79,7 @@ export default defineRuntimeWorker<WorkerData, Definition>({
   the runtime. If this promise can reject before readiness, attach a rejection
   observer immediately while retaining the original promise for Neem.
 - During `neem dev`, an edit to the worker or its bundled dependencies
-  replaces the runtime generation in the same thread: Neem awaits `stop()`,
+  replaces the runtime instance in the same thread: Neem awaits `stop()`,
   creates the updated runtime, then calls `start()`. Modules on the import path
   from the edited module to the worker entry re-execute, so their module-level
   state resets; state in other modules survives, runtime resources do not.

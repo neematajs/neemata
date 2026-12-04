@@ -25,8 +25,8 @@ export type RuntimeWorkerData = {
 }
 
 /**
- * What a patch did to the running worker generation. `rejected` leaves the
- * generation serving; `unavailable` means it was retired and no replacement
+ * What a patch did to the running runtime instance. `rejected` leaves the
+ * instance serving; `unavailable` means it was retired and no replacement
  * came up, so the thread has nothing left to serve.
  */
 export type PatchOutcome =
@@ -40,7 +40,7 @@ export type PatchClientResult = PatchOutcome & {
   delivered: boolean
 }
 
-// An applied patch may have replaced the generation, so it reports what the
+// An applied patch may have replaced the instance, so it reports what the
 // thread serves now.
 export type WorkerPatchResult = PatchClientResult & { patches: number } & (
     | { outcome: 'applied'; upstreams: readonly NeemRuntimeUpstream[] }

@@ -20,7 +20,7 @@ const COVERAGE: Record<DeferredRestart, number> = {
 
 /**
  * Per runtime of a dev session: is the worker output on disk at least as new
- * as the running generation, and which restart waits on it. Accepted patches
+ * as the running code, and which restart waits on it. Accepted patches
  * exist only in patch chunks, so restarts refresh stale output first.
  */
 export class DevFreshness {

@@ -49,7 +49,7 @@ describe('RuntimeSupervisor', () => {
     ])
   })
 
-  it('stops a generation whose start it interrupted, including a runtime created afterwards', async () => {
+  it('stops a run whose start it interrupted, including a runtime created afterwards', async () => {
     workers = listenToWorkers()
     const { supervisor, registry } = createSupervisor({
       plan: [{ id: 'slow', createDelayMs: 300 }],
@@ -129,12 +129,12 @@ describe('RuntimeSupervisor', () => {
     ])
   })
 
-  it('recovers once and ignores what the replaced generation reports while it stops', async () => {
+  it('recovers once and ignores what the replaced run reports while it stops', async () => {
     workers = listenToWorkers()
     const marker = join(await createTempDir('neem-recovery-'), 'crash')
     writeFileSync(marker, '')
     const { supervisor, failures, recovered } = createSupervisor({
-      // The sibling's failing stop happens while its generation is replaced.
+      // The sibling's failing stop happens while its run is replaced.
       plan: [
         { id: 'crashing', crashOnceFile: marker },
         { id: 'sibling', stop: 'throw' },
@@ -158,7 +158,7 @@ describe('RuntimeSupervisor', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(recovered()).toBe(1)
     expect(supervisor.getState()).toBe('ready')
-    // The current generation's sibling still throws on stop.
+    // The current run's sibling still throws on stop.
     const errors = await Effect.runPromise(
       supervisor.stop(Deadline.after(5_000)),
     )
@@ -301,7 +301,7 @@ describe('RuntimeSupervisor', () => {
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     expect(recovered()).toBe(1)
-    // The replaced generation's sibling left routing while it still ran.
+    // The replaced run's sibling left routing while it still ran.
     const withdrawal = published.find(({ routes }) => routes === 0)
     expect(withdrawal?.running).toBeGreaterThan(0)
 

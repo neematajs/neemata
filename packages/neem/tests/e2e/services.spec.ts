@@ -443,7 +443,7 @@ describe('Neem v2 services', () => {
     await neem.stop()
   }, 60_000)
 
-  it('replaces worker generations when their artifact changes', async () => {
+  it('replaces runtime instances when their artifact changes', async () => {
     const fixture = await createNeemFixture()
     const workerFile = resolve(
       fixture.fixtureDir,

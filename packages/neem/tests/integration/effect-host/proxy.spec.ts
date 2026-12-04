@@ -207,7 +207,7 @@ it('keeps a stopping host unready when the stop interrupts a patch in flight', a
 
     const stopping = Effect.runFork(host.stop(Deadline.after(5_000)))
     // The host abandons the patch at once; the worker still holds it, as a
-    // worker holds a generation replacement it cannot interrupt. The release
+    // worker holds an instance replacement it cannot interrupt. The release
     // comes later, so a stale publish has time to happen meanwhile.
     await Effect.runPromise(Fiber.await(patching))
     await new Promise((resolve) => setTimeout(resolve, 50))

@@ -430,7 +430,7 @@ async function watchWorkerTarget(
         filter: { id: toFilePath(target.artifact.entry) },
         handler(code) {
           // The worker definition owns replacement; edits to its dependencies
-          // bubble to this boundary before Neem starts a new generation.
+          // bubble to this boundary before Neem starts a new runtime instance.
           return {
             code: `${code}\nif (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))\n`,
             // Appending leaves existing locations intact. An omitted map
