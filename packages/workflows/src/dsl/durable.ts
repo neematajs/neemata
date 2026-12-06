@@ -905,8 +905,15 @@ function replay(
       if (!Cause.isAsyncFiberError(failure)) {
         // As a handler's failure is stored: a tagged error, or a value that
         // is none, a declared failure let through say, is said whole.
-        const said = () =>
-          typeof failure === 'string' ? failure : Formatter.formatJson(failure)
+        // `formatJson` throws where a getter does, which would fail the pass.
+        const said = () => {
+          if (typeof failure === 'string') return failure
+          try {
+            return Formatter.formatJson(failure)
+          } catch {
+            return Formatter.format(failure)
+          }
+        }
         if (!errorLike(failure)) {
           return { _tag: 'Failed', error: { message: said() } }
         }
