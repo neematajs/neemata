@@ -7,7 +7,7 @@ The CLI and package name remain `neem` and `@nmtjs/neem`.
 ## Install
 
 ```sh
-pnpm add @nmtjs/neem @nmtjs/proxy effect @effect/platform-node
+pnpm add @nmtjs/neem '@nmtjs/proxy@^1.0.0-beta.13' effect @effect/platform-node
 ```
 
 `@nmtjs/proxy` is Neem's native server and a required peer.
