@@ -16,8 +16,10 @@ Neemata supervises their processes and coordinates their durable work.
 | `@nmtjs/nuxt`        | Neem runtime for a Nuxt application                                                                                             |
 | `@nmtjs/common`      | Utilities shared by the packages above                                                                                          |
 
-`@nmtjs/workflows`, `@nmtjs/effect` and `@nmtjs/pubsub` require **Effect 4**
-(`effect@^4.1.0`).
+Every package that uses Effect, `@nmtjs/neem` included, takes it as a peer
+dependency, so an application runs one Effect version across its code and Neem.
+The stack requires **Effect 4** (`effect@^4.1.4`); `@nmtjs/neem` also requires
+`@effect/platform-node@^4.1.4`, on the same version as `effect`.
 
 ## Workflows with typed steps
 

@@ -34,8 +34,11 @@ export const DEFAULT_PROD_MINIFY: OutputOptions['minify'] = {
   codegen: { removeWhitespace: false },
 }
 
-// Direct runtime dependencies inlined into prebuilt infra and exact-pinned in
-// package.json (with @nmtjs/common published lockstep). Only direct deps are
+// Direct runtime dependencies inlined into prebuilt infra. Pino is exact-pinned
+// and @nmtjs/common is published lockstep; effect and @effect/platform-node are
+// caret-range peers, so the prebuilt copy is reused only when the app resolves
+// the versions it was built with, and otherwise rebuilt against the app's Effect
+// rather than running a second Effect version. Only direct deps are
 // version-checked against node_modules: transitive packages use caret ranges
 // inside upstream manifests and legitimately resolve newer versions on fresh
 // consumer installs, which would force permanent fallback. Use

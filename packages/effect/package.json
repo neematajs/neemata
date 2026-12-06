@@ -56,7 +56,7 @@
     "@nmtjs/neem": "workspace:*"
   },
   "peerDependencies": {
-    "effect": "^4.1.0"
+    "effect": "^4.1.4"
   },
   "devDependencies": {
     "@effect/platform-node": "4.1.4",

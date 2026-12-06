@@ -1,7 +1,8 @@
 # Effect Applications
 
 `@nmtjs/effect` hosts one supervised Effect application per Neem worker.
-Its required peer is `effect@^4.1.0`. Neem itself does not depend on Effect. The app owns its
+Its required peer is `effect@^4.1.4`, the same peer `@nmtjs/neem` declares, so the
+app, the preset and Neem's host share one Effect version. The app owns its
 HTTP/RPC/platform integrations, schemas and clients; the preset supplies none.
 
 ## Declaration and Planner
