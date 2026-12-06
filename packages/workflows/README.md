@@ -823,7 +823,7 @@ const Checkout = DynamicWorkflow.make('checkout', {
   uses: { pay: Pay },
 })
 
-const CheckoutLive = Checkout.implement((card, d) =>
+const CheckoutImplementation = Checkout.implement((card, d) =>
   d.pay(card).pipe(
     // Typed: a failure Pay does not declare is not one of these.
     Effect.catchTags({

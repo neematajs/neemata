@@ -41,7 +41,7 @@ const Charge = Task.make('errors.charge', {
 })
 
 const charges: string[] = []
-const ChargeLive = Charge.implement((card) =>
+const ChargeImplementation = Charge.implement((card) =>
   Effect.suspend(() => {
     charges.push(card)
     switch (card) {
@@ -64,7 +64,10 @@ describe('declared failures', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Charge.start('declined')
-        yield* serve({ tasks: [Charge], implementations: [ChargeLive] })
+        yield* serve({
+          tasks: [Charge],
+          implementations: [ChargeImplementation],
+        })
         const records = (yield* Client.get(run.id))!
         // One attempt: retrying would only come to the same outcome.
         expect(records.attempts).toHaveLength(1)
@@ -134,7 +137,10 @@ describe('declared failures', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Charge.start('flaky')
-        yield* serve({ tasks: [Charge], implementations: [ChargeLive] })
+        yield* serve({
+          tasks: [Charge],
+          implementations: [ChargeImplementation],
+        })
         expect((yield* Client.get(run.id))!.attempts).toHaveLength(3)
         const waited = yield* Effect.flip(Charge.wait(run.id))
         expect(waited._tag).toBe('RunFailed')
@@ -160,7 +166,7 @@ describe('declared failures', () => {
       },
     })
     let reviews = 0
-    const AssessLive = Assess.implement(
+    const AssessImplementation = Assess.implement(
       {
         review: (card) =>
           Effect.suspend(() => {
@@ -194,7 +200,7 @@ describe('declared failures', () => {
         const run = yield* Assess.start('declined')
         yield* serve({
           workflows: [Assess],
-          implementations: [AssessLive, ChargeLive],
+          implementations: [AssessImplementation, ChargeImplementation],
         })
         expect(yield* Assess.wait(run.id)).toBe(
           'reviewed declined; declined: insufficient funds',
@@ -285,14 +291,14 @@ describe('declared failures', () => {
       output: Schema.String,
       uses: { charge: Charge },
     })
-    const ThroughLive = Through.implement((card, d) => d.charge(card))
+    const ThroughImplementation = Through.implement((card, d) => d.charge(card))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
         const run = yield* Through.start('declined')
         yield* serve({
           workflows: [Through],
-          implementations: [ThroughLive, ChargeLive],
+          implementations: [ThroughImplementation, ChargeImplementation],
         })
         const failed = yield* Effect.flip(Through.wait(run.id))
         expect(failed).toMatchObject({ _tag: 'RunFailed' })
@@ -372,7 +378,10 @@ describe('child run tags', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Flow.start('ok')
-        yield* serve({ workflows: [Flow], implementations: [ChargeLive] })
+        yield* serve({
+          workflows: [Flow],
+          implementations: [ChargeImplementation],
+        })
         expect(yield* Flow.wait(run.id)).toBe('charged ok')
         const { runs } = yield* Client.list({ tags: { card: 'ok' } })
         expect(runs.map(({ name }) => name)).toStrictEqual(['errors.charge'])
@@ -398,7 +407,7 @@ describe('child run tags', () => {
       uses: { tagged: Tagged },
     })
     // Under the default `block` too: no run exists to resume.
-    const CallerLive = Caller.implement((input, d) =>
+    const CallerImplementation = Caller.implement((input, d) =>
       d
         .tagged(input)
         .pipe(
@@ -413,7 +422,10 @@ describe('child run tags', () => {
         const run = yield* Caller.start('x')
         yield* serve({
           workflows: [Caller],
-          implementations: [CallerLive, Tagged.implement(Effect.succeed)],
+          implementations: [
+            CallerImplementation,
+            Tagged.implement(Effect.succeed),
+          ],
         })
         expect(yield* Caller.wait(run.id)).toBe('failed: no tags')
       }),
@@ -429,7 +441,7 @@ describe('Durable.sleepUntil', () => {
       input: Schema.Number,
       output: Schema.Number,
     })
-    const WakeLive = Wake.implement((at) =>
+    const WakeImplementation = Wake.implement((at) =>
       Effect.gen(function* () {
         yield* Durable.sleepUntil('wake', at)
         return yield* Durable.now('woken')
@@ -440,7 +452,10 @@ describe('Durable.sleepUntil', () => {
       Effect.gen(function* () {
         const at = 3 * 60 * 60_000
         const run = yield* Wake.start(at)
-        const served = { workflows: [Wake], implementations: [WakeLive] }
+        const served = {
+          workflows: [Wake],
+          implementations: [WakeImplementation],
+        }
         yield* serve(served, 60 * 60_000)
         expect((yield* Wake.get(run.id))!.status).toBe('waiting')
         yield* serve(served, 3 * 60 * 60_000)
