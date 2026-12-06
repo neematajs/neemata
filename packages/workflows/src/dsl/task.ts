@@ -34,7 +34,7 @@ export type Task<
   /** Implements the task: its handler, whose services a worker provides. */
   readonly implement: <H extends Handler<any, Input, Output>>(
     handler: H,
-  ) => ImplementationLayer<
+  ) => Implementation<
     Task<Name, Input, Output, Pool, Revision, Error>,
     HandlerServices<H>
   >
@@ -55,8 +55,8 @@ type TaskShape<
     readonly error?: Boundary<Error>
   }
 
-// Without `toLayer`: a layer is contravariant in what it provides, so no
-// task's `toLayer` is one of any other task's.
+// A task of any types, as a list of contracts holds one: what it is,
+// without `implement`, which only the task's own type needs.
 export type AnyTask = TaskShape<any, any, any, any, any, any>
 
 /** The failures a contract declares, by their schema. */
@@ -160,8 +160,8 @@ export function taskContract<
         : { error: boundary(failure, `task error [${name}]`) }),
       definition: describe({ ...declared, name, kind: 'task' }),
       ...contractMethods<Input, Output, Error>(() => contract),
-      toLayer: (handler) =>
-        implementationLayer({
+      implement: (handler) =>
+        implementation({
           contract,
           programs: [taskProgram(contract, handler)],
         }),

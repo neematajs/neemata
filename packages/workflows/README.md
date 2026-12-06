@@ -823,7 +823,7 @@ const Checkout = DynamicWorkflow.make('checkout', {
   uses: { pay: Pay },
 })
 
-const CheckoutLive = Checkout.toLayer((card, d) =>
+const CheckoutLive = Checkout.implement((card, d) =>
   d.pay(card).pipe(
     // Typed: a failure Pay does not declare is not one of these.
     Effect.catchTags({
@@ -2092,26 +2092,26 @@ engine, the stores and what they hold are unchanged: runs in flight go on
 under the new code as long as each definition saves the same graph (see the
 last point below).
 
-| 0.19                                                                   | 0.20                                                                                                                       |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `task({ name, ..., handler })`                                         | `const T = Task.make(name, { ... })` and `T.toLayer(handler)`                                                              |
-| `workflow({ name, ... }, function* (w) {...})`                         | `StaticWorkflow.make(name, { ..., uses, activities }, function* (w) {...})`, and `.toLayer(handlers)` if it has activities |
-| `w.task('step', T, { input })`, `w.workflow('step', W, opts)`          | `uses: { step: T }` and `w.step({ input })`                                                                                |
-| `w.activity('step', { input, output, from, handler, ... })`            | `activities: { step: Activity.make({ input, output, ... }) }`, `w.step({ input: from })`, the handler to `.toLayer`        |
-| `w.mapTask('m', T, opts)`, `w.mapWorkflow('m', W, opts)`               | `uses: { m: T }` and `w.m.map(opts)`                                                                                       |
-| `p.task(T, opts)`, `p.workflow(W, opts)`, `p.activity({...})`          | `p.key(opts)`                                                                                                              |
-| `durable({ name, tasks, workflows, ... }, body)`                       | `DynamicWorkflow.make(name, { ..., uses, activities })` and `.toLayer(handlers, body)` or `.toLayer(body)`                 |
-| `d.task('op', T, input, opts)`, `d.workflow('op', W, input, opts)`     | `d.key(input, { name: 'op', ...opts })`; without `name`, the operation is named after the key                              |
-| `d.sleep(name, d)`, `d.now(name)`                                      | `Durable.sleep(name, d)`, `Durable.now(name)`; also new, `Durable.sleepUntil(name, at)`                                    |
-| an `onFailure: 'fail'` and a check of `OperationFailed` for an outcome | a declared `error` on the task or activity, see [Declared failures](#declared-failures)                                    |
-| `Client.start(D, input)`, `Client.send(D, ...)`                        | `D.start(input)`, `D.send(...)`; the `Client` forms stay, `Client.send` for several revisions                              |
-| `Client.restart(runId, { definitions: [D] })`                          | `D.restart(runId)`; the `Client` form stays for several                                                                    |
-| watch, then `Client.get`, then `decodeRun`                             | `D.wait(runId)`, or `D.run(input)`                                                                                         |
-| `decodeRun` throwing `Error` for another declaration's run             | `WrongRun`                                                                                                                 |
-| `Worker.*({ workflows, tasks })` with every child and task listed      | roots and implementations: `{ workflows, tasks, implementations }`                                                         |
-| `defineWorkflowsWorker({ workflows, tasks, ... })`                     | `+ implementations`                                                                                                        |
-| `PoolServices<Declarations, Pool>`, `Services<D>`                      | `PoolServices<ImplementationLayers, Pool>`, `ImplementationServices<L>`                                                    |
-| `ServedWorkflow`, `AnyWorkflow`, `AnyDurableWorkflow`                  | `AnyWorkflowContract`, `AnyStaticWorkflow`, `AnyDynamicWorkflow`                                                           |
+| 0.19                                                                   | 0.20                                                                                                                         |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `task({ name, ..., handler })`                                         | `const T = Task.make(name, { ... })` and `T.implement(handler)`                                                              |
+| `workflow({ name, ... }, function* (w) {...})`                         | `StaticWorkflow.make(name, { ..., uses, activities }, function* (w) {...})`, and `.implement(handlers)` if it has activities |
+| `w.task('step', T, { input })`, `w.workflow('step', W, opts)`          | `uses: { step: T }` and `w.step({ input })`                                                                                  |
+| `w.activity('step', { input, output, from, handler, ... })`            | `activities: { step: Activity.make({ input, output, ... }) }`, `w.step({ input: from })`, the handler to `.implement`        |
+| `w.mapTask('m', T, opts)`, `w.mapWorkflow('m', W, opts)`               | `uses: { m: T }` and `w.m.map(opts)`                                                                                         |
+| `p.task(T, opts)`, `p.workflow(W, opts)`, `p.activity({...})`          | `p.key(opts)`                                                                                                                |
+| `durable({ name, tasks, workflows, ... }, body)`                       | `DynamicWorkflow.make(name, { ..., uses, activities })` and `.implement(handlers, body)` or `.implement(body)`               |
+| `d.task('op', T, input, opts)`, `d.workflow('op', W, input, opts)`     | `d.key(input, { name: 'op', ...opts })`; without `name`, the operation is named after the key                                |
+| `d.sleep(name, d)`, `d.now(name)`                                      | `Durable.sleep(name, d)`, `Durable.now(name)`; also new, `Durable.sleepUntil(name, at)`                                      |
+| an `onFailure: 'fail'` and a check of `OperationFailed` for an outcome | a declared `error` on the task or activity, see [Declared failures](#declared-failures)                                      |
+| `Client.start(D, input)`, `Client.send(D, ...)`                        | `D.start(input)`, `D.send(...)`; the `Client` forms stay, `Client.send` for several revisions                                |
+| `Client.restart(runId, { definitions: [D] })`                          | `D.restart(runId)`; the `Client` form stays for several                                                                      |
+| watch, then `Client.get`, then `decodeRun`                             | `D.wait(runId)`, or `D.run(input)`                                                                                           |
+| `decodeRun` throwing `Error` for another declaration's run             | `WrongRun`                                                                                                                   |
+| `Worker.*({ workflows, tasks })` with every child and task listed      | roots and implementations: `{ workflows, tasks, implementations }`                                                           |
+| `defineWorkflowsWorker({ workflows, tasks, ... })`                     | `+ implementations`                                                                                                          |
+| `PoolServices<Declarations, Pool>`, `Services<D>`                      | `PoolServices<Implementations, Pool>`, `ImplementationServices<I>`                                                           |
+| `ServedWorkflow`, `AnyWorkflow`, `AnyDurableWorkflow`                  | `AnyWorkflowContract`, `AnyStaticWorkflow`, `AnyDynamicWorkflow`                                                             |
 
 **Keeping runs in flight.** A run is pinned to the graph its definition
 saved, and a worker refuses to run one whose code saves another
