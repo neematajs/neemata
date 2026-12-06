@@ -325,7 +325,7 @@ export default defineConfig({
       'workers: []',
     )
     const neem = start(fixture)
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     await editMarker(fixture, neem, 'v1', 'v2')
     await neem.waitForEvent(

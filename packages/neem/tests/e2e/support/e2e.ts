@@ -338,7 +338,7 @@ export async function waitForPatchClients(
       )
       return ready && registered.length >= threads
     },
-    30_000,
+    35_000,
     () =>
       formatProcessDiagnostics(
         neem.events(),

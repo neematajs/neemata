@@ -143,6 +143,7 @@ async function serveBuiltOutput(options: {
   })
   await runHostUntilClosed(snapshot, {
     signal: options.signal,
+    onThreadEvent: (event) => probe?.emit(`runtime:${event.type}`, event),
     onReady: (health) =>
       probe?.emit('runtime:ready', { type: 'ready', health }),
     onFailure: (error) =>

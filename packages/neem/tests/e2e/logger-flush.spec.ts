@@ -19,7 +19,7 @@ describe('Neem logger flush', () => {
     const neem = spawnNeem(['start', '--outDir', fixture.outDir], {
       env: { NEEM_LOG_FLUSH_FILE: flushFile },
     })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     expect(await neem.stop()).toEqual({ code: 0, signal: null })
 

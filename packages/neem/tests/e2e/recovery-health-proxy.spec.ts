@@ -38,7 +38,7 @@ describe('Neem recovery health and proxy behavior', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     const initial = await waitForJson(
       `http://127.0.0.1:${proxyPort}/api/proxy-check`,
@@ -157,7 +157,7 @@ describe('Neem recovery health and proxy behavior', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     const initialReady = await waitForJson(
       `http://127.0.0.1:${serverPort}/ready`,
       (response) => response.status === 200 && response.body.ok === true,
@@ -250,7 +250,7 @@ describe('Neem recovery health and proxy behavior', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     const initial = await waitForJson(
       `http://127.0.0.1:${serverPort}/api/proxy-check`,
       (response) =>

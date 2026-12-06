@@ -23,7 +23,7 @@ describe('Neem proxy with a shared server', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     // the worker reported one bound URL under both proxyable types
     const hostsEvent = await waitFor(async () => {

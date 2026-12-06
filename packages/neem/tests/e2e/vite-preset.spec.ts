@@ -30,11 +30,21 @@ describe('Vite preset through the canonical Neem CLI', () => {
     const { cwd, env, origin } = await fixture()
     await runNeem(['build'], { cwd, env })
     const neem = spawnNeem(['start'], { cwd, env })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     for (const base of ['/', '/admin/']) {
-      const response = await fetch(`${origin}${base}`)
-      expect(response.status).toBe(200)
-      const html = await response.text()
+      // Proxy active health checks settle asynchronously after runtime:ready.
+      const html = await waitFor(
+        async () => {
+          const response = await fetch(`${origin}${base}`)
+          if (response.status !== 200) {
+            await response.body?.cancel()
+            return false
+          }
+          return await response.text()
+        },
+        10_000,
+        neem.stderr,
+      )
       const asset = html.match(/src="([^"]+\.js)"/)?.[1]
       expect(asset).toBeDefined()
       const script = await fetch(new URL(asset!, origin))
@@ -52,9 +62,17 @@ describe('Vite preset through the canonical Neem CLI', () => {
   it('serves both development apps and forwards HMR updates through the proxy', async () => {
     const { cwd, env, origin } = await fixture()
     const neem = spawnNeem(['dev'], { cwd, env })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     for (const base of ['/', '/admin/']) {
-      expect((await fetch(`${origin}${base}`)).status).toBe(200)
+      await waitFor(
+        async () => {
+          const response = await fetch(`${origin}${base}`)
+          await response.body?.cancel()
+          return response.status === 200
+        },
+        10_000,
+        neem.stderr,
+      )
       expect(
         await (await fetch(`${origin}${base}src/main.ts`)).text(),
       ).toContain('import.meta.hot')

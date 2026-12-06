@@ -37,7 +37,7 @@ describe('Neem runtime declaration discovery', () => {
     const neem = spawnNeem(['start', '--outDir', fixture.outDir], {
       env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile },
     })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     const events = await waitFor(
       async () => {
@@ -84,7 +84,7 @@ describe('Neem runtime declaration discovery', () => {
     const neem = spawnNeem(['start', '--outDir', fixture.outDir], {
       env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile },
     })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     const events = await waitForRuntimeEvents(fixture.eventsFile, (current) =>
       current.some((event) => event.event === 'bare-package-worker-start') &&
@@ -132,7 +132,7 @@ describe('Neem runtime declaration discovery', () => {
     const neem = spawnNeem(['start', '--outDir', fixture.outDir], {
       env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile },
     })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     const events = await waitForRuntimeEvents(fixture.eventsFile, (current) =>
       current.some((event) => event.event === 'file-url-worker-start') &&

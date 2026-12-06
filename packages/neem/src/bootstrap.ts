@@ -1,9 +1,11 @@
+import type { ThreadLifecycleEvent } from './internal/context.ts'
 import type { NeemRuntimeServerHealth } from './shared/types.ts'
 export type RunHostOptions = {
   signal: AbortSignal
   onReady?: (health: NeemRuntimeServerHealth) => void
   onFailure?: (error: Error) => void
   onStopped?: () => void
+  onThreadEvent?: (event: ThreadLifecycleEvent) => void
 }
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -35,6 +37,7 @@ export async function runHostUntilClosed(
   const host = new Host({
     snapshot,
     failOnWorkerError: true,
+    onThreadEvent: options.onThreadEvent,
     onFailure: (error) => {
       options.onFailure?.(error)
       Deferred.doneUnsafe(failure, Effect.fail(error))
