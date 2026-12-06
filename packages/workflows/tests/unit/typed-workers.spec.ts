@@ -471,7 +471,7 @@ describe('checking what a deployment serves', () => {
   })
 
   it('takes only what a contract’s `.implement` returned', () => {
-    const { Leaf, LeafLive } = family()
+    const { Leaf, LeafLive, Child } = family()
     // A look-alike made by hand could pair a contract with another's
     // programs, which no check of what is served would see.
     const forged = { contract: Leaf, programs: LeafLive.programs }
@@ -481,6 +481,14 @@ describe('checking what a deployment serves', () => {
     ).toThrow(
       'Workflow implementations must be what a contract’s `.implement` returns',
     )
+    // What a workflow without activities carries is one the contract made,
+    // so it is taken when given by hand.
+    expect(() =>
+      Worker.verify({
+        workflows: [Child],
+        implementations: [LeafLive, Child.builtIn!],
+      }),
+    ).not.toThrow()
   })
 
   it('refuses a reference to a copy of what is served', () => {

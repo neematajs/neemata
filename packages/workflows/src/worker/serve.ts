@@ -87,7 +87,7 @@ function implementations(served: Served) {
     const implementation =
       given.get(contractKey(contract)) ??
       ('builtIn' in contract ? contract.builtIn : undefined)
-    if (implementation) found.push(implementation as AnyImplementation)
+    if (implementation) found.push(implementation)
   }
   return found
 }

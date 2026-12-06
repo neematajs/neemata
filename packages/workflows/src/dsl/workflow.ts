@@ -347,8 +347,9 @@ function make<
     },
   } as Self
   if (!hasActivities) {
-    // Nothing to implement: the graph is the whole program.
-    ;(contract as { builtIn?: AnyImplementation }).builtIn = Object.freeze({
+    // Nothing to implement: the graph is the whole program. Made as
+    // `.implement` makes one, so a worker given it by hand takes it too.
+    ;(contract as { builtIn?: AnyImplementation }).builtIn = implementation({
       contract,
       programs: [programOf({})],
     })
