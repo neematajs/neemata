@@ -249,6 +249,33 @@ describe('declared failures', () => {
     )
   })
 
+  it.effect('fail the run even when the failure cannot be serialized', () => {
+    const Odd = DynamicWorkflow.make('errors.odd', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+    })
+    const failure = {
+      reason: 'odd',
+      get details(): string {
+        throw new Error('no details')
+      },
+    }
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const run = yield* Odd.start('x')
+        yield* serve({
+          workflows: [Odd],
+          implementations: [Odd.toLayer(() => Effect.fail(failure))],
+        })
+        const failed = yield* Effect.flip(Odd.wait(run.id))
+        expect((failed as RunFailed).error.message).toContain('odd')
+      }),
+    )
+  })
+
   it.effect('keep their fields when a body lets one through', () => {
     const Through = DynamicWorkflow.make('errors.through', {
       revision: 'v1',
