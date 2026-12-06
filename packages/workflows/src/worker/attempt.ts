@@ -15,6 +15,7 @@ import { Instrumentation } from '../instrumentation.ts'
 import { errorLike, parseDurationMs, storedError } from '../model.ts'
 import { ending } from '../plan/attempt.ts'
 import { stopTopic } from '../plan/draft.ts'
+import { DeclaredFailure } from '../program.ts'
 import { Store } from '../store.ts'
 import { backoffMs, surviving } from './pool.ts'
 
@@ -35,6 +36,10 @@ function failure(cause: Cause.Cause<unknown>): StoredError {
     return { name: 'WorkflowHandlerError', message: Cause.pretty(cause) }
   }
   const error = Cause.isFailReason(reason) ? reason.error : reason.defect
+  // A failure the contract declares keeps its encoding, for the caller.
+  if (error instanceof DeclaredFailure) {
+    return { ...failure(Cause.fail(error.error)), declared: error.encoded }
+  }
   if (!errorLike(error)) return { message: said(error) }
   const stored = storedError(error)
   // A tagged error says what happened in its fields, and has no message.

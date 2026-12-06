@@ -176,28 +176,30 @@ const ChargeImplementation = Charge.implement((order, attempt) =>
 )
 ```
 
-| Option                 | Means                                                                                 |
-| ---------------------- | ------------------------------------------------------------------------------------- |
-| `pool`                 | the execution pool whose workers run the handler; required, there is no default       |
-| `input`, `output`      | `effect/Schema` schemas; they alone decide the handler's types                        |
-| `retry`                | `{ attempts, backoff?, delay? }`, see [Policies](#policies); one attempt when omitted |
-| `timeout`              | limits one attempt, as `'30s'`, `'5m'` (units `ms`, `s`, `m`, `h`, `d`)               |
-| `revision`             | pins runs to this exact code, see [Revisions](#revisions)                             |
-| `tags`                 | `(input) => Record<string, string>`: tags of every run started from the contract      |
-| `idempotency`          | `(input) => unknown[]`: the idempotency key of every such run                         |
-| `unique`               | `(input) => unknown[]`, or `{ key, scope?, behavior? }`: its unique key               |
-| `title`, `description` | labels, saved with each run for display                                               |
+| Option                 | Means                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| `pool`                 | the execution pool whose workers run the handler; required, there is no default             |
+| `input`, `output`      | `effect/Schema` schemas; they alone decide the handler's types                              |
+| `retry`                | `{ attempts, backoff?, delay? }`, see [Policies](#policies); one attempt when omitted       |
+| `error`                | an `effect/Schema` of the failures it declares, see [Declared failures](#declared-failures) |
+| `timeout`              | limits one attempt, as `'30s'`, `'5m'` (units `ms`, `s`, `m`, `h`, `d`)                     |
+| `revision`             | pins runs to this exact code, see [Revisions](#revisions)                                   |
+| `tags`                 | `(input) => Record<string, string>`: tags of every run of the contract, a child run's too   |
+| `idempotency`          | `(input) => unknown[]`: the idempotency key of every such run                               |
+| `unique`               | `(input) => unknown[]`, or `{ key, scope?, behavior? }`: its unique key                     |
+| `title`, `description` | labels, saved with each run for display                                                     |
 
 A task's name is its route and may not contain `#`, which names the tasks
 of a dynamic workflow's activities. Workflows take the same options but
 `retry`; a workflow's `timeout` limits the whole run, not an attempt.
-`tags`, `idempotency` and `unique` apply when a run is started by a client
-or a schedule; see [Starting a run](#starting-a-run).
+`idempotency` and `unique` apply when a run is started by a client or a
+schedule; see [Starting a run](#starting-a-run). `tags` apply to every run:
+one a step or an operation starts is tagged by its target's contract.
 
 ### Activities
 
-`Activity.make({ input, output, retry?, timeout?, title?, description? })`
-declares a step private to one workflow. It is listed in the workflow's
+`Activity.make({ input, output, error?, retry?, timeout?, tags?, title?,
+description? })` declares a step private to one workflow. It is listed in the workflow's
 contract under a key, `activities: { measure: Activity.make(...) }`, and its
 handler is the workflow's implementation's, under the same key. It runs on
 the workflow's pool. A step that is shared between workflows, or that needs
@@ -205,7 +207,8 @@ a pool of its own, is a task.
 
 In a static workflow an activity runs as an attempt of the workflow's run;
 in a dynamic one, as a run of a task of its own, named
-`<workflow>#<key>` and pinned to the workflow's revision.
+`<workflow>#<key>` and pinned to the workflow's revision, which its `tags`
+tag.
 
 ### Static workflows
 
@@ -596,14 +599,15 @@ const DraftSectionImplementation = DraftSection.implement(({ id, hard }) =>
 
 `d` has a handle per key; each call is an operation:
 
-| Operation                                  | What the run keeps under the name                                    |
-| ------------------------------------------ | -------------------------------------------------------------------- |
-| `d.key(input, opts?)` for an activity      | a run of the activity's task; its output, or it blocks or fails      |
-| `d.key(input, opts?)` for a task of `uses` | a run of the task, as a step's                                       |
-| `d.key(input, opts?)` for a workflow       | a child run of the workflow, static or dynamic                       |
-| `d.input(family, key, opts?)`              | a value sent with `send`, see [Inputs](#inputs)                      |
-| `Durable.sleep(name, duration)`            | a wait that ends `duration` after the run first came to it           |
-| `Durable.now(name)`                        | the time the run first came to it, the same in every replay after it |
+| Operation                                  | What the run keeps under the name                                      |
+| ------------------------------------------ | ---------------------------------------------------------------------- |
+| `d.key(input, opts?)` for an activity      | a run of the activity's task; its output, or it blocks or fails        |
+| `d.key(input, opts?)` for a task of `uses` | a run of the task, as a step's                                         |
+| `d.key(input, opts?)` for a workflow       | a child run of the workflow, static or dynamic                         |
+| `d.input(family, key, opts?)`              | a value sent with `send`, see [Inputs](#inputs)                        |
+| `Durable.sleep(name, duration)`            | a wait that ends `duration` after the run first came to it             |
+| `Durable.sleepUntil(name, at)`             | a wait that ends at `at`, a `Date` or Unix milliseconds; past, at once |
+| `Durable.now(name)`                        | the time the run first came to it, the same in every replay after it   |
 
 A call takes `name`, the operation's name, which is its key when omitted;
 `onFailure` (see [Blocking and resuming](#blocking-and-resuming)); `retry`
@@ -776,6 +780,8 @@ call of a dynamic child always fails and may not block.
   before its handlers have, and the work must not run twice.
 - **What blocks is what the body waits on.** An operation it let go of, the
   loser of a race say, no longer blocks the run.
+- **A declared failure never blocks.** It is the work's outcome, not a fault
+  to fix: the body gets it typed, whatever `onFailure` says.
 
 A blocked run is not failed, so `Client.retry` has nothing to do with it; a
 durable run that did fail is not retried in place either, as its body may
@@ -785,6 +791,62 @@ have decided from what failed: `Client.retry` refuses it with
 Each pass replays every operation the run has done, so a run is meant for
 tens or hundreds of them; a list of thousands is a map in a static workflow,
 or a child workflow per item.
+
+### Declared failures
+
+A task or an activity may declare the failures that are outcomes of its
+work, not faults: a card declined, an answer rejected. `error` takes an
+`effect/Schema`, a union of tagged errors for several.
+
+```ts
+class CardDeclined extends Schema.TaggedError<CardDeclined>()('CardDeclined', {
+  reason: Schema.String,
+}) {}
+class CardExpired extends Schema.TaggedError<CardExpired>()('CardExpired', {
+  month: Schema.Number,
+}) {}
+
+const Pay = Task.make('pay', {
+  revision: 'v1',
+  pool: 'payments',
+  input: Schema.String,
+  output: Schema.String,
+  retry: { attempts: 3, delay: '1s' },
+  error: Schema.Union([CardDeclined, CardExpired]),
+})
+
+const Checkout = DynamicWorkflow.make('checkout', {
+  revision: 'v1',
+  pool: 'payments',
+  input: Schema.String,
+  output: Schema.String,
+  uses: { pay: Pay },
+})
+
+const CheckoutLive = Checkout.toLayer((card, d) =>
+  d.pay(card).pipe(
+    // Typed: a failure Pay does not declare is not one of these.
+    Effect.catchTags({
+      CardDeclined: ({ reason }) => Effect.succeed(`declined: ${reason}`),
+      CardExpired: ({ month }) => Effect.succeed(`expired in ${month}`),
+    }),
+  ),
+)
+```
+
+A handler that fails with a value its `error` schema takes:
+
+- **is not tried again**: another attempt would come to the same outcome.
+  Any other failure goes on under the retry policy, and then fails or
+  blocks as before.
+- **is stored encoded**, as the attempt's and the run's error, under
+  `declared`, beside its message.
+- **reaches its caller typed**: a dynamic body's call fails with it, even
+  under `onFailure: 'block'`, and `Pay.wait` and `Pay.run` fail with it.
+  A static workflow's step that fails with one fails the run, as any
+  failed step does, with the error stored.
+
+A failure the schema cannot encode is stored as any other failure is.
 
 ### Handlers
 
@@ -1164,8 +1226,9 @@ into a typed one; a contract's `get` and `list` answer with typed runs.
 ### Waiting for a run
 
 `C.wait(runId, options?)` waits for a run of `C` to end and has its output:
-a run that ends `failed` fails the wait with `RunFailed`, which holds the
-run's stored error, and one that ends `cancelled` with `RunCancelled`. A
+a run that ends `failed` fails the wait with the failure `C` declares, typed,
+when it ended with one, and with `RunFailed`, which holds the run's stored
+error, otherwise; one that ends `cancelled` fails it with `RunCancelled`. A
 `blocked` run has not ended, as an operator may still resume it: the wait
 goes on, and the caller bounds it with `Effect.timeout`. `C.run(input)`
 starts a run and waits for it. The options are `watch`'s.
@@ -2029,25 +2092,26 @@ engine, the stores and what they hold are unchanged: runs in flight go on
 under the new code as long as each definition saves the same graph (see the
 last point below).
 
-| 0.19                                                               | 0.20                                                                                                                         |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `task({ name, ..., handler })`                                     | `const T = Task.make(name, { ... })` and `T.implement(handler)`                                                              |
-| `workflow({ name, ... }, function* (w) {...})`                     | `StaticWorkflow.make(name, { ..., uses, activities }, function* (w) {...})`, and `.implement(handlers)` if it has activities |
-| `w.task('step', T, { input })`, `w.workflow('step', W, opts)`      | `uses: { step: T }` and `w.step({ input })`                                                                                  |
-| `w.activity('step', { input, output, from, handler, ... })`        | `activities: { step: Activity.make({ input, output, ... }) }`, `w.step({ input: from })`, the handler to `.implement`        |
-| `w.mapTask('m', T, opts)`, `w.mapWorkflow('m', W, opts)`           | `uses: { m: T }` and `w.m.map(opts)`                                                                                         |
-| `p.task(T, opts)`, `p.workflow(W, opts)`, `p.activity({...})`      | `p.key(opts)`                                                                                                                |
-| `durable({ name, tasks, workflows, ... }, body)`                   | `DynamicWorkflow.make(name, { ..., uses, activities })` and `.implement(handlers, body)` or `.implement(body)`               |
-| `d.task('op', T, input, opts)`, `d.workflow('op', W, input, opts)` | `d.key(input, { name: 'op', ...opts })`; without `name`, the operation is named after the key                                |
-| `d.sleep(name, d)`, `d.now(name)`                                  | `Durable.sleep(name, d)`, `Durable.now(name)`                                                                                |
-| `Client.start(D, input)`, `Client.send(D, ...)`                    | `D.start(input)`, `D.send(...)`; the `Client` forms stay, `Client.send` for several revisions                                |
-| `Client.restart(runId, { definitions: [D] })`                      | `D.restart(runId)`; the `Client` form stays for several                                                                      |
-| watch, then `Client.get`, then `decodeRun`                         | `D.wait(runId)`, or `D.run(input)`                                                                                           |
-| `decodeRun` throwing `Error` for another declaration's run         | `WrongRun`                                                                                                                   |
-| `Worker.*({ workflows, tasks })` with every child and task listed  | roots and implementations: `{ workflows, tasks, implementations }`                                                           |
-| `defineWorkflowsWorker({ workflows, tasks, ... })`                 | `+ implementations`                                                                                                          |
-| `PoolServices<Declarations, Pool>`, `Services<D>`                  | `PoolServices<Implementations, Pool>`, `ImplementationServices<I>`                                                           |
-| `ServedWorkflow`, `AnyWorkflow`, `AnyDurableWorkflow`              | `AnyWorkflowContract`, `AnyStaticWorkflow`, `AnyDynamicWorkflow`                                                             |
+| 0.19                                                                   | 0.20                                                                                                                       |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `task({ name, ..., handler })`                                         | `const T = Task.make(name, { ... })` and `T.toLayer(handler)`                                                              |
+| `workflow({ name, ... }, function* (w) {...})`                         | `StaticWorkflow.make(name, { ..., uses, activities }, function* (w) {...})`, and `.toLayer(handlers)` if it has activities |
+| `w.task('step', T, { input })`, `w.workflow('step', W, opts)`          | `uses: { step: T }` and `w.step({ input })`                                                                                |
+| `w.activity('step', { input, output, from, handler, ... })`            | `activities: { step: Activity.make({ input, output, ... }) }`, `w.step({ input: from })`, the handler to `.toLayer`        |
+| `w.mapTask('m', T, opts)`, `w.mapWorkflow('m', W, opts)`               | `uses: { m: T }` and `w.m.map(opts)`                                                                                       |
+| `p.task(T, opts)`, `p.workflow(W, opts)`, `p.activity({...})`          | `p.key(opts)`                                                                                                              |
+| `durable({ name, tasks, workflows, ... }, body)`                       | `DynamicWorkflow.make(name, { ..., uses, activities })` and `.toLayer(handlers, body)` or `.toLayer(body)`                 |
+| `d.task('op', T, input, opts)`, `d.workflow('op', W, input, opts)`     | `d.key(input, { name: 'op', ...opts })`; without `name`, the operation is named after the key                              |
+| `d.sleep(name, d)`, `d.now(name)`                                      | `Durable.sleep(name, d)`, `Durable.now(name)`; also new, `Durable.sleepUntil(name, at)`                                    |
+| an `onFailure: 'fail'` and a check of `OperationFailed` for an outcome | a declared `error` on the task or activity, see [Declared failures](#declared-failures)                                    |
+| `Client.start(D, input)`, `Client.send(D, ...)`                        | `D.start(input)`, `D.send(...)`; the `Client` forms stay, `Client.send` for several revisions                              |
+| `Client.restart(runId, { definitions: [D] })`                          | `D.restart(runId)`; the `Client` form stays for several                                                                    |
+| watch, then `Client.get`, then `decodeRun`                             | `D.wait(runId)`, or `D.run(input)`                                                                                         |
+| `decodeRun` throwing `Error` for another declaration's run             | `WrongRun`                                                                                                                 |
+| `Worker.*({ workflows, tasks })` with every child and task listed      | roots and implementations: `{ workflows, tasks, implementations }`                                                         |
+| `defineWorkflowsWorker({ workflows, tasks, ... })`                     | `+ implementations`                                                                                                        |
+| `PoolServices<Declarations, Pool>`, `Services<D>`                      | `PoolServices<ImplementationLayers, Pool>`, `ImplementationServices<L>`                                                    |
+| `ServedWorkflow`, `AnyWorkflow`, `AnyDurableWorkflow`                  | `AnyWorkflowContract`, `AnyStaticWorkflow`, `AnyDynamicWorkflow`                                                           |
 
 **Keeping runs in flight.** A run is pinned to the graph its definition
 saved, and a worker refuses to run one whose code saves another

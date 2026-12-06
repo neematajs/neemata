@@ -34,7 +34,8 @@ import { describe } from '../graph/revision.ts'
 import { activityBoundaries, assertKeys } from './activity.ts'
 import { boundary } from './codec.ts'
 import { assertName, assertRevision, route } from './declaration.ts'
-import { implementation } from './implementation.ts'
+import { reference } from './durable.ts'
+import { implementationLayer } from './implementation.ts'
 import { contractMethods } from './methods.ts'
 import { BUILDER_RESERVED, createBuilder, Plan, stepTargets } from './plan.ts'
 import { assertValue, INPUT, resolve } from './ref.ts'
@@ -330,11 +331,11 @@ function make<
         if (typeof handler !== 'function') {
           throw new Error(`Missing activity handler [${name}.${key}]`)
         }
-        const { input, output } = activityBoundaries(
+        const { input, output, error } = activityBoundaries(
           activities[key]!,
           `${name}.${key}`,
         )
-        executes[key] = execution(input, output, handler as never)
+        executes[key] = execution(input, output, handler as never, error)
       }
       for (const key of Object.keys(handlers)) {
         if (!Object.hasOwn(activities, key)) {
@@ -459,12 +460,6 @@ function assertStep(
     )
   }
 }
-
-/** A task or child workflow as a step's program names it. */
-const reference = (target: AnyTask | AnyWorkflowContract) => ({
-  ...route(target),
-  definition: target.definition,
-})
 
 /** A value computed at one position, encoded for whatever receives it. */
 function compute<A, Stored>(

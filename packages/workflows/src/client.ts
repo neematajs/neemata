@@ -1051,6 +1051,13 @@ export const watch = (
   )
 }
 
+/** The boundary of the failures a contract declares, if it declares any. */
+const errorOf = (contract: Declaration) =>
+  (contract as { readonly error?: Boundary<unknown> }).error
+
+/** The failures a contract declares, by their schema. */
+type ErrorOf<D> = D extends { readonly error?: Boundary<infer E> } ? E : never
+
 const wrongRun = (contract: Declaration, run: StoredRun) =>
   new WrongRun({
     runId: run.id,
@@ -1086,12 +1093,21 @@ function outcome<A>(
   run: StoredRun | undefined,
   runId: string,
   decode: (run: StoredRun) => A,
-): Effect.Effect<A, RunFailed | RunCancelled | RunNotFound> {
+  declared?: Boundary<unknown>,
+): Effect.Effect<A, unknown> {
   if (!run) return Effect.fail(new RunNotFound({ runId }))
   switch (run.status) {
     case 'completed':
       return Effect.sync(() => decode(run))
     case 'failed':
+      // A failure the contract declares is its outcome, typed.
+      if (declared && run.error?.declared !== undefined) {
+        const stored = run.error.declared
+        return Effect.flatMap(
+          Effect.sync(() => declared.decode(stored)),
+          Effect.fail,
+        )
+      }
       return Effect.fail(
         new RunFailed({
           runId,
@@ -1121,7 +1137,7 @@ export const wait = <D extends Declaration>(
   options: WatchOptions = {},
 ): Effect.Effect<
   OutputOf<D>,
-  RunFailed | RunCancelled | RunNotFound | WrongRun | StorageError,
+  ErrorOf<D> | RunFailed | RunCancelled | RunNotFound | WrongRun | StorageError,
   Store
 > =>
   Effect.gen(function* () {
@@ -1135,7 +1151,11 @@ export const wait = <D extends Declaration>(
       run,
       runId,
       (run) => contract.output.decode(run.output) as OutputOf<D>,
-    )
+      errorOf(contract),
+    ) as Effect.Effect<
+      OutputOf<D>,
+      ErrorOf<D> | RunFailed | RunCancelled | RunNotFound
+    >
   })
 
 /**
@@ -1149,7 +1169,12 @@ export const run = <D extends Declaration>(
   options: StartOptions & WatchOptions = {},
 ): Effect.Effect<
   OutputOf<D>,
-  StartError | RunFailed | RunCancelled | RunNotFound | StorageError,
+  | ErrorOf<D>
+  | StartError
+  | RunFailed
+  | RunCancelled
+  | RunNotFound
+  | StorageError,
   Store
 > =>
   Effect.gen(function* () {
@@ -1164,7 +1189,11 @@ export const run = <D extends Declaration>(
       run,
       started.id,
       (run) => contract.output.decode(run.output) as OutputOf<D>,
-    )
+      errorOf(contract),
+    ) as Effect.Effect<
+      OutputOf<D>,
+      ErrorOf<D> | RunFailed | RunCancelled | RunNotFound
+    >
   })
 
 /** A contract's runs, as its contract types them: of its revision only. */

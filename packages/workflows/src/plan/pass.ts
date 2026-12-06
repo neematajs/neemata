@@ -746,9 +746,17 @@ export function start(
   // its start saved everything its manifest binds.
   save(draft, records)
 
+  let tags: Readonly<Record<string, string>> | undefined
+  try {
+    tags = route.tags?.(input)
+  } catch (error) {
+    put({ status: 'failed', input, error: storedError(error) })
+    return false
+  }
   const childRun = {
     id: draft.id('run'),
     name: route.name,
+    ...(tags === undefined ? {} : { tags }),
     ...(route.revision === undefined ? {} : { revision: route.revision }),
     ...described(route.definition),
     input,

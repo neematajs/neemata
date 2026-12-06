@@ -19,6 +19,7 @@ import type {
 import type { NodeWithoutInput } from '../store.ts'
 import type {
   Activities,
+  ActivityError,
   ActivityInput,
   ActivityOutput,
   AnyActivity,
@@ -34,7 +35,7 @@ import type {
 } from './declaration.ts'
 import type { Implementation } from './implementation.ts'
 import type { ContractMethods } from './methods.ts'
-import type { AnyTask } from './task.ts'
+import type { AnyTask, ErrorOf } from './task.ts'
 import type { AnyStaticWorkflow } from './workflow.ts'
 import * as Client from '../client.ts'
 import { OperationFailed } from '../errors.ts'
@@ -98,6 +99,29 @@ export class Durable extends Context.Service<
       // Nothing a sleep or a time starts can fail.
       return Effect.orDie(
         operate({ name, kind: 'sleep', durationMs }, () => Effect.void),
+      )
+    })
+  }
+
+  /**
+   * Waits until a time, in Unix milliseconds or as a `Date`, without a
+   * worker held; a time already past ends it at once. The time is part of
+   * the operation: a replay that asks for another blocks the run.
+   */
+  static sleepUntil(
+    name: string,
+    at: number | Date,
+  ): Effect.Effect<void, never, Durable> {
+    return Effect.suspend(() => {
+      assertOperationName(name)
+      const until = typeof at === 'number' ? at : at.getTime()
+      if (!Number.isFinite(until)) {
+        throw new Error(
+          `Durable sleep [${name}] has an invalid time [${String(at)}]`,
+        )
+      }
+      return Effect.orDie(
+        operate({ name, kind: 'sleep', until }, () => Effect.void),
       )
     })
   }
@@ -173,10 +197,10 @@ export type WorkflowCallOptions = CallOptions & {
   readonly cancellation?: CancellationPolicy
 }
 
-type Call<Input, Output, Options> = (
+type Call<Input, Output, Options, Error = never> = (
   input: Input,
   options?: Options,
-) => Effect.Effect<Output, OperationFailed, Durable>
+) => Effect.Effect<Output, OperationFailed | Error, Durable>
 
 /** Waits for an input sent with `send`, under the name `@family:key`. */
 export type InputWait<I extends InputSchemas> = {
@@ -204,11 +228,12 @@ export type Handles<
   readonly [K in keyof A]: Call<
     ActivityInput<A[K]>,
     ActivityOutput<A[K]>,
-    TaskCallOptions
+    TaskCallOptions,
+    ActivityError<A[K]>
   >
 } & {
   readonly [K in keyof U]: U[K] extends AnyTask
-    ? Call<InputOf<U[K]>, OutputOf<U[K]>, TaskCallOptions>
+    ? Call<InputOf<U[K]>, OutputOf<U[K]>, TaskCallOptions, ErrorOf<U[K]>>
     : Call<InputOf<U[K]>, OutputOf<U[K]>, WorkflowCallOptions>
 } & { readonly input: InputWait<I> }
 
@@ -373,11 +398,20 @@ export interface AnyDynamicWorkflow extends DynamicShape<
 
 type Target = AnyTask | AnyWorkflowContract
 
-/** A task or child workflow as an operation's program names it. */
-const reference = (target: Target) => ({
-  ...route(target),
-  definition: target.definition,
-})
+/**
+ * A task or child workflow as an operation's program names it, with the
+ * tags its contract builds for a run of it.
+ */
+export const reference = (target: Target) => {
+  const { tags, input } = target
+  return {
+    ...route(target),
+    definition: target.definition,
+    ...(tags === undefined
+      ? {}
+      : { tags: (stored: unknown) => tags(input.decode(stored)) }),
+  }
+}
 
 function assertOperationName(name: unknown) {
   if (typeof name !== 'string' || name === '') {
@@ -432,6 +466,7 @@ function taskCall(
         },
         (output) => Effect.sync(() => task.output.decode(output)),
         options.onFailure ?? onFailure,
+        task.error,
       )
     })
 }
@@ -525,12 +560,15 @@ function activityTask(
   key: string,
   activity: AnyActivity,
 ): AnyTask {
-  const { input, output, retry, timeout, title, description } = activity
+  const { input, output, error, tags, retry, timeout, title, description } =
+    activity
   return taskContract(`${workflow.name}${ACTIVITY_SEPARATOR}${key}`, {
     revision: workflow.revision,
     pool: workflow.pool,
     input,
     output,
+    ...(error === undefined ? {} : { error }),
+    ...(tags === undefined ? {} : { tags }),
     ...(retry === undefined ? {} : { retry }),
     ...(timeout === undefined ? {} : { timeout }),
     ...(title === undefined ? {} : { title }),
@@ -757,11 +795,21 @@ function operate<A>(
   operation: Operation,
   read: (output: unknown, node: NodeWithoutInput) => Effect.Effect<A>,
   onFailure: OnFailure = 'fail',
+  declared?: Boundary<unknown>,
 ): Effect.Effect<A, OperationFailed, Durable> {
   return Effect.flatMap(Durable, (replaying) => {
     replaying.reached(operation)
     const node = replaying.history.node(operation.name)
     if (node?.status === 'completed') return read(node.output, node)
+    // A failure the target declares is an outcome, so it reaches the body
+    // typed, whatever `onFailure` says: there is nothing to resume.
+    const stored = node?.status === 'failed' ? node.error?.declared : undefined
+    if (declared && stored !== undefined) {
+      return Effect.flatMap(
+        Effect.sync(() => declared.decode(stored)),
+        (error) => Effect.fail(error as OperationFailed),
+      )
+    }
     // Blocked once, it stays so until resumed, whatever the code says now:
     // the body was never shown the failure, and must not be later.
     if (

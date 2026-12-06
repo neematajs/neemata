@@ -421,6 +421,42 @@ const show = (inspection: RunInspection) => {
 }
 // #endregion
 
+// #region declared
+class CardDeclined extends Schema.TaggedError<CardDeclined>()('CardDeclined', {
+  reason: Schema.String,
+}) {}
+class CardExpired extends Schema.TaggedError<CardExpired>()('CardExpired', {
+  month: Schema.Number,
+}) {}
+
+const Pay = Task.make('pay', {
+  revision: 'v1',
+  pool: 'payments',
+  input: Schema.String,
+  output: Schema.String,
+  retry: { attempts: 3, delay: '1s' },
+  error: Schema.Union([CardDeclined, CardExpired]),
+})
+
+const Checkout = DynamicWorkflow.make('checkout', {
+  revision: 'v1',
+  pool: 'payments',
+  input: Schema.String,
+  output: Schema.String,
+  uses: { pay: Pay },
+})
+
+const CheckoutLive = Checkout.toLayer((card, d) =>
+  d.pay(card).pipe(
+    // Typed: a failure Pay does not declare is not one of these.
+    Effect.catchTags({
+      CardDeclined: ({ reason }) => Effect.succeed(`declined: ${reason}`),
+      CardExpired: ({ month }) => Effect.succeed(`expired in ${month}`),
+    }),
+  ),
+)
+// #endregion
+
 // #region instrumentation
 /** The span as W3C `traceparent` carries it, and the span it names. */
 const traceparent = (span: Tracer.Span) =>
@@ -598,6 +634,38 @@ describe('the stop reason example', () => {
       )
     },
   )
+})
+
+describe('the declared failures example', () => {
+  it.effect('ends the work at once and hands the body the failure', () => {
+    const { provide } = deployment()
+    let attempts = 0
+    const PayLive = Pay.toLayer((card) =>
+      Effect.suspend(() => {
+        attempts += 1
+        return Effect.fail(
+          card === 'old'
+            ? new CardExpired({ month: 11 })
+            : new CardDeclined({ reason: 'no funds' }),
+        )
+      }),
+    )
+    return provide(
+      Effect.gen(function* () {
+        const served = {
+          workflows: [Checkout],
+          implementations: [CheckoutLive, PayLive],
+        }
+        const declined = yield* Checkout.start('new')
+        const expired = yield* Checkout.start('old')
+        yield* serve(served)
+        expect(yield* Checkout.wait(declined.id)).toBe('declined: no funds')
+        expect(yield* Checkout.wait(expired.id)).toBe('expired in 11')
+        // One attempt each, whatever the retry policy allows.
+        expect(attempts).toBe(2)
+      }),
+    )
+  })
 })
 
 describe('the instrumentation example', () => {

@@ -112,18 +112,31 @@ export const DecorateImplementation = Decorate.implement((text) =>
 
 `Task.make(name, options)`: `pool` (required, no default pool), `input`,
 `output`, `retry`, `timeout` (one attempt; units `ms`, `s`, `m`, `h`, `d`),
-`revision`, `tags: (input) => Record<string, string>`,
-`idempotency: (input) => unknown[]`, `unique` (a key function or
-`{ key, scope?, behavior? }`), `title`, `description`. `retry.attempts`
-counts every attempt, the first included; without `retry` the work runs once.
-A task name may not contain `#`, which names a dynamic workflow's activities.
+`revision`, `error` (see below), `tags: (input) => Record<string, string>`
+(every run of the contract, child runs too), `idempotency: (input) =>
+unknown[]`, `unique` (a key function or `{ key, scope?, behavior? }`),
+`title`, `description`. `retry.attempts` counts every attempt, the first
+included; without `retry` the work runs once. A task name may not contain
+`#`, which names a dynamic workflow's activities.
+
+### Declared failures
+
+`error: Schema.Union([CardDeclined, CardExpired])` (any `effect/Schema`,
+usually `Schema.TaggedError` classes) on a task or an activity declares the
+failures that are outcomes, not faults. A handler failure the schema takes
+is not retried, is stored encoded under the run's `error.declared`, and
+reaches callers typed: a dynamic body's `d.key(...)` fails with it (even
+under `onFailure: 'block'`; it never blocks), so `Effect.catchTags` works,
+and `C.wait` / `C.run` fail with it. A static step failing with one fails
+the run. Any other failure follows the retry policy as before.
 
 ## Static workflows
 
 `StaticWorkflow.make(name, options, body)` takes the task options except
 `retry`, plus `uses` (the tasks and workflows its steps start) and
-`activities` (steps private to it, `Activity.make({ input, output, retry?,
-timeout?, title?, description? })`), both by key. Its `timeout` limits the
+`activities` (steps private to it, `Activity.make({ input, output, error?,
+retry?, timeout?, tags?, title?, description? })`), both by key; `tags` tag
+the activity's runs in a dynamic workflow. Its `timeout` limits the
 whole run (`RunTimeout`), counted from creation or the last manual retry and
 enforced by a coordinator sweep. The body is a generator run once, at
 declaration: `w` has a handle per key, each call describes a step named
@@ -271,6 +284,7 @@ export const DocumentImplementation = Document.implement(
 | `d.key(input, { name?, cancellation?, onFailure? })`    | a static or dynamic child workflow's output                                        |
 | `Durable.sleep(name, '1h')`                             | `void`, the duration after first reaching it                                       |
 | `Durable.now(name)`                                     | Unix ms when first reached, the same on every replay                               |
+| `Durable.sleepUntil(name, at)`                          | `void`, at `at` (`Date` or Unix ms); a past time ends it at once                   |
 | `d.input(family, key)`                                  | the value sent with `send`, however long it takes                                  |
 | `d.input(family, key, { timeout: '7d' })`               | `{ _tag: 'Received', value }` or `{ _tag: 'TimedOut' }`                            |
 
@@ -396,6 +410,7 @@ yield * Client.resume(runId, { blockers: ['publish:intro'] }) // only these
   is still ending, so it never runs twice.
 - What blocks is what the body waits on: an operation it let go of (a lost
   race) no longer blocks.
+- A declared failure never blocks: the body gets it typed.
 - Find blocked runs with `Client.list({ status: ['blocked'], rootRunId? })`.
 
 ## Client
@@ -424,7 +439,8 @@ On the contract `C`:
   name; `Client.start(C, input, options?)` for code generic over contracts.
 - `C.wait(runId, options?)`: waits for the run to end and has its output; a
   `failed` run fails it with `RunFailed`, a `cancelled` one with
-  `RunCancelled`. A `blocked` run has not ended, so bound the wait with
+  `RunCancelled`; a failure `C` declares fails it typed instead of
+  `RunFailed`. A `blocked` run has not ended, so bound the wait with
   `Effect.timeout`. Never wait inside the transaction that started the run.
 - `C.run(input, options?)`: `start`, then `wait`.
 - `C.get(runId)` (decoded, `undefined` when missing), `C.list(filter?)`,
@@ -862,6 +878,8 @@ engine, the stores and what they hold are unchanged. Follow the README's
   or `C.run`.
 - Workers and `defineWorkflowsWorker` take roots plus `implementations`
   instead of every child and task listed.
+- An outcome signalled by `onFailure: 'fail'` and an `OperationFailed`
+  check becomes a declared `error` on the task or activity.
 
 Runs in flight continue when each definition saves the same graph: give
 each static step a key equal to its old name (or pass `name`), and list a

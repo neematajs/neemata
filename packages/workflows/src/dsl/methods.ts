@@ -29,7 +29,7 @@ type ContractFilter = Omit<ListFilter, 'kind' | 'name' | 'revision'>
  * the store is in. Calls by run id alone, as an operator makes them, are
  * `Client`'s.
  */
-export type ContractMethods<Input, Output> = {
+export type ContractMethods<Input, Output, Error = never> = {
   /**
    * Starts a run, or answers with the run its keys name. One commit: the
    * run, what starts it and the definitions it is pinned to.
@@ -43,7 +43,8 @@ export type ContractMethods<Input, Output> = {
     Store
   >
   /**
-   * Waits for a run of this contract to end, and has its output. A blocked
+   * Waits for a run of this contract to end, and has its output; a failure
+   * the contract declares, typed, when the run ended with one. A blocked
    * run has not ended: bound the wait with `Effect.timeout`. Never inside
    * the transaction that started the run, which no worker sees until it
    * commits.
@@ -53,7 +54,7 @@ export type ContractMethods<Input, Output> = {
     options?: WatchOptions,
   ) => Effect.Effect<
     Output,
-    RunFailed | RunCancelled | RunNotFound | WrongRun | StorageError,
+    Error | RunFailed | RunCancelled | RunNotFound | WrongRun | StorageError,
     Store
   >
   /** `start`, then `wait`: never inside a transaction, as `wait`. */
@@ -62,7 +63,7 @@ export type ContractMethods<Input, Output> = {
     options?: ClientStartOptions & WatchOptions,
   ) => Effect.Effect<
     Output,
-    StartError | RunFailed | RunCancelled | RunNotFound | StorageError,
+    Error | StartError | RunFailed | RunCancelled | RunNotFound | StorageError,
     Store
   >
   /** The run, `undefined` when it does not exist; `WrongRun` for another's. */
@@ -120,9 +121,9 @@ export type ContractMethods<Input, Output> = {
  * The client methods of a contract. Given a thunk, as they are made before
  * the contract they belong to exists.
  */
-export function contractMethods<Input, Output>(
+export function contractMethods<Input, Output, Error = never>(
   self: () => AnyContract,
-): ContractMethods<Input, Output> {
+): ContractMethods<Input, Output, Error> {
   return {
     start: (input, options) => Client.start(self(), input, options),
     wait: (runId, options) => Client.wait(self(), runId, options),
@@ -156,5 +157,5 @@ export function contractMethods<Input, Output>(
       }
       return contract.idempotency(input)
     },
-  } as ContractMethods<Input, Output>
+  } as ContractMethods<Input, Output, Error>
 }
