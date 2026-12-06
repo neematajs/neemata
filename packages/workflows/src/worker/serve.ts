@@ -151,10 +151,14 @@ export function verify(
     if (contract.kind === 'task' && isActivityTask(contract as AnyTask)) {
       continue
     }
-    if ('builtIn' in contract && contract.builtIn) continue
     const implementation = given.get(contractKey(contract))
-    if (!implementation) missing.add(contractLabel(contract))
-    else if (implementation.contract !== contract) {
+    if (!implementation) {
+      // A static workflow without activities may go unimplemented; one
+      // given an implementation still needs it to be its own.
+      if (!('builtIn' in contract && contract.builtIn)) {
+        missing.add(contractLabel(contract))
+      }
+    } else if (implementation.contract !== contract) {
       copies.add(contractLabel(contract))
     }
   }

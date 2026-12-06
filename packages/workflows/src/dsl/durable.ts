@@ -294,12 +294,15 @@ export type DynamicWorkflow<
     key: string,
     value: SchemaType<I[F]>,
   ) => ReturnType<typeof Client.send>
-  /** Types a body from the contract, so it needs no annotations. */
+  /**
+   * Types a body from the contract, so it needs no annotations. What it
+   * yields may need `Durable` only, as a body given to `.toLayer` may.
+   */
   readonly body: (
     body: (
       input: Input,
       handles: Handles<A, U, I>,
-    ) => Generator<any, Output, any>,
+    ) => Generator<Effect.Effect<any, any, Durable>, Output, any>,
   ) => Body<Input, Output, Handles<A, U, I>>
   /** Checks a map of handlers against the activities, keeping its types. */
   readonly of: <H extends ActivityHandlers<A>>(handlers: H) => H
@@ -355,8 +358,9 @@ type DynamicShape<
     readonly tasks: readonly AnyTask[]
   }
 
-// Without what is generic in the contract: see `AnyTask`.
-export type AnyDynamicWorkflow = DynamicShape<
+// Without what is generic in the contract: see `AnyTask`. An interface, as
+// the shapes reference each other and TypeScript resolves an alias eagerly.
+export interface AnyDynamicWorkflow extends DynamicShape<
   any,
   any,
   any,
@@ -365,7 +369,7 @@ export type AnyDynamicWorkflow = DynamicShape<
   any,
   any,
   any
->
+> {}
 
 type Target = AnyTask | AnyWorkflowContract
 

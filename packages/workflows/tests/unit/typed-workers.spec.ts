@@ -489,6 +489,15 @@ describe('checking what a deployment serves', () => {
     ).toThrow(
       'Implementations of [task [registry.leaf]] were made from another object than the contract served',
     )
+    // A static workflow may go unimplemented, but not implemented by a copy.
+    expect(() =>
+      Worker.verify({
+        workflows: [one.Child],
+        implementations: [one.LeafLive, copy.Child.toLayer({})],
+      }),
+    ).toThrow(
+      'Implementations of [workflow [registry.child]] were made from another object than the contract served',
+    )
   })
 
   it('holds what a schedule starts to what a step starts', () => {

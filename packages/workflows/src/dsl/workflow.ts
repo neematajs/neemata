@@ -93,8 +93,17 @@ type StaticShape<
     readonly builtIn?: AnyImplementation
   }
 
-// Without what is generic in the contract: see `AnyTask`.
-export type AnyStaticWorkflow = StaticShape<any, any, any, any, any, any, any>
+// Without what is generic in the contract: see `AnyTask`. An interface, as
+// the shapes reference each other and TypeScript resolves an alias eagerly.
+export interface AnyStaticWorkflow extends StaticShape<
+  any,
+  any,
+  any,
+  any,
+  any,
+  any,
+  any
+> {}
 
 export type StaticOptions<
   Input,

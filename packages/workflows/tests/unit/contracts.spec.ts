@@ -59,6 +59,13 @@ const welcomeBody = Welcome.body(function* ({ names }, d) {
   return greetings
 })
 
+// A body is replayed by the coordinator, which has no service of the app's.
+// @ts-expect-error What it yields may need `Durable` only.
+Welcome.body(function* () {
+  yield* Greeter
+  return []
+})
+
 const WelcomeLive = Welcome.toLayer(
   Welcome.of({ measure: (text) => Effect.succeed(text.length) }),
   welcomeBody,
