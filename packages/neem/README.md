@@ -4,6 +4,22 @@ An application host built on Effect 4: build and watch applications, supervise
 worker threads, route traffic, and shut resources down within a shared deadline.
 The CLI and package name remain `neem` and `@nmtjs/neem`.
 
+## Install
+
+```sh
+pnpm add @nmtjs/neem '@nmtjs/proxy@^1.0.0-beta.13' effect @effect/platform-node
+```
+
+`@nmtjs/proxy` is Neem's native server and a required peer.
+
+`effect` and `@effect/platform-node` are peer dependencies (`^4.1.4`), so Neem's
+host runs on the application's Effect instead of carrying a second copy. Keep
+both on the same version: each `@effect/platform-node` release requires
+`effect` at its own version or newer, so an application that pins `effect`
+adds `@effect/platform-node` at that same version. pnpm and npm install missing
+peers automatically, so an application that has neither package needs no extra
+setup.
+
 ## Run
 
 ```sh
@@ -142,9 +158,12 @@ infrastructure (`runtime/start.js`, `worker-entry.js`, `runner-entry.js`) is
 pre-bundled with `@nmtjs/neem` using preserved function/class names and copied
 into output on `build`, `preview`, and `dev` without running Rolldown, falling
 back automatically when `build.sourcemap: 'inline'`,
-`build.sourcemapSources: 'include'`, or overridden direct runtime dependency
-versions require a local rebuild (set `NEEM_REBUILD_INFRA=1` when overriding a
-transitive dependency or applying same-version patches). `build.minify`
+`build.sourcemapSources: 'include'`, or direct runtime dependency versions that
+differ from the ones the package was built with require a local rebuild. Since
+`effect` and `@effect/platform-node` are peers, an application on another Effect
+version rebuilds the infrastructure once per build or dev start against its own
+Effect. Set `NEEM_REBUILD_INFRA=1` when overriding a transitive dependency or
+applying same-version patches. `build.minify`
 (defaults to `false` in `dev` and minifying with preserved function/class names
 in `build` and `preview`) and `build.define` apply to application artifacts
 only.
