@@ -4,6 +4,7 @@ import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
 
 import type {
+  OperationFailed,
   RunCancelled,
   RunFailed,
   RunNotFound,
@@ -84,6 +85,47 @@ describe('declared failures', () => {
       }),
     )
   })
+
+  it.effect(
+    'are read only from runs of the contract that declares them',
+    () => {
+      // Both hold one key, so the second's start joins the first's run.
+      const unique = {
+        key: () => ['shared'],
+        scope: 'all',
+        behavior: 'join',
+      } as const
+      const io = {
+        pool: 'default',
+        input: Schema.String,
+        output: Schema.String,
+      }
+      const First = Task.make('errors.first', {
+        ...io,
+        unique,
+        error: Schema.Literal('first'),
+      })
+      const Second = Task.make('errors.second', {
+        ...io,
+        unique,
+        error: Schema.Literal('second'),
+      })
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          yield* First.start('x')
+          yield* serve({
+            tasks: [First],
+            implementations: [
+              First.toLayer(() => Effect.fail('first' as const)),
+            ],
+          })
+          const failed = yield* Effect.flip(Second.run('x'))
+          expect(failed).toMatchObject({ _tag: 'RunFailed' })
+        }),
+      )
+    },
+  )
 
   it.effect('leave an undeclared failure to the retry policy', () => {
     const { provide } = deployment()
@@ -172,6 +214,62 @@ describe('declared failures', () => {
       }),
     )
   })
+
+  it.effect('keep their fields when a body lets one through', () => {
+    const Through = DynamicWorkflow.make('errors.through', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      uses: { charge: Charge },
+    })
+    const ThroughLive = Through.toLayer((card, d) => d.charge(card))
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const run = yield* Through.start('declined')
+        yield* serve({
+          workflows: [Through],
+          implementations: [ThroughLive, ChargeLive],
+        })
+        const failed = yield* Effect.flip(Through.wait(run.id))
+        expect(failed).toMatchObject({ _tag: 'RunFailed' })
+        expect((failed as RunFailed).error.message).toContain(
+          'insufficient funds',
+        )
+      }),
+    )
+  })
+})
+
+it('types a call of an inline contract that declares no failure', () => {
+  // Inline, its `Error` has no source but the contract list's `any`.
+  const Inline = DynamicWorkflow.make('errors.inline', {
+    revision: 'v1',
+    pool: 'default',
+    input: Schema.String,
+    output: Schema.Number,
+    activities: {
+      measure: Activity.make({ input: Schema.String, output: Schema.Number }),
+    },
+    uses: {
+      count: Task.make('errors.count', {
+        revision: 'v1',
+        pool: 'default',
+        input: Schema.String,
+        output: Schema.Number,
+      }),
+    },
+  })
+  Inline.body(function* (input, d) {
+    expectTypeOf(d.measure(input)).toEqualTypeOf<
+      Effect.Effect<number, OperationFailed, Durable>
+    >()
+    expectTypeOf(d.count(input)).toEqualTypeOf<
+      Effect.Effect<number, OperationFailed, Durable>
+    >()
+    return yield* d.count(input)
+  })
 })
 
 describe('child run tags', () => {
@@ -197,6 +295,46 @@ describe('child run tags', () => {
         expect(yield* Flow.wait(run.id)).toBe('charged ok')
         const { runs } = yield* Client.list({ tags: { card: 'ok' } })
         expect(runs.map(({ name }) => name)).toStrictEqual(['errors.charge'])
+      }),
+    )
+  })
+
+  it.effect('fail the operation whose tags throw, so the body goes on', () => {
+    const Tagged = Task.make('errors.tagged', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      tags: () => {
+        throw new Error('no tags')
+      },
+    })
+    const Caller = DynamicWorkflow.make('errors.caller', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      uses: { tagged: Tagged },
+    })
+    // Under the default `block` too: no run exists to resume.
+    const CallerLive = Caller.toLayer((input, d) =>
+      d
+        .tagged(input)
+        .pipe(
+          Effect.catchTag('OperationFailed', ({ error }) =>
+            Effect.succeed(`failed: ${error.message}`),
+          ),
+        ),
+    )
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const run = yield* Caller.start('x')
+        yield* serve({
+          workflows: [Caller],
+          implementations: [CallerLive, Tagged.toLayer(Effect.succeed)],
+        })
+        expect(yield* Caller.wait(run.id)).toBe('failed: no tags')
       }),
     )
   })

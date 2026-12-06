@@ -12,6 +12,7 @@ import type {
   UniqueBuilder,
 } from './dsl/declaration.ts'
 import type { AnyDynamicWorkflow } from './dsl/durable.ts'
+import type { ErrorOf } from './dsl/task.ts'
 import type { InputRefused, StorageError, UnknownSchedule } from './errors.ts'
 import type { RevisionManifest, RunnableRevision } from './graph/revision.ts'
 import type {
@@ -1055,9 +1056,6 @@ export const watch = (
 const errorOf = (contract: Declaration) =>
   (contract as { readonly error?: Boundary<unknown> }).error
 
-/** The failures a contract declares, by their schema. */
-type ErrorOf<D> = D extends { readonly error?: Boundary<infer E> } ? E : never
-
 const wrongRun = (contract: Declaration, run: StoredRun) =>
   new WrongRun({
     runId: run.id,
@@ -1100,7 +1098,8 @@ function outcome<A>(
     case 'completed':
       return Effect.sync(() => decode(run))
     case 'failed':
-      // A failure the contract declares is its outcome, typed.
+      // A failure the contract declares is its outcome, typed. A joined
+      // run of another contract failed with what that one declares.
       if (declared && run.error?.declared !== undefined) {
         const stored = run.error.declared
         return Effect.flatMap(
@@ -1189,7 +1188,7 @@ export const run = <D extends Declaration>(
       run,
       started.id,
       (run) => contract.output.decode(run.output) as OutputOf<D>,
-      errorOf(contract),
+      run && isRunOf(contract, run) ? errorOf(contract) : undefined,
     ) as Effect.Effect<
       OutputOf<D>,
       ErrorOf<D> | RunFailed | RunCancelled | RunNotFound

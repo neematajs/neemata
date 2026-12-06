@@ -599,15 +599,15 @@ const DraftSectionImplementation = DraftSection.implement(({ id, hard }) =>
 
 `d` has a handle per key; each call is an operation:
 
-| Operation                                  | What the run keeps under the name                                      |
-| ------------------------------------------ | ---------------------------------------------------------------------- |
-| `d.key(input, opts?)` for an activity      | a run of the activity's task; its output, or it blocks or fails        |
-| `d.key(input, opts?)` for a task of `uses` | a run of the task, as a step's                                         |
-| `d.key(input, opts?)` for a workflow       | a child run of the workflow, static or dynamic                         |
-| `d.input(family, key, opts?)`              | a value sent with `send`, see [Inputs](#inputs)                        |
-| `Durable.sleep(name, duration)`            | a wait that ends `duration` after the run first came to it             |
-| `Durable.sleepUntil(name, at)`             | a wait that ends at `at`, a `Date` or Unix milliseconds; past, at once |
-| `Durable.now(name)`                        | the time the run first came to it, the same in every replay after it   |
+| Operation                                  | What the run keeps under the name                                                               |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `d.key(input, opts?)` for an activity      | a run of the activity's task; its output, or it blocks or fails                                 |
+| `d.key(input, opts?)` for a task of `uses` | a run of the task, as a step's                                                                  |
+| `d.key(input, opts?)` for a workflow       | a child run of the workflow, static or dynamic                                                  |
+| `d.input(family, key, opts?)`              | a value sent with `send`, see [Inputs](#inputs)                                                 |
+| `Durable.sleep(name, duration)`            | a wait that ends `duration` after the run first came to it                                      |
+| `Durable.sleepUntil(name, at)`             | a wait that ends at the `at` (a `Date` or Unix ms) the run first came to it with; past, at once |
+| `Durable.now(name)`                        | the time the run first came to it, the same in every replay after it                            |
 
 A call takes `name`, the operation's name, which is its key when omitted;
 `onFailure` (see [Blocking and resuming](#blocking-and-resuming)); `retry`

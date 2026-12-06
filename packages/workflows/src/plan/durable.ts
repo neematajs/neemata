@@ -268,16 +268,6 @@ function diverged(
         `Durable operation ${label(run, name)} was opened as a ${read.kind} and is now asked for as a ${operation.kind}`,
       )
     }
-    // A sleep until a time is that time: another is another operation.
-    if (
-      operation.kind === 'sleep' &&
-      operation.until !== undefined &&
-      read.operation?.until !== operation.until
-    ) {
-      return error(
-        `Durable operation ${label(run, name)} sleeps until another time than it was opened with`,
-      )
-    }
     if (operation.kind !== 'task' && operation.kind !== 'workflow') continue
 
     const target =
@@ -335,6 +325,8 @@ function open(
       })
       return true
     case 'sleep': {
+      // Fixed when opened, as a relative one is: a replay asking another
+      // time, or a duration, keeps it.
       const until =
         operation.until ?? draft.now + Math.max(0, operation.durationMs ?? 0)
       const over = until <= draft.now
@@ -392,7 +384,7 @@ function open(
                 ? {}
                 : { cancellation: operation.cancellation }),
             }
-      start(
+      const started = start(
         draft,
         run,
         node,
@@ -400,6 +392,17 @@ function open(
         undefined,
         true,
       )
+      // A child that could not start, its tags having thrown, failed: so
+      // does the operation, at once, as no run of it will ever end.
+      if (!started) {
+        const opened = draft.node(run.id, node.name)!
+        draft.updateNode(opened, {
+          status: 'failed',
+          error: draft.child(run.id, node.name, SELF)!.error!,
+          operation: { ...opened.operation!, unstarted: true },
+        })
+        return true
+      }
       // Its child waits on the run it started.
       draft.updateNode(draft.node(run.id, node.name)!, { status: 'waiting' })
       return false
