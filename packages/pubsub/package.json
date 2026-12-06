@@ -47,7 +47,7 @@
     "iovalkey": "^0.3.3"
   },
   "peerDependencies": {
-    "effect": "^4.1.4",
+    "effect": "^4.1.0",
     "ioredis": "^5.10.1",
     "iovalkey": "^0.3.3"
   },

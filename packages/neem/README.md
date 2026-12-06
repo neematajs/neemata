@@ -7,15 +7,18 @@ The CLI and package name remain `neem` and `@nmtjs/neem`.
 ## Install
 
 ```sh
-pnpm add @nmtjs/neem effect @effect/platform-node
+pnpm add @nmtjs/neem @nmtjs/proxy effect @effect/platform-node
 ```
+
+`@nmtjs/proxy` is Neem's native server and a required peer.
 
 `effect` and `@effect/platform-node` are peer dependencies (`^4.1.4`), so Neem's
 host runs on the application's Effect instead of carrying a second copy. Keep
 both on the same version: each `@effect/platform-node` release requires
-`effect` at its own version or newer. pnpm and npm install missing peers
-automatically, so an application that does not use Effect itself needs no
-extra setup.
+`effect` at its own version or newer, so an application that pins `effect`
+adds `@effect/platform-node` at that same version. pnpm and npm install missing
+peers automatically, so an application that has neither package needs no extra
+setup.
 
 ## Run
 

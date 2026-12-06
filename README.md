@@ -18,8 +18,10 @@ Neemata supervises their processes and coordinates their durable work.
 
 Every package that uses Effect, `@nmtjs/neem` included, takes it as a peer
 dependency, so an application runs one Effect version across its code and Neem.
-The stack requires **Effect 4** (`effect@^4.1.4`); `@nmtjs/neem` also requires
-`@effect/platform-node@^4.1.4`, on the same version as `effect`.
+The stack requires **Effect 4**: `@nmtjs/neem`, `@nmtjs/effect` and
+`@nmtjs/workflows` need `effect@^4.1.4`, and `@nmtjs/pubsub` needs `^4.1.0`.
+`@nmtjs/neem` also requires `@effect/platform-node@^4.1.4` on the same version as
+`effect`.
 
 ## Workflows with typed steps
 

@@ -117,8 +117,8 @@
     "cron-parser": "^5.10.6"
   },
   "peerDependencies": {
-    "@effect/sql-pg": "^4.1.4",
-    "@effect/sql-pglite": "^4.1.4",
+    "@effect/sql-pg": "^4.1.0",
+    "@effect/sql-pglite": "^4.1.0",
     "@nmtjs/effect": "workspace:*",
     "drizzle-orm": ">=1.0.0-rc.4 <2.0.0",
     "effect": "^4.1.4"
