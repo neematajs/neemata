@@ -57,7 +57,23 @@ describe('Neem config signal watcher', () => {
       '/app/api.runtime.ts',
     ])
     expect(options.treeshake).toBeUndefined()
-    expect(options.watch).toMatchObject({ skipWrite: true })
+    const watch = options.watch
+    if (!watch) throw new Error('watch options missing')
+    expect(watch).toMatchObject({ skipWrite: true })
+    const exclude = watch.exclude
+    expect(exclude).toBeInstanceOf(RegExp)
+    expect(
+      (exclude as RegExp).test('/app/node_modules/.pnpm/pkg/index.js'),
+    ).toBe(true)
+    expect(
+      (exclude as RegExp).test('C:\\app\\node_modules\\.pnpm\\pkg\\index.js'),
+    ).toBe(true)
+    expect((exclude as RegExp).test('/app/node_modules/pkg/index.js')).toBe(
+      false,
+    )
+    expect((exclude as RegExp).test('/app/src/node_modules_helper.ts')).toBe(
+      false,
+    )
   })
 })
 
