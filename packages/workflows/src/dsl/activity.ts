@@ -5,9 +5,19 @@ import { boundary } from './codec.ts'
 
 declare const types: unique symbol
 
-export type ActivityOptions<Input, Output> = Labels & {
+export type ActivityOptions<Input, Output, Error = never> = Labels & {
   readonly input: EffectSchema<Input>
   readonly output: EffectSchema<Output>
+  /**
+   * The failures the activity declares: its outcome when its handler fails
+   * with one, not tried again, and given to the body typed.
+   */
+  readonly error?: EffectSchema<Error>
+  /**
+   * The tags of each run of the activity, from its input: in a dynamic
+   * workflow, where an activity runs as a run of its own.
+   */
+  readonly tags?: (input: Input) => Readonly<Record<string, string>>
   /** Applies to every attempt of the activity; a call may replace it. */
   readonly retry?: RetryPolicy
   /** Limits one attempt. */
@@ -20,27 +30,44 @@ export type ActivityOptions<Input, Output> = Labels & {
  * implementation's. In a static workflow it runs as an activity of its run;
  * in a dynamic one, as a run of a task of its own, pinned with the workflow.
  */
-export type Activity<Input = any, Output = any> = Labels & {
+export type Activity<Input = any, Output = any, Error = never> = Labels & {
   readonly kind: 'activity'
   readonly input: EffectSchema<Input>
   readonly output: EffectSchema<Output>
+  readonly error?: EffectSchema<Error>
+  readonly tags?: (input: Input) => Readonly<Record<string, string>>
   readonly retry?: RetryPolicy
   readonly timeout?: DurationString
   /** Type-only. */
   readonly [types]?: (input: Input) => Output
 }
 
-export type AnyActivity = Activity<any, any>
+export type AnyActivity = Activity<any, any, any>
 
 /** The activities of a contract, by key. */
 export type Activities = Readonly<Record<string, AnyActivity>>
 
-export type ActivityInput<A> = A extends Activity<infer I, any> ? I : never
-export type ActivityOutput<A> = A extends Activity<any, infer O> ? O : never
+// From the schemas: `tags` reads the input too, and inferring from both
+// sides of it would make the input `never`.
+export type ActivityInput<A> = A extends {
+  readonly input: EffectSchema<infer I>
+}
+  ? I
+  : never
+export type ActivityOutput<A> = A extends {
+  readonly output: EffectSchema<infer O>
+}
+  ? O
+  : never
+export type ActivityError<A> = A extends {
+  readonly error?: EffectSchema<infer E>
+}
+  ? E
+  : never
 
-function make<Input, Output>(
-  options: ActivityOptions<Input, Output>,
-): Activity<Input, Output> {
+function make<Input, Output, Error = never>(
+  options: ActivityOptions<Input, Output, Error>,
+): Activity<Input, Output, Error> {
   return Object.freeze({ ...options, kind: 'activity' as const })
 }
 
@@ -58,6 +85,13 @@ export function activityBoundaries(activity: AnyActivity, label: string) {
       activity.output,
       `activity output [${label}]`,
     ) as Boundary<unknown>,
+    error:
+      activity.error === undefined
+        ? undefined
+        : (boundary(
+            activity.error,
+            `activity error [${label}]`,
+          ) as Boundary<unknown>),
   }
 }
 

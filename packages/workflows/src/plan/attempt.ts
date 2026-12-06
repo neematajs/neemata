@@ -170,7 +170,10 @@ export function planSettle(
       completedAt,
     })
 
-    if (retry && attempt.retryAttemptNumber < retry.attempts) {
+    // A declared failure is the work's outcome: another attempt would only
+    // come to it again.
+    const declared = outcome._tag === 'Failed' && error.declared !== undefined
+    if (!declared && retry && attempt.retryAttemptNumber < retry.attempts) {
       const successor = draft.createAttempt({
         id: draft.id('attempt'),
         runId,

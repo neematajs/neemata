@@ -132,6 +132,18 @@ export type StopReason =
   | 'claimLost'
 
 /**
+ * What a handler failed with when its contract declares the failure: the
+ * error as its schema encodes it, and the error itself. A worker stores it
+ * as a declared failure, which is never tried again.
+ */
+export class DeclaredFailure {
+  constructor(
+    readonly encoded: unknown,
+    readonly error: unknown,
+  ) {}
+}
+
+/**
  * A task or activity handler, from stored input to stored output. A failure
  * or a defect fails the attempt; interruption is how it is told to stop. Its
  * requirements are the worker's to provide.
@@ -152,7 +164,14 @@ type AttemptPolicy = {
  * of that program: the coordinator of the parent creates the run, and may
  * hold nothing else of the child's.
  */
-type Reference = Route & { readonly definition?: Described }
+type Reference = Route & {
+  readonly definition?: Described
+  /**
+   * The tags of a run of the target started with this stored input: what
+   * its contract builds, as a start by a client would.
+   */
+  readonly tags?: (input: unknown) => Readonly<Record<string, string>>
+}
 
 /** Work a step, a branch case, a parallel member or a map item stands for. */
 export type Target =
@@ -226,7 +245,13 @@ export type Operation = { readonly name: string } & (
       readonly input: unknown
       readonly cancellation?: CancellationPolicy
     }
-  | { readonly kind: 'sleep'; readonly durationMs: number }
+  | {
+      readonly kind: 'sleep'
+      /** How long from when the run first comes to it; or */
+      readonly durationMs?: number
+      /** when it ends, in Unix milliseconds, whenever the run comes to it. */
+      readonly until?: Timestamp
+    }
   | { readonly kind: 'now' }
   | {
       readonly kind: 'input'

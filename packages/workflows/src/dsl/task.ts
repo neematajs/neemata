@@ -1,8 +1,9 @@
 import * as Effect from 'effect/Effect'
+import * as Schema from 'effect/Schema'
 
 import type { RetryPolicy } from '../model.ts'
 import type { Execute, TaskProgram } from '../program.ts'
-import type { Boundary } from './codec.ts'
+import type { Boundary, EffectSchema } from './codec.ts'
 import type {
   Contract,
   ContractOptions,
@@ -12,6 +13,7 @@ import type {
 import type { Implementation } from './implementation.ts'
 import type { ContractMethods } from './methods.ts'
 import { describe } from '../graph/revision.ts'
+import { DeclaredFailure } from '../program.ts'
 import { boundary } from './codec.ts'
 import { assertName, assertRevision, route } from './declaration.ts'
 import { implementation } from './implementation.ts'
@@ -27,12 +29,13 @@ export type Task<
   Output = unknown,
   Pool extends string = string,
   Revision extends string | undefined = string | undefined,
-> = TaskShape<Name, Input, Output, Pool, Revision> & {
+  Error = never,
+> = TaskShape<Name, Input, Output, Pool, Revision, Error> & {
   /** Implements the task: its handler, whose services a worker provides. */
   readonly implement: <H extends Handler<any, Input, Output>>(
     handler: H,
-  ) => Implementation<
-    Task<Name, Input, Output, Pool, Revision>,
+  ) => ImplementationLayer<
+    Task<Name, Input, Output, Pool, Revision, Error>,
     HandlerServices<H>
   >
 }
@@ -44,14 +47,22 @@ type TaskShape<
   Output,
   Pool extends string,
   Revision extends string | undefined,
+  Error,
 > = Contract<'task', Name, Input, Output, Pool, Revision> &
-  ContractMethods<Input, Output> & {
+  ContractMethods<Input, Output, Error> & {
     readonly retry?: RetryPolicy
+    /** How the failures the task declares cross to storage. */
+    readonly error?: Boundary<Error>
   }
 
-// A task of any types, as a list of contracts holds one: what it is,
-// without `implement`, which only the task's own type needs.
-export type AnyTask = TaskShape<any, any, any, any, any>
+// Without `toLayer`: a layer is contravariant in what it provides, so no
+// task's `toLayer` is one of any other task's.
+export type AnyTask = TaskShape<any, any, any, any, any, any>
+
+/** The failures a contract declares, by their schema. */
+export type ErrorOf<D> = D extends { readonly error?: Boundary<infer E> }
+  ? E
+  : never
 
 /**
  * A handler between its two boundaries. A stored input that does not decode
@@ -61,12 +72,24 @@ export function execution<Input, Output>(
   input: Boundary<Input>,
   output: Boundary<Output>,
   handler: Handler<any, Input, Output>,
+  error?: Boundary<unknown>,
 ): Execute {
+  const declares = error && Schema.is(error.schema)
   return (stored, attempt) =>
     Effect.suspend(() =>
       Effect.map(handler(input.decode(stored), attempt), (value) =>
         output.encode(value),
       ),
+    ).pipe(
+      Effect.mapError((failure) => {
+        if (!error || !declares!(failure)) return failure
+        // A failure its schema cannot encode is stored as any other is.
+        try {
+          return new DeclaredFailure(error.encode(failure), failure)
+        } catch {
+          return failure
+        }
+      }),
     )
 }
 
@@ -75,8 +98,15 @@ export type TaskOptions<
   Output,
   Pool extends string,
   Revision extends string | undefined,
+  Error = never,
 > = ContractOptions<Input, Output, Pool, Revision> & {
   readonly retry?: RetryPolicy
+  /**
+   * The failures the task declares, a union of tagged errors say. One its
+   * handler fails with is the task's outcome: it is not tried again, it is
+   * stored encoded, and a caller gets it typed.
+   */
+  readonly error?: EffectSchema<Error>
 }
 
 /** The program of a task, with a handler. */
@@ -91,7 +121,7 @@ export function taskProgram(
   return Object.freeze({
     kind: 'task',
     ...route(task),
-    execute: execution(task.input, task.output, handler),
+    execute: execution(task.input, task.output, handler, task.error),
     retry: task.retry,
     timeout: task.timeout,
     definition: task.definition,
@@ -108,29 +138,34 @@ export function taskContract<
   Output,
   Pool extends string,
   Revision extends string | undefined,
+  Error = never,
 >(
   name: Name,
-  options: TaskOptions<Input, Output, Pool, Revision>,
-): Task<Name, Input, Output, Pool, Revision> {
+  options: TaskOptions<Input, Output, Pool, Revision, Error>,
+): Task<Name, Input, Output, Pool, Revision, Error> {
   assertRevision('task', { name, revision: options.revision })
-  const { input: from, output: to, ...declared } = options
+  const { input: from, output: to, error: failure, ...declared } = options
   const input = boundary(from, `task input [${name}]`)
   const output = boundary(to, `task output [${name}]`)
-  const contract: Task<Name, Input, Output, Pool, Revision> = Object.freeze({
-    ...declared,
-    revision: options.revision as Revision,
-    name,
-    kind: 'task' as const,
-    input,
-    output,
-    definition: describe({ ...declared, name, kind: 'task' }),
-    ...contractMethods<Input, Output>(() => contract),
-    implement: (handler) =>
-      implementation({
-        contract,
-        programs: [taskProgram(contract, handler)],
-      }),
-  })
+  const contract: Task<Name, Input, Output, Pool, Revision, Error> =
+    Object.freeze({
+      ...declared,
+      revision: options.revision as Revision,
+      name,
+      kind: 'task' as const,
+      input,
+      output,
+      ...(failure === undefined
+        ? {}
+        : { error: boundary(failure, `task error [${name}]`) }),
+      definition: describe({ ...declared, name, kind: 'task' }),
+      ...contractMethods<Input, Output, Error>(() => contract),
+      toLayer: (handler) =>
+        implementationLayer({
+          contract,
+          programs: [taskProgram(contract, handler)],
+        }),
+    })
   return contract
 }
 
@@ -140,10 +175,11 @@ function make<
   Output,
   const Pool extends string,
   const Revision extends string | undefined = undefined,
+  Error = never,
 >(
   name: Name,
-  options: TaskOptions<Input, Output, Pool, Revision>,
-): Task<Name, Input, Output, Pool, Revision> {
+  options: TaskOptions<Input, Output, Pool, Revision, Error>,
+): Task<Name, Input, Output, Pool, Revision, Error> {
   assertName('task', name)
   return taskContract(name, options)
 }

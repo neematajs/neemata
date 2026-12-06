@@ -268,6 +268,16 @@ function diverged(
         `Durable operation ${label(run, name)} was opened as a ${read.kind} and is now asked for as a ${operation.kind}`,
       )
     }
+    // A sleep until a time is that time: another is another operation.
+    if (
+      operation.kind === 'sleep' &&
+      operation.until !== undefined &&
+      read.operation?.until !== operation.until
+    ) {
+      return error(
+        `Durable operation ${label(run, name)} sleeps until another time than it was opened with`,
+      )
+    }
     if (operation.kind !== 'task' && operation.kind !== 'workflow') continue
 
     const target =
@@ -325,7 +335,8 @@ function open(
       })
       return true
     case 'sleep': {
-      const until = draft.now + Math.max(0, operation.durationMs)
+      const until =
+        operation.until ?? draft.now + Math.max(0, operation.durationMs ?? 0)
       const over = until <= draft.now
       draft.createNode({
         ...base,

@@ -89,6 +89,12 @@ export type StoredError = {
   readonly message: string
   readonly stack?: string
   readonly cause?: StoredError
+  /**
+   * Set when the failure is one the contract declares: the error as its
+   * error schema encodes it. A declared failure is an outcome of the work,
+   * so it is never tried again, and it reaches a caller typed.
+   */
+  readonly declared?: unknown
 }
 
 /** User payloads in stored records are JSON, never decoded values. */
