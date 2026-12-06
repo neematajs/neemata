@@ -398,13 +398,29 @@ export async function waitFor<T>(
 // probe releases it, any concurrent connect or listen(0) can take it before
 // Neem binds it. Pick ports below the Linux (32768-60999) and macOS
 // (49152-65535) ephemeral ranges, which only explicit binds can claim.
+// Partition the range into disjoint per-worker strides so concurrent Vitest
+// workers (and consecutive isolated test files) never probe the same port, and
+// advance monotonically within each slot to avoid reusing recently closed ports.
 const PROBED_PORTS = { min: 20_000, max: 32_000 }
+const PORT_SLOTS = 128
+const PORTS_PER_SLOT = Math.floor(
+  (PROBED_PORTS.max - PROBED_PORTS.min) / PORT_SLOTS,
+)
+const slotCursors = new Map<number, number>()
+
+function resolvePortSlot(): number {
+  const raw = process.env.VITEST_WORKER_ID ?? process.env.VITEST_POOL_ID
+  const parsed = raw !== undefined ? Number.parseInt(raw, 10) : Number.NaN
+  const id = Number.isInteger(parsed) && parsed > 0 ? parsed - 1 : process.pid
+  return ((id % PORT_SLOTS) + PORT_SLOTS) % PORT_SLOTS
+}
 
 export async function getFreePort(): Promise<number> {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const port =
-      PROBED_PORTS.min +
-      Math.floor(Math.random() * (PROBED_PORTS.max - PROBED_PORTS.min))
+  const slot = resolvePortSlot()
+  for (let attempt = 0; attempt < PORTS_PER_SLOT; attempt++) {
+    const offset = slotCursors.get(slot) ?? 0
+    slotCursors.set(slot, (offset + 1) % PORTS_PER_SLOT)
+    const port = PROBED_PORTS.min + slot + offset * PORT_SLOTS
     if (await canListen(port)) return port
   }
   throw new Error('Failed to find a free local TCP port')
@@ -421,8 +437,26 @@ function canListen(port: number): Promise<boolean> {
 }
 
 export async function getDistinctFreePorts(count: number): Promise<number[]> {
+  if (count > PORTS_PER_SLOT) {
+    throw new RangeError(
+      `Cannot allocate ${count} distinct ports from a ${PORTS_PER_SLOT}-port worker slot`,
+    )
+  }
   const ports = new Set<number>()
-  while (ports.size < count) ports.add(await getFreePort())
+  for (
+    let attempt = 0;
+    attempt < PORTS_PER_SLOT && ports.size < count;
+    attempt++
+  ) {
+    const port = await getFreePort()
+    if (ports.has(port)) break
+    ports.add(port)
+  }
+  if (ports.size < count) {
+    throw new Error(
+      `Failed to find ${count} distinct free local TCP ports in worker slot`,
+    )
+  }
   return [...ports]
 }
 

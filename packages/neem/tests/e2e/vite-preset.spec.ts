@@ -4,7 +4,13 @@ import { basename, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { createTempDir } from '../support/temp.ts'
-import { getFreePort, runNeem, spawnNeem, waitFor } from './support/e2e.ts'
+import {
+  getFreePort,
+  runNeem,
+  spawnNeem,
+  wait,
+  waitFor,
+} from './support/e2e.ts'
 
 async function fixture() {
   const vitePackage = resolve(import.meta.dirname, '../../../vite')
@@ -77,15 +83,10 @@ describe('Vite preset through the canonical Neem CLI', () => {
         await (await fetch(`${origin}${base}src/main.ts`)).text(),
       ).toContain('import.meta.hot')
     }
-    const messages: Array<{ type: string }> = []
-    const socket = new WebSocket(origin.replace('http:', 'ws:'), 'vite-hmr')
-    socket.addEventListener('message', (event) => {
-      if (typeof event.data === 'string') messages.push(JSON.parse(event.data))
-    })
+    // Vite registers separate HTTP and WS upstreams with the proxy; retry the
+    // initial HMR upgrade until the WS upstream health check has settled.
+    const { socket, messages } = await connectViteHmr(origin, neem.stderr)
     try {
-      await waitFor(() =>
-        messages.some((message) => message.type === 'connected'),
-      )
       const file = resolve(cwd, 'src/main.ts')
       await writeFile(
         file,
@@ -111,3 +112,62 @@ describe('Vite preset through the canonical Neem CLI', () => {
     })
   }, 60_000)
 })
+
+async function connectViteHmr(
+  origin: string,
+  getDetails: () => string,
+): Promise<{ socket: WebSocket; messages: Array<{ type: string }> }> {
+  const url = origin.replace('http:', 'ws:')
+  const deadline = Date.now() + 10_000
+  let lastState = 'no attempt completed'
+
+  while (true) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    const attemptTimeout = Math.min(remaining, 2_000)
+    const messages: Array<{ type: string }> = []
+    const socket = new WebSocket(url, 'vite-hmr')
+    const connected = await new Promise<boolean>((resolveAttempt) => {
+      let settled = false
+      const finish = (
+        ok: boolean,
+        reason: string,
+        isTruncatedTimeout = false,
+      ) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (!isTruncatedTimeout || lastState === 'no attempt completed') {
+          lastState = reason
+        }
+        resolveAttempt(ok)
+      }
+      const timer = setTimeout(
+        () =>
+          finish(
+            false,
+            `timed out after ${attemptTimeout}ms (readyState=${socket.readyState})`,
+            attemptTimeout < 2_000,
+          ),
+        attemptTimeout,
+      )
+      socket.addEventListener('message', (event) => {
+        if (typeof event.data !== 'string') return
+        const message = JSON.parse(event.data) as { type: string }
+        messages.push(message)
+        if (message.type === 'connected') finish(true, 'connected')
+      })
+      socket.addEventListener('error', () => finish(false, 'socket error'))
+      socket.addEventListener('close', (event) =>
+        finish(false, `socket closed (${event.code})`),
+      )
+    })
+    if (connected) return { socket, messages }
+    socket.close()
+    if (Date.now() < deadline) await wait(50)
+  }
+
+  throw new Error(
+    `Timed out waiting for Vite HMR WebSocket connected (${lastState})\n${getDetails()}`,
+  )
+}

@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   createNeemFixture,
   getDistinctFreePorts,
+  getFreePort,
   readRuntimeEvents,
   spawnNode,
   waitFor,
@@ -125,7 +126,43 @@ describe('Neem e2e process harness', () => {
     ])
   })
 
-  it('allocates distinct free ports', async () => {
-    await expect(getDistinctFreePorts(3)).resolves.toHaveLength(3)
+  it('allocates distinct free ports partitioned by Vitest worker ID', async () => {
+    const previousWorkerId = process.env.VITEST_WORKER_ID
+    try {
+      process.env.VITEST_WORKER_ID = '1'
+      const firstWorker = [
+        ...(await Promise.all([getFreePort(), getFreePort()])),
+        ...(await getDistinctFreePorts(3)),
+      ]
+      process.env.VITEST_WORKER_ID = '2'
+      const secondWorker = [
+        ...(await Promise.all([getFreePort(), getFreePort()])),
+        ...(await getDistinctFreePorts(3)),
+      ]
+
+      expect(new Set(firstWorker).size).toBe(5)
+      expect(new Set(secondWorker).size).toBe(5)
+      const firstResidues = new Set(
+        firstWorker.map((port) => {
+          expect(port).toBeGreaterThanOrEqual(20_000)
+          expect(port).toBeLessThan(32_000)
+          return (port - 20_000) % 128
+        }),
+      )
+      const secondResidues = new Set(
+        secondWorker.map((port) => {
+          expect(port).toBeGreaterThanOrEqual(20_000)
+          expect(port).toBeLessThan(32_000)
+          return (port - 20_000) % 128
+        }),
+      )
+      expect(firstResidues.size).toBe(1)
+      expect(secondResidues.size).toBe(1)
+      expect([...firstResidues][0]).not.toBe([...secondResidues][0])
+      await expect(getDistinctFreePorts(94)).rejects.toThrow(RangeError)
+    } finally {
+      if (previousWorkerId === undefined) delete process.env.VITEST_WORKER_ID
+      else process.env.VITEST_WORKER_ID = previousWorkerId
+    }
   })
 })
