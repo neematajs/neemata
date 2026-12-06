@@ -446,7 +446,7 @@ const Checkout = DynamicWorkflow.make('checkout', {
   uses: { pay: Pay },
 })
 
-const CheckoutLive = Checkout.implement((card, d) =>
+const CheckoutImplementation = Checkout.implement((card, d) =>
   d.pay(card).pipe(
     // Typed: a failure Pay does not declare is not one of these.
     Effect.catchTags({
@@ -640,7 +640,7 @@ describe('the declared failures example', () => {
   it.effect('ends the work at once and hands the body the failure', () => {
     const { provide } = deployment()
     let attempts = 0
-    const PayLive = Pay.implement((card) =>
+    const PayImplementation = Pay.implement((card) =>
       Effect.suspend(() => {
         attempts += 1
         return Effect.fail(
@@ -654,7 +654,7 @@ describe('the declared failures example', () => {
       Effect.gen(function* () {
         const served = {
           workflows: [Checkout],
-          implementations: [CheckoutLive, PayLive],
+          implementations: [CheckoutImplementation, PayImplementation],
         }
         const declined = yield* Checkout.start('new')
         const expired = yield* Checkout.start('old')
