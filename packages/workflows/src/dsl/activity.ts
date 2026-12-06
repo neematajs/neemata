@@ -1,5 +1,5 @@
 import type { DurationString, RetryPolicy } from '../model.ts'
-import type { Boundary, EffectSchema } from './codec.ts'
+import type { Boundary, Declared, EffectSchema } from './codec.ts'
 import type { Labels } from './declaration.ts'
 import { boundary } from './codec.ts'
 
@@ -62,7 +62,7 @@ export type ActivityOutput<A> = A extends {
 export type ActivityError<A> = A extends {
   readonly error?: EffectSchema<infer E>
 }
-  ? E
+  ? Declared<E>
   : never
 
 function make<Input, Output, Error = never>(

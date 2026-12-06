@@ -200,6 +200,12 @@ export type StoredOperation = {
    */
   readonly blocked?: true
   /**
+   * A `task` or `workflow` node whose run could not be started, its tags
+   * having thrown: it fails the body whatever `onFailure` says, as there is
+   * no run for `Client.resume` to run again.
+   */
+  readonly unstarted?: true
+  /**
    * What the operation overrode of its task's limits, so the work can be
    * run again from what is stored, without the body's code.
    */

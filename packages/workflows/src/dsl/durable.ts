@@ -2,6 +2,7 @@ import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
+import * as Formatter from 'effect/Formatter'
 
 import type {
   CancellationPolicy,
@@ -811,9 +812,11 @@ function operate<A>(
       )
     }
     // Blocked once, it stays so until resumed, whatever the code says now:
-    // the body was never shown the failure, and must not be later.
+    // the body was never shown the failure, and must not be later. Work
+    // that never started has nothing to resume, so it never blocks.
     if (
       node?.status === 'failed' &&
+      !node.operation?.unstarted &&
       (onFailure === 'block' || node.operation?.blocked)
     ) {
       replaying.blocks(operation.name)
@@ -899,7 +902,16 @@ function replay(
       }
       const failure = Cause.squash(exit.cause)
       if (!Cause.isAsyncFiberError(failure)) {
-        return { _tag: 'Failed', error: storedError(failure) }
+        const error = storedError(failure)
+        // A tagged error, a declared one let through, says what happened in
+        // its fields, and has no message.
+        return {
+          _tag: 'Failed',
+          error:
+            error.message === ''
+              ? { ...error, message: Formatter.formatJson(failure) }
+              : error,
+        }
       }
       // The replay is over, and the fiber left waiting would go on beside it.
       failure.fiber.interruptUnsafe()

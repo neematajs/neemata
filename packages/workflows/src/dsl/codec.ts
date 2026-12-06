@@ -19,6 +19,13 @@ export type Boundary<A> = {
   decode(this: void, stored: unknown): A
 }
 
+/**
+ * A declared failure type as a caller sees it. `any` is what a contract
+ * written inline, `Task.make` in `uses` say, infers when it declares none:
+ * its `Error` has no other source than the list's `any`.
+ */
+export type Declared<E> = 0 extends 1 & E ? never : E
+
 export function boundary<A>(
   schema: EffectSchema<A>,
   label: string,

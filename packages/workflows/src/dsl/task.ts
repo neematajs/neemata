@@ -3,7 +3,7 @@ import * as Schema from 'effect/Schema'
 
 import type { RetryPolicy } from '../model.ts'
 import type { Execute, TaskProgram } from '../program.ts'
-import type { Boundary, EffectSchema } from './codec.ts'
+import type { Boundary, Declared, EffectSchema } from './codec.ts'
 import type {
   Contract,
   ContractOptions,
@@ -61,7 +61,7 @@ export type AnyTask = TaskShape<any, any, any, any, any, any>
 
 /** The failures a contract declares, by their schema. */
 export type ErrorOf<D> = D extends { readonly error?: Boundary<infer E> }
-  ? E
+  ? Declared<E>
   : never
 
 /**
