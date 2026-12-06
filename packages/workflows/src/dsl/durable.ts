@@ -32,7 +32,7 @@ import type {
   InputOf,
   OutputOf,
 } from './declaration.ts'
-import type { ImplementationLayer } from './implementation.ts'
+import type { Implementation } from './implementation.ts'
 import type { ContractMethods } from './methods.ts'
 import type { AnyTask } from './task.ts'
 import type { AnyStaticWorkflow } from './workflow.ts'
@@ -49,7 +49,7 @@ import {
   assertRevision,
   route,
 } from './declaration.ts'
-import { implementationLayer } from './implementation.ts'
+import { implementation } from './implementation.ts'
 import { contractMethods } from './methods.ts'
 import { taskContract, taskProgram } from './task.ts'
 
@@ -272,7 +272,7 @@ export type DynamicOptions<
  * A dynamic workflow: a body written as ordinary Effect code, with loops and
  * branches on real values, that the coordinator replays from the start
  * against what the run has stored, in every pass. Declared without the body,
- * which `.toLayer` gives with the activities' handlers.
+ * which `.implement` gives with the activities' handlers.
  */
 export type DynamicWorkflow<
   Name extends string = string,
@@ -296,7 +296,7 @@ export type DynamicWorkflow<
   ) => ReturnType<typeof Client.send>
   /**
    * Types a body from the contract, so it needs no annotations. What it
-   * yields may need `Durable` only, as a body given to `.toLayer` may.
+   * yields may need `Durable` only, as a body given to `.implement` may.
    */
   readonly body: (
     body: (
@@ -307,11 +307,11 @@ export type DynamicWorkflow<
   /** Checks a map of handlers against the activities, keeping its types. */
   readonly of: <H extends ActivityHandlers<A>>(handlers: H) => H
   /** Implements the workflow: its activities' handlers, and its body. */
-  readonly toLayer: {
+  readonly implement: {
     <H extends ActivityHandlers<A>>(
       handlers: H,
       body: Body<Input, Output, Handles<A, U, I>>,
-    ): ImplementationLayer<
+    ): Implementation<
       DynamicWorkflow<Name, Input, Output, A, U, I, Pool, Revision>,
       HandlersServices<H>
     >
@@ -319,7 +319,7 @@ export type DynamicWorkflow<
       body: keyof A extends never
         ? Body<Input, Output, Handles<A, U, I>>
         : never,
-    ): ImplementationLayer<
+    ): Implementation<
       DynamicWorkflow<Name, Input, Output, A, U, I, Pool, Revision>,
       never
     >
@@ -690,7 +690,7 @@ function make<
     body: (generator) => (input, handles) =>
       Effect.gen(() => generator(input, handles)),
     of: (handlers) => handlers,
-    toLayer: ((
+    implement: ((
       ...args:
         | [ActivityHandlers<A>, Body<Input, Output, Handles<A, U, I>>]
         | [Body<Input, Output, Handles<A, U, I>>]
@@ -714,8 +714,8 @@ function make<
           )
         }
       }
-      return implementationLayer({ contract, programs })
-    }) as Self['toLayer'],
+      return implementation({ contract, programs })
+    }) as Self['implement'],
   }) as unknown as Self
 
   // Generic here, so it is widened by hand to what lists hold.

@@ -171,12 +171,12 @@ The authoring layer splits what it declares in two. A **contract**
 route, the schemas, the policies and the description of its definition; a
 static workflow's graph is part of it, with every value its steps compute,
 because a start saves the graph it is pinned to (`src/client.ts`). An
-**implementation** (`.toLayer`, `src/dsl/implementation.ts`) is the
+**implementation** (`.implement`, `src/dsl/implementation.ts`) is the
 programs: a task's handler, a static workflow's steps with its activities'
 handlers bound to them by key, a dynamic workflow's body and the task
-programs of its activities. A layer carries one, and workers read it from
-the layer as `.toLayer` made it, without building it, so what they serve is
-checked before anything is acquired (`src/worker/serve.ts`). The services a
+programs of its activities. It is a plain value, as a contract is: workers
+read it as `.implement` returned it, so what they serve is checked before
+anything is acquired (`src/worker/serve.ts`). The services a
 handler requires are a phantom of the implementation's type: invariant, so
 no annotation drops one, and required by the worker that runs the handler,
 on the contract's pool.

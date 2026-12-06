@@ -3,7 +3,7 @@
 Durable workflows for Effect applications. You declare tasks and workflows
 as **contracts**: names, schemas and policies, with no handler. Clients
 import contracts to start and read runs; workers import their
-**implementations**, the layers that hold the handlers. The engine stores
+**implementations**, which hold the handlers. The engine stores
 every run, runs each step as an attempt with retries and timeouts, and
 continues a run from what is stored after a crash, a deploy or a restart.
 
@@ -80,8 +80,8 @@ const Welcome = StaticWorkflow.make(
 )
 
 // The handlers, apart from the contracts: only workers import these.
-const GreetLive = Greet.toLayer((name) => Effect.succeed(`Hello, ${name}`))
-const WelcomeLive = Welcome.toLayer({
+const GreetLive = Greet.implement((name) => Effect.succeed(`Hello, ${name}`))
+const WelcomeLive = Welcome.implement({
   measure: (text) => Effect.succeed(text.length),
 })
 
@@ -110,14 +110,15 @@ Every task and workflow is declared in two parts:
 | Part           | Made with                                                  | Holds                                                                    | Imported by                       |
 | -------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------ | --------------------------------- |
 | contract       | `Task.make`, `StaticWorkflow.make`, `DynamicWorkflow.make` | name, revision, pool, schemas, policies, keys, a static workflow's graph | clients, workers, other contracts |
-| implementation | the contract's `.toLayer(...)`                             | the task's handler; a workflow's activity handlers and dynamic body      | workers only                      |
+| implementation | the contract's `.implement(...)`                           | the task's handler; a workflow's activity handlers and dynamic body      | workers only                      |
 
 A contract holds no handler, so a module that starts runs does not import
 the services, clients and prompts its handlers need, and two contracts may
 use each other without an import cycle through their handlers. An
-implementation is a `Layer` that requires nothing to build: the services its
-handlers require are carried in its type, and a worker requires them where
-it runs those handlers, on the contract's pool (see [Workers](#workers)).
+implementation is a plain value, not a `Layer`: there is nothing to build or
+compose. The services its handlers require are carried in its type, and a
+worker requires them where it runs those handlers, on the contract's pool:
+you provide them to the worker, as to any Effect (see [Workers](#workers)).
 
 A static workflow without activities has nothing to implement: its graph is
 the whole of it.
@@ -125,7 +126,7 @@ the whole of it.
 ### Tasks
 
 `Task.make(name, options)` declares a task: the pool whose workers run it,
-its schemas and its policies. `.toLayer(handler)` implements it.
+its schemas and its policies. `.implement(handler)` implements it.
 
 ```ts
 const Order = Schema.Struct({
@@ -162,7 +163,7 @@ const Charge = Task.make('charge', {
   },
 })
 
-const ChargeLive = Charge.toLayer((order, attempt) =>
+const ChargeLive = Charge.implement((order, attempt) =>
   Effect.gen(function* () {
     const gateway = yield* Gateway
     // The same key for every attempt of this work, so the gateway charges
@@ -314,7 +315,7 @@ export const Billing = StaticWorkflow.make(
 )
 
 // Billing has no activities: its tasks are what has handlers.
-export const ChargeCardLive = ChargeCard.toLayer((invoice) =>
+export const ChargeCardLive = ChargeCard.implement((invoice) =>
   Effect.gen(function* () {
     const payments = yield* Payments
     const paidBy = yield* payments.charge(invoice.id, invoice.cents)
@@ -433,7 +434,7 @@ export const Fulfillment = StaticWorkflow.make(
   },
 )
 
-export const FulfillmentLive = Fulfillment.toLayer({
+export const FulfillmentLive = Fulfillment.implement({
   units: (lines) =>
     Effect.succeed(lines.reduce((sum, line) => sum + line.quantity, 0)),
   gift: (order) => Effect.succeed(`gift receipt for ${order}`),
@@ -539,8 +540,8 @@ and one that comes to one not done waits there, the run waiting without a
 worker held.
 
 The contract lists what the body may start, `uses`, and its `activities`,
-both by key, and its `inputs`; `.toLayer(handlers, body)` gives the
-activities' handlers and the body, or `.toLayer(body)` when it has no
+both by key, and its `inputs`; `.implement(handlers, body)` gives the
+activities' handlers and the body, or `.implement(body)` when it has no
 activities. `.body(function* (input, d) { ... })` types a body from the
 contract, so it needs no annotations.
 
@@ -570,7 +571,7 @@ const Document = DynamicWorkflow.make('docs.document', {
   },
 })
 
-const DocumentLive = Document.toLayer(
+const DocumentLive = Document.implement(
   { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
   Document.body(function* ({ sections }, d) {
     const drafts: string[] = []
@@ -586,7 +587,7 @@ const DocumentLive = Document.toLayer(
   }),
 )
 
-const DraftSectionLive = DraftSection.toLayer(({ id, hard }) =>
+const DraftSectionLive = DraftSection.implement(({ id, hard }) =>
   Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 )
 ```
@@ -677,7 +678,7 @@ const Review = DynamicWorkflow.make('docs.review', {
   unique: { key: ({ id }) => ['review', id], behavior: 'join' },
 })
 
-const ReviewLive = Review.toLayer(({ sections }, d) =>
+const ReviewLive = Review.implement(({ sections }, d) =>
   Effect.forEach(sections, (section) =>
     Effect.gen(function* () {
       // Opened together: a verdict sent as soon as the section is out
@@ -787,7 +788,7 @@ or a child workflow per item.
 
 A task or activity handler is `(input, attempt) => Effect<Output, unknown, R>`.
 It receives the decoded input and returns the decoded output. It is given
-to the contract's `.toLayer`, and `Effect.fn` works for it as it stands.
+to the contract's `.implement`, and `Effect.fn` works for it as it stands.
 
 - **Services.** `R` is whatever the handler yields. The implementation
   carries it in its type, and a worker that runs the handler must provide
@@ -868,7 +869,7 @@ const Reply = Task.make('reply', {
   timeout: '2m',
 })
 
-const ReplyLive = Reply.toLayer((prompt, attempt) =>
+const ReplyLive = Reply.implement((prompt, attempt) =>
   Effect.flatMap(Replies, (replies) =>
     replies.write(attempt.idempotencyKey, prompt).pipe(
       Effect.onInterrupt(() =>
@@ -923,7 +924,7 @@ out (see [Cancelling](#cancelling)).
 
 ### What is rejected, and when
 
-While a contract is made, or `.toLayer` is called, as a thrown `Error`:
+While a contract is made, or `.implement` is called, as a thrown `Error`:
 
 | Mistake                                                       | Error                                                                               |
 | ------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
@@ -945,8 +946,8 @@ While a contract is made, or `.toLayer` is called, as a thrown `Error`:
 | another workflow's reference handed to a step or returned     | `Reference [...] belongs to another workflow ...`                                   |
 | a step plan used as a case or member                          | `Branch case [...] must be built with the cases builder`                            |
 | a missing `input`, `items`, `select` or result                | `[...] needs a reference or an Effect computed from references`                     |
-| `.toLayer` without a handler for an activity                  | `Missing activity handler [...]`                                                    |
-| `.toLayer` with a handler for no activity                     | `Workflow [...] has a handler for [...], which is no activity of it`                |
+| `.implement` without a handler for an activity                | `Missing activity handler [...]`                                                    |
+| `.implement` with a handler for no activity                   | `Workflow [...] has a handler for [...], which is no activity of it`                |
 | a dynamic workflow without a revision                         | `Dynamic workflow [...] needs a revision`                                           |
 | a map without its per-item `input` function                   | `[...] needs an input callback for its items`                                       |
 | a map `concurrency` that is not a positive integer            | `Map node concurrency must be a positive integer`                                   |
@@ -1284,7 +1285,7 @@ Two kinds of worker serve a deployment, and both run until interrupted:
 Both are given **roots** and **implementations**. `workflows` and `tasks`
 are the roots: every child workflow and task a root can start is served with
 it, so a task needs listing only when runs of it are started on their own.
-`implementations` are the layers the contracts' `.toLayer` made, one for
+`implementations` are what the contracts' `.implement` returned, one for
 each contract that has handlers.
 
 ```ts
@@ -1361,8 +1362,8 @@ startup, with everything the deployment serves. It throws when a contract a
 root can start, or what a schedule starts, has no implementation, when one
 has two, when an implementation is given for a contract no root reaches,
 when two objects are one contract's name and revision, and, given `pools`,
-when a contract names another pool. Implementations are taken as `.toLayer`
-made them: a layer built otherwise is refused.
+when a contract names another pool. Anything that is not what a contract's
+`.implement` returned is refused.
 
 A worker can also be given `registry` instead of contracts, for programs
 written against the engine directly; see `ARCHITECTURE.md`.
@@ -2026,25 +2027,25 @@ engine, the stores and what they hold are unchanged: runs in flight go on
 under the new code as long as each definition saves the same graph (see the
 last point below).
 
-| 0.19                                                               | 0.20                                                                                                                       |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `task({ name, ..., handler })`                                     | `const T = Task.make(name, { ... })` and `T.toLayer(handler)`                                                              |
-| `workflow({ name, ... }, function* (w) {...})`                     | `StaticWorkflow.make(name, { ..., uses, activities }, function* (w) {...})`, and `.toLayer(handlers)` if it has activities |
-| `w.task('step', T, { input })`, `w.workflow('step', W, opts)`      | `uses: { step: T }` and `w.step({ input })`                                                                                |
-| `w.activity('step', { input, output, from, handler, ... })`        | `activities: { step: Activity.make({ input, output, ... }) }`, `w.step({ input: from })`, the handler to `.toLayer`        |
-| `w.mapTask('m', T, opts)`, `w.mapWorkflow('m', W, opts)`           | `uses: { m: T }` and `w.m.map(opts)`                                                                                       |
-| `p.task(T, opts)`, `p.workflow(W, opts)`, `p.activity({...})`      | `p.key(opts)`                                                                                                              |
-| `durable({ name, tasks, workflows, ... }, body)`                   | `DynamicWorkflow.make(name, { ..., uses, activities })` and `.toLayer(handlers, body)` or `.toLayer(body)`                 |
-| `d.task('op', T, input, opts)`, `d.workflow('op', W, input, opts)` | `d.key(input, { name: 'op', ...opts })`; without `name`, the operation is named after the key                              |
-| `d.sleep(name, d)`, `d.now(name)`                                  | `Durable.sleep(name, d)`, `Durable.now(name)`                                                                              |
-| `Client.start(D, input)`, `Client.send(D, ...)`                    | `D.start(input)`, `D.send(...)`; the `Client` forms stay, `Client.send` for several revisions                              |
-| `Client.restart(runId, { definitions: [D] })`                      | `D.restart(runId)`; the `Client` form stays for several                                                                    |
-| watch, then `Client.get`, then `decodeRun`                         | `D.wait(runId)`, or `D.run(input)`                                                                                         |
-| `decodeRun` throwing `Error` for another declaration's run         | `WrongRun`                                                                                                                 |
-| `Worker.*({ workflows, tasks })` with every child and task listed  | roots and implementations: `{ workflows, tasks, implementations }`                                                         |
-| `defineWorkflowsWorker({ workflows, tasks, ... })`                 | `+ implementations`                                                                                                        |
-| `PoolServices<Declarations, Pool>`, `Services<D>`                  | `PoolServices<ImplementationLayers, Pool>`, `ImplementationServices<L>`                                                    |
-| `ServedWorkflow`, `AnyWorkflow`, `AnyDurableWorkflow`              | `AnyWorkflowContract`, `AnyStaticWorkflow`, `AnyDynamicWorkflow`                                                           |
+| 0.19                                                               | 0.20                                                                                                                         |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `task({ name, ..., handler })`                                     | `const T = Task.make(name, { ... })` and `T.implement(handler)`                                                              |
+| `workflow({ name, ... }, function* (w) {...})`                     | `StaticWorkflow.make(name, { ..., uses, activities }, function* (w) {...})`, and `.implement(handlers)` if it has activities |
+| `w.task('step', T, { input })`, `w.workflow('step', W, opts)`      | `uses: { step: T }` and `w.step({ input })`                                                                                  |
+| `w.activity('step', { input, output, from, handler, ... })`        | `activities: { step: Activity.make({ input, output, ... }) }`, `w.step({ input: from })`, the handler to `.implement`        |
+| `w.mapTask('m', T, opts)`, `w.mapWorkflow('m', W, opts)`           | `uses: { m: T }` and `w.m.map(opts)`                                                                                         |
+| `p.task(T, opts)`, `p.workflow(W, opts)`, `p.activity({...})`      | `p.key(opts)`                                                                                                                |
+| `durable({ name, tasks, workflows, ... }, body)`                   | `DynamicWorkflow.make(name, { ..., uses, activities })` and `.implement(handlers, body)` or `.implement(body)`               |
+| `d.task('op', T, input, opts)`, `d.workflow('op', W, input, opts)` | `d.key(input, { name: 'op', ...opts })`; without `name`, the operation is named after the key                                |
+| `d.sleep(name, d)`, `d.now(name)`                                  | `Durable.sleep(name, d)`, `Durable.now(name)`                                                                                |
+| `Client.start(D, input)`, `Client.send(D, ...)`                    | `D.start(input)`, `D.send(...)`; the `Client` forms stay, `Client.send` for several revisions                                |
+| `Client.restart(runId, { definitions: [D] })`                      | `D.restart(runId)`; the `Client` form stays for several                                                                      |
+| watch, then `Client.get`, then `decodeRun`                         | `D.wait(runId)`, or `D.run(input)`                                                                                           |
+| `decodeRun` throwing `Error` for another declaration's run         | `WrongRun`                                                                                                                   |
+| `Worker.*({ workflows, tasks })` with every child and task listed  | roots and implementations: `{ workflows, tasks, implementations }`                                                           |
+| `defineWorkflowsWorker({ workflows, tasks, ... })`                 | `+ implementations`                                                                                                          |
+| `PoolServices<Declarations, Pool>`, `Services<D>`                  | `PoolServices<Implementations, Pool>`, `ImplementationServices<I>`                                                           |
+| `ServedWorkflow`, `AnyWorkflow`, `AnyDurableWorkflow`              | `AnyWorkflowContract`, `AnyStaticWorkflow`, `AnyDynamicWorkflow`                                                             |
 
 **Keeping runs in flight.** A run is pinned to the graph its definition
 saved, and a worker refuses to run one whose code saves another

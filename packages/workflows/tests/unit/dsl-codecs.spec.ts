@@ -49,7 +49,7 @@ function author() {
       })
 
   const Next = Task.make('next', { pool: 'test', input: When, output: When })
-  const NextLive = Next.toLayer(
+  const NextLive = Next.implement(
     logged('next', (at: Date) => new Date(at.getTime() + DAY)),
   )
   const Plain = Task.make('plain', {
@@ -57,7 +57,9 @@ function author() {
     input: Schema.Number,
     output: Schema.Number,
   })
-  const PlainLive = Plain.toLayer(logged('plain', (count: number) => count + 1))
+  const PlainLive = Plain.implement(
+    logged('plain', (count: number) => count + 1),
+  )
   const Tenfold = StaticWorkflow.make(
     'tenfold',
     {
@@ -70,7 +72,7 @@ function author() {
       return yield* w.times({ input: w.input })
     },
   )
-  const TenfoldLive = Tenfold.toLayer({
+  const TenfoldLive = Tenfold.implement({
     times: logged('tenfold', (count: number) => count * 10),
   })
 
@@ -138,7 +140,7 @@ function author() {
     },
   )
 
-  const FlowLive = Flow.toLayer({
+  const FlowLive = Flow.implement({
     double: logged('double', (count: number) => count * 2),
     text: logged('text', (count: number) => count + 1),
   })
@@ -315,7 +317,7 @@ describe('stored values', () => {
 describe('a value that cannot cross a boundary', () => {
   const text = { pool: 'test', input: Schema.String, output: Schema.String }
   const Echo = Task.make('echo', text)
-  const EchoLive = Echo.toLayer((input) => Effect.succeed(input))
+  const EchoLive = Echo.implement((input) => Effect.succeed(input))
   const echoing = { ...text, uses: { echo: Echo } }
 
   it('is refused before a caller starts a run with it', () => {
@@ -335,7 +337,7 @@ describe('a value that cannot cross a boundary', () => {
         // Any value fits its schema; a stored one must still be JSON.
         output: Schema.Any,
       })
-      const RawLive = Raw.toLayer(() => Effect.succeed({ when: day(1) }))
+      const RawLive = Raw.implement(() => Effect.succeed({ when: day(1) }))
       const Flow = StaticWorkflow.make(
         'flow',
         { ...text, uses: { raw: Raw } },
@@ -436,7 +438,7 @@ describe('a value that cannot cross a boundary', () => {
 describe('a map whose items are not a list', () => {
   const text = { pool: 'test', input: Schema.String, output: Schema.String }
   const Echo = Task.make('echo', text)
-  const EchoLive = Echo.toLayer((input) => Effect.succeed(input))
+  const EchoLive = Echo.implement((input) => Effect.succeed(input))
 
   it.effect('fails its step when the workflow is declared with schemas', () =>
     Effect.gen(function* () {

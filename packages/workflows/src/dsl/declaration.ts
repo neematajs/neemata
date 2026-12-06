@@ -67,7 +67,7 @@ export type ContractOptions<
  * What a task and a workflow contract share: what a run of it is called and
  * pinned to, how its values cross to storage, and what a start saves. A
  * contract holds no handler: clients import it to start and read runs, and
- * workers pair it with an implementation (`.toLayer`).
+ * workers pair it with an implementation (`.implement`).
  */
 export type Contract<
   Kind extends 'task' | 'workflow',

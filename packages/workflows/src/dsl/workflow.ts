@@ -17,10 +17,7 @@ import type {
   AnyWorkflowContract,
   HandlersServices,
 } from './durable.ts'
-import type {
-  AnyImplementation,
-  ImplementationLayer,
-} from './implementation.ts'
+import type { AnyImplementation, Implementation } from './implementation.ts'
 import type { ContractMethods } from './methods.ts'
 import type {
   AnyPlan,
@@ -37,7 +34,7 @@ import { describe } from '../graph/revision.ts'
 import { activityBoundaries, assertKeys } from './activity.ts'
 import { boundary } from './codec.ts'
 import { assertName, assertRevision, route } from './declaration.ts'
-import { implementationLayer } from './implementation.ts'
+import { implementation } from './implementation.ts'
 import { contractMethods } from './methods.ts'
 import { BUILDER_RESERVED, createBuilder, Plan, stepTargets } from './plan.ts'
 import { assertValue, INPUT, resolve } from './ref.ts'
@@ -46,7 +43,7 @@ import { execution } from './task.ts'
 /**
  * A static workflow: a fixed graph of steps, known before any run. Its
  * contract holds the graph, as the body built it, and what the steps read;
- * `.toLayer` gives the handlers of its activities. A workflow without
+ * `.implement` gives the handlers of its activities. A workflow without
  * activities needs no implementation.
  */
 export type StaticWorkflow<
@@ -61,9 +58,9 @@ export type StaticWorkflow<
   /** Checks a map of handlers against the activities, keeping its types. */
   readonly of: <H extends ActivityHandlers<A>>(handlers: H) => H
   /** Implements the workflow: the handlers of its activities. */
-  readonly toLayer: <H extends ActivityHandlers<A>>(
+  readonly implement: <H extends ActivityHandlers<A>>(
     handlers: H,
-  ) => ImplementationLayer<
+  ) => Implementation<
     StaticWorkflow<Name, Input, Output, A, U, Pool, Revision>,
     HandlersServices<H>
   >
@@ -326,7 +323,7 @@ function make<
     tasks,
     ...contractMethods<Input, Output>(() => contract),
     of: (handlers: ActivityHandlers<A>) => handlers,
-    toLayer: (handlers: ActivityHandlers<A>) => {
+    implement: (handlers: ActivityHandlers<A>) => {
       const executes: Record<string, Execute> = Object.create(null)
       for (const key of Object.keys(activities)) {
         const handler = (handlers as Record<string, unknown>)[key]
@@ -346,7 +343,7 @@ function make<
           )
         }
       }
-      return implementationLayer({ contract, programs: [programOf(executes)] })
+      return implementation({ contract, programs: [programOf(executes)] })
     },
   } as Self
   if (!hasActivities) {

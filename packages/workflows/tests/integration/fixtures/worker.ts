@@ -1,5 +1,5 @@
 import type {
-  AnyImplementationLayer,
+  AnyImplementation,
   AnyTask,
   AnyWorkflowContract,
 } from '@nmtjs/workflows'
@@ -64,7 +64,7 @@ const config: WorkerConfig = JSON.parse(process.env.WORKFLOWS_WORKER!)
 type Served = {
   readonly workflows: readonly AnyWorkflowContract[]
   readonly tasks: readonly AnyTask[]
-  readonly implementations: readonly AnyImplementationLayer[]
+  readonly implementations: readonly AnyImplementation[]
 }
 
 const sets = config.served.map((name): Served => {

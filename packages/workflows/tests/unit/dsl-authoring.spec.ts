@@ -41,7 +41,7 @@ function author() {
     input: Order,
     output: Invoice,
   })
-  const CreateInvoiceLive = CreateInvoice.toLayer(
+  const CreateInvoiceLive = CreateInvoice.implement(
     logged<InputOf<typeof CreateInvoice>, OutputOf<typeof CreateInvoice>>(
       'invoice',
       ({ id, cents }) => ({ id: `inv-${id}`, cents }),
@@ -54,7 +54,7 @@ function author() {
     retry: { attempts: 3 },
     timeout: '30s',
   })
-  const ChargeCardLive = ChargeCard.toLayer(
+  const ChargeCardLive = ChargeCard.implement(
     logged<InputOf<typeof ChargeCard>, OutputOf<typeof ChargeCard>>(
       'charge',
       ({ id }) => ({ id, paidBy: 'card' }),
@@ -65,7 +65,7 @@ function author() {
     input: Invoice,
     output: Approval,
   })
-  const RequestApprovalLive = RequestApproval.toLayer(
+  const RequestApprovalLive = RequestApproval.implement(
     logged<InputOf<typeof RequestApproval>, OutputOf<typeof RequestApproval>>(
       'approval',
       ({ id }) => ({ id, approver: 'finance' }),
@@ -76,7 +76,7 @@ function author() {
     input: Approval,
     output: Receipt,
   })
-  const RecordPaymentLive = RecordPayment.toLayer(
+  const RecordPaymentLive = RecordPayment.implement(
     logged<InputOf<typeof RecordPayment>, OutputOf<typeof RecordPayment>>(
       'record',
       ({ id, approver }) => ({ id, paidBy: approver }),
@@ -87,7 +87,7 @@ function author() {
     input: Notice,
     output: Schema.String,
   })
-  const NotifyLive = Notify.toLayer(
+  const NotifyLive = Notify.implement(
     logged<InputOf<typeof Notify>, OutputOf<typeof Notify>>(
       'notify',
       ({ to, paidBy }) => `${to}:${paidBy}`,
@@ -417,7 +417,7 @@ describe('workflow authoring', () => {
         input: Schema.String,
         output: Schema.String,
       })
-      const ShoutLive = Shout.toLayer((input) =>
+      const ShoutLive = Shout.implement((input) =>
         Effect.succeed(input.toUpperCase()),
       )
       const Join = Task.make('join', {
@@ -425,7 +425,7 @@ describe('workflow authoring', () => {
         input: Pair,
         output: Schema.String,
       })
-      const JoinLive = Join.toLayer(({ left, right }) =>
+      const JoinLive = Join.implement(({ left, right }) =>
         Effect.succeed(`${left}${right}`),
       )
       const Flow = StaticWorkflow.make(
@@ -502,7 +502,7 @@ describe('step policies and failures', () => {
     output: Schema.String,
   })
   const flaky = (attempts: { count: number }, failures: number) =>
-    Flaky.toLayer((input) =>
+    Flaky.implement((input) =>
       Effect.suspend(() =>
         ++attempts.count <= failures
           ? Effect.fail(new Error(`attempt ${attempts.count} failed`))
@@ -520,7 +520,7 @@ describe('step policies and failures', () => {
       input: Schema.String,
       output: Schema.String,
     })
-    const AfterLive = After.toLayer((input) =>
+    const AfterLive = After.implement((input) =>
       Effect.sync(() => {
         after.count++
         return input
@@ -592,7 +592,7 @@ describe('step policies and failures', () => {
         input: Schema.String,
         output: Schema.String,
       })
-      const EchoLive = Echo.toLayer((input) => Effect.succeed(`${input}!`))
+      const EchoLive = Echo.implement((input) => Effect.succeed(`${input}!`))
       const Twice = StaticWorkflow.make(
         'twice',
         {
@@ -631,7 +631,7 @@ describe('authoring misuse', () => {
     input: Schema.String,
     output: Schema.String,
   })
-  const EchoLive = Echo.toLayer((input) => Effect.succeed(input))
+  const EchoLive = Echo.implement((input) => Effect.succeed(input))
   const options = {
     pool: 'test',
     input: Schema.String,
@@ -686,7 +686,7 @@ describe('authoring misuse', () => {
             cases: (p) => ({ ['__proto__']: p.echo({ input: w.input }) }),
           })
         },
-      ).toLayer({
+      ).implement({
         echo: (input) => Effect.sync(() => `${input}:${++calls}`),
       }),
     ).toThrow('Workflow branch case key cannot be "__proto__": choice')

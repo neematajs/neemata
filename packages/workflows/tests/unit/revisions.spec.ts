@@ -7,7 +7,7 @@ import * as TestClock from 'effect/testing/TestClock'
 import type {
   AnyWorkflowContract,
   Definition,
-  ImplementationLayer,
+  Implementation,
   RevisionManifest,
   Snapshot,
 } from '../../src/index.ts'
@@ -30,7 +30,7 @@ const pool = 'test'
 /** What workers serve: roots, and the implementations of their closure. */
 type Served = {
   readonly workflows: readonly AnyWorkflowContract[]
-  readonly implementations: readonly ImplementationLayer<any, never>[]
+  readonly implementations: readonly Implementation<any, never>[]
 }
 
 /**
@@ -51,7 +51,7 @@ function deploy(prefix: string, revision?: string, title?: string) {
     revision,
     pool,
   })
-  const WorkLive = Work.toLayer(stamp('task'))
+  const WorkLive = Work.implement(stamp('task'))
   const Child = StaticWorkflow.make(
     `${prefix}.child`,
     {
@@ -65,7 +65,7 @@ function deploy(prefix: string, revision?: string, title?: string) {
       return yield* w.step({ input: w.input })
     },
   )
-  const ChildLive = Child.toLayer({ step: stamp('child') })
+  const ChildLive = Child.implement({ step: stamp('child') })
   const Parent = StaticWorkflow.make(
     `${prefix}.parent`,
     {
@@ -129,7 +129,7 @@ function deploy(prefix: string, revision?: string, title?: string) {
       })
     },
   )
-  const ParentLive = Parent.toLayer({
+  const ParentLive = Parent.implement({
     first: stamp('first'),
     inline: stamp('inline'),
   })
@@ -164,7 +164,7 @@ function reshape(prefix: string, revision?: string) {
       return Effect.map(first, (value) => [value])
     },
   )
-  const ParentLive = Parent.toLayer({
+  const ParentLive = Parent.implement({
     first: (input) =>
       Effect.sync(() => {
         seen.ran += 1
@@ -183,7 +183,7 @@ function bound(prefix: string, taskRevision: string) {
     input: text,
     output: text,
   })
-  const WorkLive = Work.toLayer((input) =>
+  const WorkLive = Work.implement((input) =>
     Effect.succeed(`${input}|${taskRevision}`),
   )
   const Parent = StaticWorkflow.make(
@@ -593,7 +593,7 @@ describe('saved definitions', () => {
         })
       },
     )
-    const FlowLive = Flow.toLayer({
+    const FlowLive = Flow.implement({
       exclaim: (input) => Effect.succeed(`${input}!`),
     })
     const { provide } = deployment()
@@ -795,7 +795,7 @@ describe('definition drift on a worker', () => {
             return w.input
           },
         )
-        const ChildLive = Child.toLayer(
+        const ChildLive = Child.implement(
           Object.fromEntries(
             steps.map((step) => [
               step,
@@ -1056,7 +1056,7 @@ describe('codecs', () => {
       })
 
     const Work = Task.make('amounts.task', { ...io, revision, pool })
-    const WorkLive = Work.toLayer(add(1))
+    const WorkLive = Work.implement(add(1))
     // Every node reads an earlier node's stored output, so each step crosses
     // the durable boundary in both directions.
     const Parent = StaticWorkflow.make(
@@ -1110,7 +1110,7 @@ describe('codecs', () => {
       },
     )
 
-    const ParentLive = Parent.toLayer({
+    const ParentLive = Parent.implement({
       first: add(10),
       routed: add(100),
       joined: add(1000),

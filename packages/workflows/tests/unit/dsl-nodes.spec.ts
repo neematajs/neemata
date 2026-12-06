@@ -64,7 +64,7 @@ function author() {
     input: Schema.String,
     output: Risk,
   })
-  const ScreenLive = Screen.toLayer(
+  const ScreenLive = Screen.implement(
     logged('screen', (_order: string) => 'low' as const),
   )
   const Reserve = Task.make('stock.reserve', {
@@ -72,7 +72,7 @@ function author() {
     input: Line,
     output: Reserved,
   })
-  const ReserveLive = Reserve.toLayer(
+  const ReserveLive = Reserve.implement(
     logged('reserve', ({ sku, quantity }: typeof Line.Type) => ({
       sku,
       bin: `bin-${quantity}`,
@@ -93,7 +93,7 @@ function author() {
       return yield* w.label({ input: w.input })
     },
   )
-  const ShipLive = Ship.toLayer({
+  const ShipLive = Ship.implement({
     label: logged('label', ({ order, sku }: typeof Parcel.Type) => ({
       sku,
       tracking: `${order}/${sku}`,
@@ -206,7 +206,7 @@ function author() {
       })
     },
   )
-  const RootLive = Root.toLayer({
+  const RootLive = Root.implement({
     units: logged('units', (lines: typeof Lines.Type) =>
       lines.reduce((sum, line) => sum + line.quantity, 0),
     ),
@@ -609,7 +609,7 @@ describe('parallel settlement', () => {
     const calls = { card: 0, stock: 0, audit: 0, after: 0 }
 
     const Stock = Task.make('stock', text)
-    const StockLive = Stock.toLayer((input) =>
+    const StockLive = Stock.implement((input) =>
       Effect.sync(() => {
         calls.stock++
         return `stock:${input}`
@@ -630,7 +630,7 @@ describe('parallel settlement', () => {
         return yield* w.record({ input: w.input })
       },
     )
-    const AuditLive = Audit.toLayer({
+    const AuditLive = Audit.implement({
       record: (input) =>
         Effect.sync(() => {
           calls.audit++
@@ -638,7 +638,7 @@ describe('parallel settlement', () => {
         }),
     })
     const After = Task.make('after', text)
-    const AfterLive = After.toLayer((input) =>
+    const AfterLive = After.implement((input) =>
       Effect.sync(() => {
         calls.after++
         return input
@@ -674,7 +674,7 @@ describe('parallel settlement', () => {
           })
         },
       )
-      const FlowLive = Flow.toLayer({
+      const FlowLive = Flow.implement({
         card: (input) =>
           Effect.suspend(() => {
             calls.card++
@@ -752,7 +752,7 @@ describe('parallel settlement', () => {
           return yield* w.step({ input: w.input, retry: { attempts: 2 } })
         },
       )
-      const FlowLive = Flow.toLayer({
+      const FlowLive = Flow.implement({
         step: (input) =>
           Effect.suspend(() =>
             ++attempts.count === 1
@@ -793,7 +793,7 @@ describe('maps', () => {
       input: Schema.NumberFromString,
       output: Schema.Number,
     })
-    const DoubleLive = Double.toLayer((value) =>
+    const DoubleLive = Double.implement((value) =>
       Effect.suspend(() => {
         calls.push(value)
         if (!flaky.includes(value) || failed.has(value)) {
@@ -841,7 +841,7 @@ describe('maps', () => {
         })
       },
     )
-    const FlowLive = Flow.toLayer({
+    const FlowLive = Flow.implement({
       collect: (values) => Effect.succeed({ values, runs: values.length }),
     })
     const engine = serve({
@@ -966,7 +966,7 @@ describe('maps', () => {
           return yield* w.upper({ input: w.input })
         },
       )
-      const ShoutLive = Shout.toLayer({
+      const ShoutLive = Shout.implement({
         upper: (input) => Effect.succeed(input.toUpperCase()),
       })
       const Flow = StaticWorkflow.make(
@@ -1021,7 +1021,7 @@ describe('maps', () => {
 
 describe('node misuse', () => {
   const Echo = Task.make('echo', text)
-  const EchoLive = Echo.toLayer((input) => Effect.succeed(input))
+  const EchoLive = Echo.implement((input) => Effect.succeed(input))
   const echoing = { ...text, uses: { echo: Echo } }
   const echo = { input: Schema.String, output: Schema.String }
   const handler = (input: string) => Effect.succeed(input)
@@ -1077,7 +1077,7 @@ describe('node misuse', () => {
           })
           return w.input
         },
-      ).toLayer({
+      ).implement({
         echo: (input) => Effect.sync(() => `${input}:${++calls}`),
       }),
     ).toThrow('Workflow parallel member key cannot be "__proto__": both')
@@ -1110,7 +1110,7 @@ describe('node misuse', () => {
     // The handler is the implementation's: it is refused where it is given.
     expect(() =>
       // @ts-expect-error An activity declares its handler.
-      Idle.toLayer({ only: undefined }),
+      Idle.implement({ only: undefined }),
     ).toThrow('Missing activity handler [idle.only]')
   })
 
@@ -1261,7 +1261,7 @@ describe('node misuse', () => {
         )
         return serve({
           workflows: [Flow],
-          implementations: [Flow.toLayer({ one: handler }), EchoLive],
+          implementations: [Flow.implement({ one: handler }), EchoLive],
         }).run(Flow, 'x')
       },
     },

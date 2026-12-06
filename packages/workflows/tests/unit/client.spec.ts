@@ -60,7 +60,7 @@ function declare(builders: { readonly throwing?: boolean } = {}) {
   } as const
 
   const Pay = Task.make('pay', { ...io, ...start })
-  const PayLive = Pay.toLayer(pay)
+  const PayLive = Pay.implement(pay)
   const Checkout = StaticWorkflow.make(
     'checkout',
     {
@@ -72,7 +72,7 @@ function declare(builders: { readonly throwing?: boolean } = {}) {
       return yield* w.pay({ input: w.input })
     },
   )
-  const CheckoutLive = Checkout.toLayer({ pay })
+  const CheckoutLive = Checkout.implement({ pay })
   const Plain = StaticWorkflow.make(
     'plain',
     { ...io, uses: { pay: Pay } },

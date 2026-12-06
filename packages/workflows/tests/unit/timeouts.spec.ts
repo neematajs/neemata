@@ -404,7 +404,7 @@ describe('a run whose code no worker holds', () => {
             return w.input
           },
         )
-        const live = Pinned.toLayer(
+        const live = Pinned.implement(
           Object.fromEntries(
             steps.map((step) => [
               step,

@@ -1,11 +1,9 @@
-import type * as Layer from 'effect/Layer'
 import type * as Scope from 'effect/Scope'
 
 import type { AnyContract } from '../dsl/declaration.ts'
 import type { AnyWorkflowContract } from '../dsl/durable.ts'
 import type {
   AnyImplementation,
-  AnyImplementationLayer,
   Implementation,
 } from '../dsl/implementation.ts'
 import type { AnySchedule } from '../dsl/schedule.ts'
@@ -24,17 +22,15 @@ import { registry } from '../program.ts'
  * implementations. Every child workflow and task a root can start is served
  * with it; a task started on its own is a root of its own.
  */
-export type Served<L extends AnyImplementationLayer = AnyImplementationLayer> =
-  {
-    readonly workflows?: readonly AnyWorkflowContract[]
-    readonly tasks?: readonly AnyTask[]
-    /**
-     * The layers the contracts' `.toLayer` made, as they are: one per
-     * contract that has handlers. A static workflow without activities needs
-     * none.
-     */
-    readonly implementations?: readonly L[]
-  }
+export type Served<L extends AnyImplementation = AnyImplementation> = {
+  readonly workflows?: readonly AnyWorkflowContract[]
+  readonly tasks?: readonly AnyTask[]
+  /**
+   * What the contracts' `.implement` returned: one per contract that has
+   * handlers. A static workflow without activities needs none.
+   */
+  readonly implementations?: readonly L[]
+}
 
 /**
  * What the handlers a pool runs require: a workflow's activities run on the
@@ -46,12 +42,10 @@ export type Served<L extends AnyImplementationLayer = AnyImplementationLayer> =
  * lasts for its attempt.
  */
 export type PoolServices<L, Pool extends string> =
-  L extends Layer.Layer<infer I, any, any>
-    ? I extends Implementation<infer C, infer R>
-      ? [Pool & C['pool']] extends [never]
-        ? never
-        : Exclude<R, Scope.Scope>
-      : never
+  L extends Implementation<infer C, infer R>
+    ? [Pool & C['pool']] extends [never]
+      ? never
+      : Exclude<R, Scope.Scope>
     : never
 
 /** The contracts of a deployment, from its roots: each once, roots first. */
@@ -164,7 +158,7 @@ export function verify(
   }
   if (missing.size > 0) {
     throw new Error(
-      `Contracts [${listed(missing)}] have no implementation: give the layer their \`.toLayer\` makes`,
+      `Contracts [${listed(missing)}] have no implementation: give what their \`.implement\` returns`,
     )
   }
   if (copies.size > 0) {

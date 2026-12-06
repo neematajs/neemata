@@ -58,7 +58,7 @@ for (const target of targets) {
               return yield* w.after({ input: held })
             },
           )
-          const FlowLive = Flow.toLayer({
+          const FlowLive = Flow.implement({
             hold: (input) =>
               Effect.gen(function* () {
                 calls.hold += 1

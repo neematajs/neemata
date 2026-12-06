@@ -65,7 +65,7 @@ in the host runner, without loading application declarations, and returns
 
 ## Workflows: worker definition and resource ownership
 
-`defineWorkflowsWorker<const L extends AnyImplementationLayer = never>`
+`defineWorkflowsWorker<const L extends AnyImplementation = never>`
 takes `{ workflows?, tasks?, implementations?, schedules?, store, layer? }`
 and returns `defineEffectWorker(...)` from `@nmtjs/effect/neem/worker`, so
 it is a marked `NeemRuntimeWorker<WorkerData, undefined>` loaded inside each
@@ -78,9 +78,9 @@ thread.
   implementation carries, whatever pool runs it; it is optional only when
   there are none, and is built only in execution threads.
 - `workflows` and `tasks` are roots: every child workflow and task they can
-  start is served with them. `implementations` are the layers the contracts'
-  `.toLayer` made; each thread takes the programs of its role and pool from
-  them.
+  start is served with them. `implementations` are what the contracts'
+  `.implement` returned; each thread takes the programs of its role and pool
+  from them.
 - Before acquiring anything, the thread deduplicates roots and
   implementations and runs `Worker.verify` with the planned `pools` and the
   schedules: a contract a root or schedule can start without an

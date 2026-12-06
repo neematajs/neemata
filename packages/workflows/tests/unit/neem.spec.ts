@@ -329,7 +329,7 @@ describe('a workflows worker', () => {
   it('reconciles and fires the schedules it is given, in its coordinator', async () => {
     const { store, run } = shared()
     const Tick = Task.make('neem.tick', io)
-    const TickLive = Tick.toLayer((text) => Effect.succeed(`${text}!`))
+    const TickLive = Tick.implement((text) => Effect.succeed(`${text}!`))
     const worker = defineWorkflowsWorker({
       tasks: [Tick],
       implementations: [TickLive],
@@ -430,7 +430,7 @@ describe('a workflows worker', () => {
     const { store } = shared()
     const echo = () => {
       const Echo = Task.make('neem.echo', io)
-      return { Echo, EchoLive: Echo.toLayer((text) => Effect.succeed(text)) }
+      return { Echo, EchoLive: Echo.implement((text) => Effect.succeed(text)) }
     }
     const { Echo, EchoLive } = echo()
 
@@ -502,7 +502,7 @@ describe('a workflows worker', () => {
     const { store, released, run, inspect } = shared()
     const events: string[] = []
     const Wait = Task.make('neem.wait', io)
-    const WaitLive = Wait.toLayer(() =>
+    const WaitLive = Wait.implement(() =>
       Effect.sync(() => events.push('started')).pipe(
         Effect.andThen(Effect.never),
         Effect.onInterrupt(() => Effect.sync(() => events.push('interrupted'))),
@@ -538,7 +538,9 @@ describe('a workflows worker', () => {
     const { store, released, run } = shared()
     const withdrawn = vi.fn()
     const Stuck = Task.make('neem.stuck', { ...io, timeout: '20ms' })
-    const StuckLive = Stuck.toLayer(() => Effect.uninterruptible(Effect.never))
+    const StuckLive = Stuck.implement(() =>
+      Effect.uninterruptible(Effect.never),
+    )
     const runtime = await thread(
       defineWorkflowsWorker({
         tasks: [Stuck],
@@ -567,7 +569,7 @@ describe('a workflows worker', () => {
     const withdrawn = vi.fn()
     let started = false
     const Stuck = Task.make('neem.stuck', io)
-    const StuckLive = Stuck.toLayer(() =>
+    const StuckLive = Stuck.implement(() =>
       Effect.uninterruptible(
         Effect.andThen(
           Effect.sync(() => (started = true)),
@@ -650,7 +652,7 @@ describe('a workflows worker', () => {
     const { calls, logger: log } = logger()
     const failure = new Error('disk full')
     const Report = Task.make('neem.report', io)
-    const ReportLive = Report.toLayer((text) =>
+    const ReportLive = Report.implement((text) =>
       Effect.gen(function* () {
         yield* Effect.logWarning('low', { free: 3 }).pipe(
           Effect.annotateLogs({ volume: text }),
@@ -696,10 +698,10 @@ describe('what a worker definition must provide', () => {
   const store = () => InMemory.layer()
 
   const Plain = Task.make('neem.plain', io)
-  const PlainLive = Plain.toLayer((text) => Effect.succeed(text))
+  const PlainLive = Plain.implement((text) => Effect.succeed(text))
   // Starting a run from a handler takes the store the worker already has.
   const Chained = Task.make('neem.chained', io)
-  const ChainedLive = Chained.toLayer((text) =>
+  const ChainedLive = Chained.implement((text) =>
     Effect.as(Client.start(Plain, text), text),
   )
   const Mailed = StaticWorkflow.make(
@@ -715,7 +717,7 @@ describe('what a worker definition must provide', () => {
       return yield* w.send({ input: w.input })
     },
   )
-  const MailedLive = Mailed.toLayer({
+  const MailedLive = Mailed.implement({
     send: (to) => Effect.flatMap(Mailer, (mailer) => mailer.send(to)),
   })
   const billingAndMail = {
@@ -781,7 +783,7 @@ describe('what a worker definition must provide', () => {
     // A handler's scope is its attempt's, which the worker gives it: a
     // handler that acquires a resource asks no layer for one.
     const Scoped = Task.make('neem.scoped', io)
-    const ScopedLive = Scoped.toLayer((text) =>
+    const ScopedLive = Scoped.implement((text) =>
       Effect.acquireRelease(Effect.succeed(text), () => Effect.void),
     )
     defineWorkflowsWorker({

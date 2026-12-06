@@ -77,8 +77,8 @@ const Welcome = StaticWorkflow.make(
 )
 
 // The handlers, apart from the contracts: only workers import these.
-const GreetLive = Greet.toLayer((name) => Effect.succeed(`Hello, ${name}`))
-const WelcomeLive = Welcome.toLayer({
+const GreetLive = Greet.implement((name) => Effect.succeed(`Hello, ${name}`))
+const WelcomeLive = Welcome.implement({
   measure: (text) => Effect.succeed(text.length),
 })
 
@@ -130,7 +130,7 @@ const Charge = Task.make('charge', {
   },
 })
 
-const ChargeLive = Charge.toLayer((order, attempt) =>
+const ChargeLive = Charge.implement((order, attempt) =>
   Effect.gen(function* () {
     const gateway = yield* Gateway
     // The same key for every attempt of this work, so the gateway charges
@@ -161,7 +161,7 @@ const Reply = Task.make('reply', {
   timeout: '2m',
 })
 
-const ReplyLive = Reply.toLayer((prompt, attempt) =>
+const ReplyLive = Reply.implement((prompt, attempt) =>
   Effect.flatMap(Replies, (replies) =>
     replies.write(attempt.idempotencyKey, prompt).pipe(
       Effect.onInterrupt(() =>
@@ -319,7 +319,7 @@ const Document = DynamicWorkflow.make('docs.document', {
   },
 })
 
-const DocumentLive = Document.toLayer(
+const DocumentLive = Document.implement(
   { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
   Document.body(function* ({ sections }, d) {
     const drafts: string[] = []
@@ -335,7 +335,7 @@ const DocumentLive = Document.toLayer(
   }),
 )
 
-const DraftSectionLive = DraftSection.toLayer(({ id, hard }) =>
+const DraftSectionLive = DraftSection.implement(({ id, hard }) =>
   Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 )
 // #endregion
@@ -361,7 +361,7 @@ const Review = DynamicWorkflow.make('docs.review', {
   unique: { key: ({ id }) => ['review', id], behavior: 'join' },
 })
 
-const ReviewLive = Review.toLayer(({ sections }, d) =>
+const ReviewLive = Review.implement(({ sections }, d) =>
   Effect.forEach(sections, (section) =>
     Effect.gen(function* () {
       // Opened together: a verdict sent as soon as the section is out
@@ -503,7 +503,7 @@ describe('the durable workflow example', () => {
 
 const reviewed = {
   workflows: [Review],
-  implementations: [ReviewLive, Publish.toLayer(() => Effect.void)],
+  implementations: [ReviewLive, Publish.implement(() => Effect.void)],
 }
 
 describe('the durable inputs example', () => {
@@ -599,7 +599,7 @@ describe('the instrumentation example', () => {
       input: Schema.String,
       output: Schema.String,
     })
-    const TracedLive = Traced.toLayer((input) =>
+    const TracedLive = Traced.implement((input) =>
       Effect.as(
         Effect.flatMap(Effect.currentSpan, (span) =>
           Effect.sync(() => seen.push(span)),

@@ -2,10 +2,9 @@ import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import * as Layer from 'effect/Layer'
 
 import type {
-  AnyImplementationLayer,
+  AnyImplementation,
   AnyStaticWorkflow,
   AnyTask,
   AnyWorkflowContract,
@@ -15,7 +14,6 @@ import type { RunRecords } from '../src/model.ts'
 import type { StartInput } from '../src/plan/start.ts'
 import type { Program, Registry } from '../src/program.ts'
 import type { PoolServices, Served } from '../src/worker/serve.ts'
-import { implementationOf } from '../src/dsl/implementation.ts'
 import { begin, coordinate, settle, start } from '../src/engine.ts'
 import { makeInMemoryStore } from '../src/memory.ts'
 import { isTerminal, storedError } from '../src/model.ts'
@@ -39,7 +37,7 @@ type ContextOf<R> = [R] extends [never]
  * would: checked with `verify`, then run by the programs their
  * implementations give, handlers provided with `context`.
  */
-export function serve<const L extends AnyImplementationLayer = never>(
+export function serve<const L extends AnyImplementation = never>(
   served: Served<L>,
   ...[context]: ContextOf<PoolServices<L, string>>
 ) {
@@ -60,11 +58,9 @@ export function servePrograms<R = never>(
  * the one a static workflow without activities carries.
  */
 export function programOf(
-  source: AnyImplementationLayer | AnyStaticWorkflow,
+  source: AnyImplementation | AnyStaticWorkflow,
 ): Program {
-  const implementation = Layer.isLayer(source)
-    ? implementationOf(source)
-    : (source as AnyStaticWorkflow).builtIn
+  const implementation = 'programs' in source ? source : source.builtIn
   const [program, ...rest] = implementation?.programs ?? []
   if (!program || rest.length > 0) {
     throw new Error('Expected exactly one program')

@@ -85,7 +85,7 @@ export const Increment = Task.make('bench.increment', {
   output: Count,
 })
 
-export const IncrementLive = Increment.toLayer(step)
+export const IncrementLive = Increment.implement(step)
 
 export const Sequential = StaticWorkflow.make(
   'bench.sequential',
@@ -200,9 +200,9 @@ export const served = {
   workflows: [Sequential, Tasks, Parallel, MapTask, Child, Children],
   tasks: [Increment],
   implementations: [
-    Sequential.toLayer(handlers),
-    Parallel.toLayer(handlers),
-    Child.toLayer(handlers),
+    Sequential.implement(handlers),
+    Parallel.implement(handlers),
+    Child.implement(handlers),
     IncrementLive,
   ],
 }

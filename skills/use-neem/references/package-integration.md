@@ -60,7 +60,7 @@ threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`.
 - `workflows` / `tasks` are the roots, as contract arrays: every child
   workflow and task a root can start is served with it, so a task is listed
   only when runs of it are started on their own.
-- `implementations` are the layers the contracts' `.toLayer` made, one per
+- `implementations` are what the contracts' `.implement` returned, one per
   contract with handlers. A root or implementation listed twice counts once.
 - `schedules` is the deployment's complete list. Coordinators reconcile the
   stored schedules to it, removing any other; omitted, they are left alone.
@@ -94,7 +94,9 @@ const Normalize = Task.make('normalize', {
 })
 
 // The handler: only the worker imports it.
-const NormalizeLive = Normalize.toLayer((input) => Effect.succeed(input.trim()))
+const NormalizeLive = Normalize.implement((input) =>
+  Effect.succeed(input.trim()),
+)
 
 export default defineWorkflowsWorker({
   tasks: [Normalize],

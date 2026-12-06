@@ -78,11 +78,11 @@ for (const target of targets) {
         Effect.gen(function* () {
           const release = yield* Deferred.make<void>()
           const Stamp = Task.make('keep.stamp', { ...text, ...versioned })
-          const StampLive = Stamp.toLayer((input) =>
+          const StampLive = Stamp.implement((input) =>
             Effect.succeed(`${input}!`),
           )
           const Broken = Task.make('keep.broken', { ...text, ...versioned })
-          const BrokenLive = Broken.toLayer((input) =>
+          const BrokenLive = Broken.implement((input) =>
             Effect.fail(new Error(`no ${input}`)),
           )
           const Child = StaticWorkflow.make(
@@ -105,7 +105,7 @@ for (const target of targets) {
               return yield* w.child({ input: first })
             },
           )
-          const QuickLive = Quick.toLayer({
+          const QuickLive = Quick.implement({
             first: (input) => Effect.succeed(input),
           })
           const Lingering = StaticWorkflow.make(
@@ -119,7 +119,7 @@ for (const target of targets) {
               return yield* w.wait({ input: w.input })
             },
           )
-          const LingeringLive = Lingering.toLayer({
+          const LingeringLive = Lingering.implement({
             wait: (input) => Effect.as(Deferred.await(release), input),
           })
           const Detaching = StaticWorkflow.make(

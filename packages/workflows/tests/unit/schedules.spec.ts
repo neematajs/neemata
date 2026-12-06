@@ -58,7 +58,7 @@ const report = (
   )
 }
 const Report = report()
-const ReportLive = Report.toLayer({
+const ReportLive = Report.implement({
   write: ({ scenario }) => Effect.succeed(`${scenario}@${undefined}`),
 })
 

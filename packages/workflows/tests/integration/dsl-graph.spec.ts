@@ -86,8 +86,8 @@ function declare(revision?: string, labels: Labels = {}) {
     task: embed,
     child,
     parent,
-    taskLive: embed.toLayer(handler),
-    parentLive: parent.toLayer({ load: handler, inline: handler }),
+    taskLive: embed.implement(handler),
+    parentLive: parent.implement({ load: handler, inline: handler }),
   }
 }
 

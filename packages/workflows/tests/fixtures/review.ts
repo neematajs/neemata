@@ -17,7 +17,7 @@ export const Draft = Task.make('durable.draft', {
   output: Schema.Struct({ text: Schema.String, ok: Schema.Boolean }),
 })
 
-export const DraftLive = Draft.toLayer(({ id, hard }) =>
+export const DraftLive = Draft.implement(({ id, hard }) =>
   Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 )
 
@@ -37,7 +37,7 @@ export const Fix = StaticWorkflow.make(
   },
 )
 
-export const FixLive = Fix.toLayer({
+export const FixLive = Fix.implement({
   fix: (id) => Effect.succeed(`fixed ${id}`),
 })
 
@@ -53,7 +53,7 @@ export const Review = DynamicWorkflow.make('durable.review', {
   uses: { draft: Draft, fix: Fix },
 })
 
-export const ReviewLive = Review.toLayer(
+export const ReviewLive = Review.implement(
   Review.body(function* ({ steps }, d) {
     const notes: string[] = []
     // Steps come from the run's input; a step's outcome decides what follows.
@@ -77,7 +77,7 @@ export const Approval = DynamicWorkflow.make('durable.approval', {
   inputs: { decision: Schema.Boolean },
 })
 
-export const ApprovalLive = Approval.toLayer((subject, d) =>
+export const ApprovalLive = Approval.implement((subject, d) =>
   Effect.map(d.input('decision', subject), (approved) =>
     approved ? `${subject} approved` : `${subject} rejected`,
   ),

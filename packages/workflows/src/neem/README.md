@@ -36,7 +36,7 @@ import { defineWorkflowsWorker } from '@nmtjs/workflows/neem/worker'
 export default defineWorkflowsWorker({
   // The roots; every child workflow and task they start is served with them.
   workflows: [Billing],
-  // The layers their contracts' `.toLayer` made.
+  // What their contracts' `.implement` returned.
   implementations: BillingLive,
   schedules: [NightlyBilling],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
@@ -76,10 +76,9 @@ names the role and the pool, `ctx.logger` is the worker's logger.
   thread makes the stored schedules these as it starts, removing any other,
   and fires those that are due. Omitted, schedules are left alone.
 - `workflows` and `tasks` are the roots: a task is listed only when runs of
-  it are started on their own. `implementations` are the layers the
-  contracts' `.toLayer` made, as they are; every thread takes the programs
-  of its role and pool from them, and none of them requires a service to
-  build.
+  it are started on their own. `implementations` are what the contracts'
+  `.implement` returned; every thread takes the programs of its role and
+  pool from them.
 - `layer` provides what the handlers require, and the type of the definition
   requires it to provide all of it: the services every implementation
   carries, whatever pool runs it. It may use the store, as handlers may. It

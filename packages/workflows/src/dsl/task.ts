@@ -9,17 +9,17 @@ import type {
   Handler,
   HandlerServices,
 } from './declaration.ts'
-import type { ImplementationLayer } from './implementation.ts'
+import type { Implementation } from './implementation.ts'
 import type { ContractMethods } from './methods.ts'
 import { describe } from '../graph/revision.ts'
 import { boundary } from './codec.ts'
 import { assertName, assertRevision, route } from './declaration.ts'
-import { implementationLayer } from './implementation.ts'
+import { implementation } from './implementation.ts'
 import { contractMethods } from './methods.ts'
 
 /**
  * A task: a handler that runs as a run of its own, declared without the
- * handler. `.toLayer(handler)` implements it for a worker.
+ * handler. `.implement(handler)` implements it for a worker.
  */
 export type Task<
   Name extends string = string,
@@ -29,9 +29,9 @@ export type Task<
   Revision extends string | undefined = string | undefined,
 > = TaskShape<Name, Input, Output, Pool, Revision> & {
   /** Implements the task: its handler, whose services a worker provides. */
-  readonly toLayer: <H extends Handler<any, Input, Output>>(
+  readonly implement: <H extends Handler<any, Input, Output>>(
     handler: H,
-  ) => ImplementationLayer<
+  ) => Implementation<
     Task<Name, Input, Output, Pool, Revision>,
     HandlerServices<H>
   >
@@ -49,8 +49,8 @@ type TaskShape<
     readonly retry?: RetryPolicy
   }
 
-// Without `toLayer`: a layer is contravariant in what it provides, so no
-// task's `toLayer` is one of any other task's.
+// A task of any types, as a list of contracts holds one: what it is,
+// without `implement`, which only the task's own type needs.
 export type AnyTask = TaskShape<any, any, any, any, any>
 
 /**
@@ -125,8 +125,8 @@ export function taskContract<
     output,
     definition: describe({ ...declared, name, kind: 'task' }),
     ...contractMethods<Input, Output>(() => contract),
-    toLayer: (handler) =>
-      implementationLayer({
+    implement: (handler) =>
+      implementation({
         contract,
         programs: [taskProgram(contract, handler)],
       }),

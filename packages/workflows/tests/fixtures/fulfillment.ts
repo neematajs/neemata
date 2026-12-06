@@ -42,7 +42,7 @@ export const Screen = Task.make('fulfillment.screen', {
   output: Risk,
 })
 
-export const ScreenLive = Screen.toLayer((order) =>
+export const ScreenLive = Screen.implement((order) =>
   Effect.succeed(order.startsWith('x') ? 'high' : 'low'),
 )
 
@@ -52,7 +52,7 @@ export const Reserve = Task.make('fulfillment.reserve', {
   output: Reserved,
 })
 
-export const ReserveLive = Reserve.toLayer(({ sku, quantity }) =>
+export const ReserveLive = Reserve.implement(({ sku, quantity }) =>
   Effect.succeed({ sku, bin: `bin-${quantity}` }),
 )
 
@@ -77,7 +77,7 @@ export const Ship = StaticWorkflow.make(
   },
 )
 
-export const ShipLive = Ship.toLayer({
+export const ShipLive = Ship.implement({
   label: ({ order, sku }) =>
     Effect.gen(function* () {
       const carriers = yield* Carriers
@@ -149,7 +149,7 @@ export const Fulfillment = StaticWorkflow.make(
   },
 )
 
-export const FulfillmentLive = Fulfillment.toLayer({
+export const FulfillmentLive = Fulfillment.implement({
   units: (lines) =>
     Effect.succeed(lines.reduce((sum, line) => sum + line.quantity, 0)),
   gift: (order) => Effect.succeed(`gift receipt for ${order}`),

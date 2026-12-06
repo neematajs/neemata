@@ -82,7 +82,7 @@ describe('durable workflows', () => {
       output: Schema.Array(Schema.String),
       uses: { draft: Draft },
     })
-    const BothLive = Both.toLayer((_, d) =>
+    const BothLive = Both.implement((_, d) =>
       Effect.all(
         [
           d.draft({ id: 'l', hard: false }, { name: 'left' }),
@@ -126,7 +126,7 @@ describe('durable workflows', () => {
           after: Schema.Number,
         }),
       })
-      const WaitLive = Wait.toLayer(() =>
+      const WaitLive = Wait.implement(() =>
         Effect.gen(function* () {
           const before = yield* Durable.now('before')
           yield* Durable.sleep('pause', '1h')
@@ -162,7 +162,7 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.String,
     })
-    const FlakyLive = Flaky.toLayer(() =>
+    const FlakyLive = Flaky.implement(() =>
       Effect.fail(new Error('provider down')),
     )
     const Recover = DynamicWorkflow.make('durable.recover', {
@@ -172,7 +172,7 @@ describe('durable workflows', () => {
       output: Schema.String,
       uses: { call: Flaky },
     })
-    const RecoverLive = Recover.toLayer((_, d) =>
+    const RecoverLive = Recover.implement((_, d) =>
       d
         .call(undefined, { onFailure: 'fail' })
         .pipe(
@@ -189,7 +189,7 @@ describe('durable workflows', () => {
       uses: { call: Flaky },
       onFailure: 'fail',
     })
-    const UnhandledLive = Unhandled.toLayer((_, d) => d.call(undefined))
+    const UnhandledLive = Unhandled.implement((_, d) => d.call(undefined))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -222,7 +222,7 @@ describe('durable workflows', () => {
       uses: { draft: Draft },
     })
     // Without a name of its own, each call is named after its key: `draft`.
-    const TwiceLive = Twice.toLayer((_, d) =>
+    const TwiceLive = Twice.implement((_, d) =>
       Effect.gen(function* () {
         for (const id of ['a', 'b']) {
           yield* d.draft({ id, hard: false })
@@ -254,11 +254,11 @@ describe('durable workflows', () => {
         output: Schema.String,
         uses: { draft: Draft },
       })
-      const Before = Changed.toLayer((_, d) =>
+      const Before = Changed.implement((_, d) =>
         Effect.map(d.draft({ id: 'old', hard: false }), ({ text }) => text),
       )
       // The same revision deployed again with a body that asks otherwise.
-      const After = Changed.toLayer((_, d) =>
+      const After = Changed.implement((_, d) =>
         Effect.map(d.draft({ id: 'new', hard: false }), ({ text }) => text),
       )
       const { provide } = deployment()
@@ -286,7 +286,7 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Void,
     })
-    const WaitingLive = Waiting.toLayer(() =>
+    const WaitingLive = Waiting.implement(() =>
       Effect.promise(() => new Promise<void>(() => {})),
     )
     const { provide } = deployment()
@@ -308,14 +308,14 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Void,
     })
-    const SlowLive = Slow.toLayer(() => Effect.never)
+    const SlowLive = Slow.implement(() => Effect.never)
     const Broken = Task.make('durable.broken', {
       revision: 'v1',
       pool: 'default',
       input: Schema.Void,
       output: Schema.Void,
     })
-    const BrokenLive = Broken.toLayer(() => Effect.fail(new Error('broken')))
+    const BrokenLive = Broken.implement(() => Effect.fail(new Error('broken')))
     const Race = DynamicWorkflow.make('durable.race', {
       revision: 'v1',
       pool: 'default',
@@ -324,7 +324,7 @@ describe('durable workflows', () => {
       uses: { slow: Slow, broken: Broken },
       onFailure: 'fail',
     })
-    const RaceLive = Race.toLayer((_, d) =>
+    const RaceLive = Race.implement((_, d) =>
       Effect.asVoid(
         Effect.all([d.slow(undefined), d.broken(undefined)], {
           concurrency: 'unbounded',
@@ -358,7 +358,7 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Void,
     })
-    const SleeperLive = Sleeper.toLayer(() => Durable.sleep('long', '7d'))
+    const SleeperLive = Sleeper.implement(() => Durable.sleep('long', '7d'))
     const served = { workflows: [Sleeper], implementations: [SleeperLive] }
     const { provide } = deployment()
     return provide(
@@ -406,13 +406,13 @@ describe('durable workflows', () => {
     })
 
     expect(() =>
-      Typed.toLayer((_, d) =>
+      Typed.implement((_, d) =>
         // @ts-expect-error a task the declaration does not say it uses
         d.other(undefined),
       ),
     ).not.toThrow()
     expect(() =>
-      Typed.toLayer(
+      Typed.implement(
         // @ts-expect-error a body requires nothing but `Durable`
         () => Effect.flatMap(Mailer, ({ send }) => send),
       ),
@@ -426,7 +426,7 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Number,
     })
-    const ClocksLive = Clocks.toLayer(() =>
+    const ClocksLive = Clocks.implement(() =>
       Effect.gen(function* () {
         let count = 0
         for (let index = 0; index < 150; index++) {
@@ -456,7 +456,7 @@ describe('durable workflows', () => {
       output: Schema.Void,
       uses: { draft: Draft },
     })
-    const GuardedLive = Guarded.toLayer((_, d) =>
+    const GuardedLive = Guarded.implement((_, d) =>
       d
         .draft({ id: 'main', hard: false }, { name: 'main' })
         .pipe(
@@ -537,7 +537,7 @@ describe('durable workflows', () => {
         input: Schema.Void,
         output: Schema.Void,
       })
-      const EarlyLive = Early.toLayer(() =>
+      const EarlyLive = Early.implement(() =>
         Effect.fail(new Error('refused at once')),
       )
       const { provide } = deployment()
@@ -563,7 +563,7 @@ describe('durable workflows', () => {
         output: Schema.Void,
         uses: { draft: Draft },
       })
-      const StuckLive = Stuck.toLayer((_, d) =>
+      const StuckLive = Stuck.implement((_, d) =>
         Effect.never.pipe(
           Effect.ensuring(
             Effect.orDie(

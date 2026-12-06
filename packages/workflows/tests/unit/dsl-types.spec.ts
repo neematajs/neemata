@@ -23,7 +23,7 @@ const Double = Task.make('double', {
 })
 
 // The handler is typed by the task's schemas alone.
-Double.toLayer((input) => {
+Double.implement((input) => {
   expectTypeOf(input).toEqualTypeOf<number>()
   return Effect.succeed({ value: input * 2 })
 })
@@ -82,7 +82,7 @@ it('rejects handlers, step inputs and results that do not fit the schemas', () =
     pool: 'test',
     input: Schema.Number,
     output: Schema.Number,
-  }).toLayer(
+  }).implement(
     // @ts-expect-error The handler must produce the output schema's type.
     (input) => Effect.succeed(String(input)),
   )
@@ -306,9 +306,8 @@ it('requires the worker to provide the services of every reachable task', () => 
     ImplementationServices<(typeof BillingLive)[number]>
   >().toEqualTypeOf<Payments>()
   // No workflow of the example has an activity of its own.
-  expectTypeOf<
-    ImplementationServices<ReturnType<typeof Billing.toLayer>>
-  >().toEqualTypeOf<never>()
+  const billing = Billing.implement({})
+  expectTypeOf<ImplementationServices<typeof billing>>().toEqualTypeOf<never>()
   expectTypeOf<
     PoolServices<(typeof BillingLive)[number], string>
   >().toEqualTypeOf<Payments>()

@@ -193,7 +193,7 @@ for (const target of targets) {
                 return item.toUpperCase()
               })
             const Item = Task.make('map.item', { ...text, pool: 'p' })
-            const ItemLive = Item.toLayer(hold)
+            const ItemLive = Item.implement(hold)
             const Child = StaticWorkflow.make(
               'map.child',
               { ...text, pool: 'p', activities: { work: Activity.make(text) } },
@@ -201,7 +201,7 @@ for (const target of targets) {
                 return yield* w.work({ input: w.input })
               },
             )
-            const ChildLive = Child.toLayer({ work: hold })
+            const ChildLive = Child.implement({ work: hold })
             const options = {
               item: Schema.String,
               items: Effect.map(Effect.succeed(total), (count) =>
@@ -305,7 +305,7 @@ for (const target of targets) {
             pool: 'p',
             retry: { attempts: 4, backoff: 'exponential', delay: '200ms' },
           })
-          const FlakyLive = Flaky.toLayer(failing(4))
+          const FlakyLive = Flaky.implement(failing(4))
           const Retried = StaticWorkflow.make(
             'retry.flow',
             {
@@ -324,13 +324,13 @@ for (const target of targets) {
               return yield* w.flaky({ input: steady })
             },
           )
-          const RetriedLive = Retried.toLayer({ steady: failing(3) })
+          const RetriedLive = Retried.implement({ steady: failing(3) })
           const Hopeless = Task.make('retry.hopeless', {
             ...text,
             pool: 'p',
             retry: { attempts: 2, delay: '100ms' },
           })
-          const HopelessLive = Hopeless.toLayer(
+          const HopelessLive = Hopeless.implement(
             failing(Number.POSITIVE_INFINITY),
           )
           const served = {
@@ -426,7 +426,7 @@ for (const target of targets) {
               return yield* w.slow({ input: w.input })
             },
           )
-          const SlowLive = Slow.toLayer({
+          const SlowLive = Slow.implement({
             slow: (input, attempt) =>
               Effect.gen(function* () {
                 // The scope of an attempt ends with it, however it ends.
@@ -490,7 +490,7 @@ for (const target of targets) {
               return yield* w.endless({ input: w.input })
             },
           )
-          const LimitedLive = Limited.toLayer({
+          const LimitedLive = Limited.implement({
             endless: () =>
               Effect.onInterrupt(Effect.never, () =>
                 Deferred.succeed(interrupted, undefined),
@@ -540,7 +540,7 @@ for (const target of targets) {
             pool: 'p',
             retry: { attempts: 3 },
           })
-          const EndlessLive = Endless.toLayer(() => endless('task'))
+          const EndlessLive = Endless.implement(() => endless('task'))
           const Child = StaticWorkflow.make(
             'cancel.child',
             {
@@ -556,7 +556,7 @@ for (const target of targets) {
               return yield* w.never({ input: slow })
             },
           )
-          const ChildLive = Child.toLayer({ slow: () => endless('activity') })
+          const ChildLive = Child.implement({ slow: () => endless('activity') })
           const Detached = StaticWorkflow.make(
             'cancel.detached',
             { ...text, pool: 'p', activities: { work: Activity.make(text) } },
@@ -564,7 +564,7 @@ for (const target of targets) {
               return yield* w.work({ input: w.input })
             },
           )
-          const DetachedLive = Detached.toLayer({
+          const DetachedLive = Detached.implement({
             work: (input) =>
               Effect.suspend(() => {
                 started.detached += 1
@@ -680,7 +680,7 @@ for (const target of targets) {
               return yield* w.block({ input: w.input })
             },
           )
-          const LeafLive = Leaf.toLayer({
+          const LeafLive = Leaf.implement({
             block: () =>
               Deferred.succeed(running, undefined).pipe(
                 Effect.andThen(Effect.never),
@@ -762,7 +762,7 @@ for (const target of targets) {
               return yield* w.stubborn({ input: w.input })
             },
           )
-          const LateLive = Late.toLayer({
+          const LateLive = Late.implement({
             // It does not yield to interruption, and ends when it will.
             stubborn: (input) =>
               Effect.uninterruptible(
@@ -815,7 +815,7 @@ for (const target of targets) {
               return yield* w.hold({ input: w.input })
             },
           )
-          const HeldLive = Held.toLayer({
+          const HeldLive = Held.implement({
             hold: () =>
               Deferred.succeed(running, undefined).pipe(
                 Effect.andThen(Effect.never),
@@ -858,7 +858,7 @@ for (const target of targets) {
               return yield* w.long({ input: w.input })
             },
           )
-          const LongLive = Long.toLayer({
+          const LongLive = Long.implement({
             long: (input) =>
               Effect.suspend(() => {
                 calls += 1
@@ -901,7 +901,7 @@ for (const target of targets) {
               return yield* w.work({ input: w.input })
             },
           )
-          const OnceLive = Once.toLayer({
+          const OnceLive = Once.implement({
             work: (input) => Effect.sync(() => `${input} ${++calls}`),
           })
           const worker = {
@@ -944,7 +944,7 @@ for (const target of targets) {
         Effect.gen(function* () {
           let ranAt: number | undefined
           const Delayed = Task.make('delayed.task', { ...text, pool: 'p' })
-          const DelayedLive = Delayed.toLayer((input) =>
+          const DelayedLive = Delayed.implement((input) =>
             Effect.sync(() => {
               ranAt = Date.now()
               return input

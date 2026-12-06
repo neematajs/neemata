@@ -15,7 +15,7 @@ const Publish = Task.make('visibility.publish', {
   retry: { attempts: 2 },
 })
 
-const PublishLive = Publish.toLayer((step) =>
+const PublishLive = Publish.implement((step) =>
   Effect.succeed(`published ${step}`),
 )
 
@@ -30,7 +30,7 @@ const Review = DynamicWorkflow.make('visibility.review', {
   inputs: { verdict: Verdict },
 })
 
-const ReviewLive = Review.toLayer((_, d) =>
+const ReviewLive = Review.implement((_, d) =>
   Effect.gen(function* () {
     yield* d.publish('a', { name: 'publish:a' })
     yield* d.input('verdict', 'a')
@@ -55,7 +55,7 @@ function blocking(prefix: string) {
     input: Schema.Void,
     output: Schema.Void,
   })
-  const FailingLive = Failing.toLayer(() =>
+  const FailingLive = Failing.implement(() =>
     Effect.fail(new Error('provider down')),
   )
   const Child = DynamicWorkflow.make(`${prefix}.child`, {
@@ -65,7 +65,7 @@ function blocking(prefix: string) {
     output: Schema.Void,
     uses: { call: Failing },
   })
-  const ChildLive = Child.toLayer((_, d) => d.call(undefined))
+  const ChildLive = Child.implement((_, d) => d.call(undefined))
   const Parent = DynamicWorkflow.make(`${prefix}.parent`, {
     revision: 'v1',
     pool: 'default',
@@ -73,7 +73,7 @@ function blocking(prefix: string) {
     output: Schema.Void,
     uses: { call: Failing, child: Child },
   })
-  const ParentLive = Parent.toLayer((_, d) =>
+  const ParentLive = Parent.implement((_, d) =>
     Effect.asVoid(
       Effect.all([d.call(undefined), d.child(undefined)], {
         concurrency: 'unbounded',
@@ -187,9 +187,9 @@ describe('a view of a durable run', () => {
       output: Schema.String,
       uses: { publish: Publish },
     })
-    const Before = Mismatch.toLayer((_, d) => d.publish('old'))
+    const Before = Mismatch.implement((_, d) => d.publish('old'))
     // The same revision deployed again with a body that asks otherwise.
-    const After = Mismatch.toLayer((_, d) => d.publish('new'))
+    const After = Mismatch.implement((_, d) => d.publish('new'))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {

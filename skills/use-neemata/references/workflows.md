@@ -44,7 +44,7 @@ Every task and workflow is declared in two parts:
   `DynamicWorkflow.make`): name, revision, pool, schemas, policies, keys and
   a static workflow's graph, no handler. Clients, workers and other
   contracts import it.
-- The **implementation**, the contract's `.toLayer(...)`: the task's handler,
+- The **implementation**, the contract's `.implement(...)`: the task's handler,
   a workflow's activity handlers and a dynamic body. Only workers import it.
 
 A module that starts runs therefore never imports the services its handlers
@@ -63,7 +63,7 @@ code, text in the store). The engine fails the attempt, or refuses the start,
 when an encoded value is not JSON.
 
 A task or activity handler is `(input, attempt) => Effect<Output, unknown, R>`,
-given to the contract's `.toLayer`:
+given to the contract's `.implement`:
 
 - `R` is the services it yields; the implementation carries it, the
   execution worker that runs it must provide them, and `Worker.execution`'s
@@ -105,7 +105,7 @@ export const Decorate = Task.make('content.decorate', {
 })
 
 // The handler, apart from the contract: only workers import this.
-export const DecorateLive = Decorate.toLayer((text) =>
+export const DecorateLive = Decorate.implement((text) =>
   Effect.flatMap(Formatter, (formatter) => formatter.decorate(text)),
 )
 ```
@@ -128,7 +128,7 @@ whole run (`RunTimeout`), counted from creation or the last manual retry and
 enforced by a coordinator sweep. The body is a generator run once, at
 declaration: `w` has a handle per key, each call describes a step named
 after the key, and `yield*` places it and returns a `Ref` to its output. The
-body returns the result, computed from references. `.toLayer(handlers)`
+body returns the result, computed from references. `.implement(handlers)`
 gives the activities' handlers, by key.
 
 ```ts
@@ -154,7 +154,7 @@ export const Prepare = StaticWorkflow.make(
   },
 )
 
-export const PrepareLive = Prepare.toLayer({
+export const PrepareLive = Prepare.implement({
   clean: (text) => Effect.succeed(text.trim()),
 })
 ```
@@ -207,12 +207,12 @@ requirement is `Run`, the error type is `never`, waiting fails the step, and
 they may run more than once. A value reads only the input and earlier steps.
 Never branch on a `Ref` in the body: it is always truthy.
 
-Build-time errors throw from the `make` calls and `.toLayer`: invalid or
+Build-time errors throw from the `make` calls and `.implement`: invalid or
 duplicate node names (`input`, `__proto__`, `constructor`, `prototype` are
 reserved), invalid or reserved keys, one key in both `activities` and
 `uses`, a key no step places, a task name with `#`, a missing `yield*`,
 references of another workflow, a map `concurrency` that is not a positive
-integer, a versioned workflow using unversioned targets, and `.toLayer`
+integer, a versioned workflow using unversioned targets, and `.implement`
 with a missing activity handler or one for no activity.
 
 `Prepare.workflows` is the workflow with every child workflow it can start;
@@ -222,7 +222,7 @@ their roots (`Worker.closure`), so these lists are for catalogs and checks.
 ## Dynamic workflows
 
 `DynamicWorkflow.make(name, options)` declares a workflow whose steps are
-decided as a run goes. Its body, given to `.toLayer`, is ordinary Effect
+decided as a run goes. Its body, given to `.implement`, is ordinary Effect
 code, with loops, `if` and `Effect.all` on real values, that the coordinator
 **replays from the start on every pass** against the run's stored
 operations. Use it when what happens next depends on earlier results; use a
@@ -245,7 +245,7 @@ export const Document = DynamicWorkflow.make('docs.document', {
   },
 })
 
-export const DocumentLive = Document.toLayer(
+export const DocumentLive = Document.implement(
   { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
   // `.body` types the body from the contract, without annotations.
   Document.body(function* ({ sections }, d) {
@@ -261,8 +261,8 @@ export const DocumentLive = Document.toLayer(
 )
 ```
 
-`.toLayer(handlers, body)` gives the activities' handlers and the body;
-`.toLayer(body)` when it has no activities. A body is
+`.implement(handlers, body)` gives the activities' handlers and the body;
+`.implement(body)` when it has no activities. A body is
 `(input, d) => Effect`, or a generator through `Document.body`.
 
 | Operation                                               | Gives                                                                              |
@@ -509,8 +509,9 @@ Run statuses: `queued`, `running`, `waiting`, `blocked` (dynamic runs only),
 Both workers run until interrupted and require `Store`. Both take **roots**
 and **implementations**: `workflows` and `tasks` are roots, and every child
 workflow and task a root can start is served with it, so a task is listed
-only when runs of it are started on their own. `implementations` are the
-layers `.toLayer` made, one per contract with handlers.
+only when runs of it are started on their own. `implementations` are what
+`.implement` returned, one per contract with handlers. They are plain values,
+not Effect layers: give the handlers' services to the worker instead.
 
 ```ts
 import { Worker } from '@nmtjs/workflows'
@@ -559,7 +560,7 @@ const workers = Effect.all(
   commands wait. Run `Worker.verify({ workflows, tasks, implementations,
   schedules?, pools? })` once at startup with everything a deployment
   serves; it also refuses an implementation given twice, one for a contract
-  no root reaches, and a layer `.toLayer` did not make.
+  no root reaches, and anything `.implement` did not return.
 - `Worker.serve({ workflows, tasks, implementations, schedules?,
   coordinator?, execution? })` runs a coordinator and an execution worker of
   every pool in one Effect, after `Worker.verify`: for tests and
@@ -807,7 +808,7 @@ import * as Postgres from '@nmtjs/workflows/postgres'
 export default defineWorkflowsWorker({
   // The roots; every child workflow and task they start is served with them.
   workflows: [Prepare],
-  // The layers their contracts' `.toLayer` made.
+  // What their contracts' `.implement` returned.
   implementations: [PrepareLive, DecorateLive],
   schedules: [Nightly],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
@@ -842,17 +843,17 @@ engine, the stores and what they hold are unchanged. Follow the README's
 "Upgrading → From 0.19" table. In short:
 
 - `task({ name, ..., handler })` becomes `Task.make(name, { ... })` plus
-  `.toLayer(handler)`.
+  `.implement(handler)`.
 - `workflow({ name, ... }, body)` becomes `StaticWorkflow.make(name, {
   ..., uses, activities }, body)`: `w.task('step', T, opts)` /
   `w.workflow('step', W, opts)` become `uses: { step: T }` and
   `w.step(opts)`; `w.activity('step', { input, output, from, handler })`
   becomes `activities: { step: Activity.make({ input, output }) }`,
-  `w.step({ input: from })` and the handler in `.toLayer({ step })`;
+  `w.step({ input: from })` and the handler in `.implement({ step })`;
   `w.mapTask` / `w.mapWorkflow` become `w.key.map`; `p.task` / `p.workflow`
   / `p.activity` become `p.key`.
 - `durable({ name, tasks, workflows, ... }, body)` becomes
-  `DynamicWorkflow.make(name, { ..., uses })` plus `.toLayer(body)`:
+  `DynamicWorkflow.make(name, { ..., uses })` plus `.implement(body)`:
   `d.task('op', T, input)` becomes `d.key(input, { name: 'op' })`, and
   `d.sleep` / `d.now` become `Durable.sleep` / `Durable.now`.
 - `Client.start(C, ...)`, `Client.send(C, ...)` and `Client.restart(runId, {

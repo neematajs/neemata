@@ -25,7 +25,7 @@ function provider() {
     input: Schema.String,
     output: Schema.String,
   })
-  const CallLive = Call.toLayer((subject, attempt) =>
+  const CallLive = Call.implement((subject, attempt) =>
     Effect.suspend(() => {
       state.keys.push(attempt.idempotencyKey)
       return state.healthy
@@ -43,7 +43,7 @@ const Echo = Task.make('blocking.echo', {
   output: Schema.String,
 })
 
-const EchoLive = Echo.toLayer((text) => Effect.succeed(text))
+const EchoLive = Echo.implement((text) => Effect.succeed(text))
 
 describe('blocking durable runs', () => {
   it.effect('blocks on failed work, goes on elsewhere, and resumes it', () => {
@@ -55,7 +55,7 @@ describe('blocking durable runs', () => {
       output: Schema.Array(Schema.String),
       uses: { call: Call, echo: Echo },
     })
-    const FlowLive = Flow.toLayer((_, d) =>
+    const FlowLive = Flow.implement((_, d) =>
       Effect.all(
         [
           // The default `block`: the catch below never sees the failure.
@@ -121,7 +121,7 @@ describe('blocking durable runs', () => {
       output: Schema.String,
       uses: { call: Call },
     })
-    const HandledLive = Handled.toLayer((_, d) =>
+    const HandledLive = Handled.implement((_, d) =>
       d
         .call('a', { onFailure: 'fail' })
         .pipe(
@@ -136,7 +136,7 @@ describe('blocking durable runs', () => {
       uses: { call: Call },
       onFailure: 'fail',
     })
-    const FailingLive = Failing.toLayer((_, d) => d.call('a'))
+    const FailingLive = Failing.implement((_, d) => d.call('a'))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -161,7 +161,7 @@ describe('blocking durable runs', () => {
         input: Schema.Void,
         output: Schema.Void,
       })
-      const ChildLive = Child.toLayer(() =>
+      const ChildLive = Child.implement(() =>
         Effect.fail(new Error('child decided')),
       )
       const Parent = DynamicWorkflow.make('blocking.parent', {
@@ -171,7 +171,7 @@ describe('blocking durable runs', () => {
         output: Schema.String,
         uses: { child: Child },
       })
-      const ParentLive = Parent.toLayer((_, d) =>
+      const ParentLive = Parent.implement((_, d) =>
         Effect.gen(function* () {
           // Its default: the failure reaches the body.
           const caught = yield* d.child(undefined).pipe(
@@ -222,7 +222,7 @@ describe('blocking durable runs', () => {
       output: Schema.String,
       uses: { child: Static },
     })
-    const ParentLive = Parent.toLayer((_, d) => d.child('x'))
+    const ParentLive = Parent.implement((_, d) => d.child('x'))
     const served = {
       workflows: [Parent],
       implementations: [ParentLive, CallLive],
@@ -250,7 +250,7 @@ describe('blocking durable runs', () => {
       output: Schema.Void,
       uses: { call: Call },
     })
-    const TwoLive = Two.toLayer((_, d) =>
+    const TwoLive = Two.implement((_, d) =>
       Effect.asVoid(
         Effect.all([d.call('a', { name: 'a' }), d.call('b', { name: 'b' })], {
           concurrency: 'unbounded',
@@ -303,8 +303,8 @@ describe('blocking durable runs', () => {
         output: Schema.String,
         uses: { echo: Echo },
       })
-      const Before = Mismatch.toLayer((_, d) => d.echo('old'))
-      const Broken = Mismatch.toLayer((_, d) => d.echo('new'))
+      const Before = Mismatch.implement((_, d) => d.echo('old'))
+      const Broken = Mismatch.implement((_, d) => d.echo('new'))
       const deployed = (body: typeof Before) => ({
         workflows: [Mismatch],
         implementations: [body, EchoLive],
@@ -349,7 +349,7 @@ describe('blocking durable runs', () => {
       output: Schema.String,
       uses: { call: Call },
     })
-    const StuckLive = Stuck.toLayer((_, d) => d.call('a'))
+    const StuckLive = Stuck.implement((_, d) => d.call('a'))
     const served = {
       workflows: [Stuck],
       implementations: [StuckLive, CallLive],
@@ -377,7 +377,7 @@ describe('blocking durable runs', () => {
       uses: { call: Call },
       timeout: '2m',
     })
-    const DeadlineLive = Deadline.toLayer((_, d) => d.call('a'))
+    const DeadlineLive = Deadline.implement((_, d) => d.call('a'))
     const served = {
       workflows: [Deadline],
       implementations: [DeadlineLive, CallLive],
@@ -406,7 +406,7 @@ describe('blocking durable runs', () => {
       uses: { call: Call },
       inputs: { override: Schema.String, next: Schema.String },
     })
-    const FallbackLive = Fallback.toLayer((_, d) =>
+    const FallbackLive = Fallback.implement((_, d) =>
       Effect.gen(function* () {
         // Whichever comes first: the work, or an answer given by hand.
         const first = yield* Effect.raceFirst(
@@ -461,7 +461,7 @@ describe('blocking durable runs', () => {
         return yield* w.hang({ input: w.input })
       },
     )
-    const StuckLive = Stuck.toLayer({
+    const StuckLive = Stuck.implement({
       // Slow to stop: its cleanup outlasts the run it was for.
       hang: () =>
         Effect.onInterrupt(Effect.never, () =>
@@ -475,7 +475,7 @@ describe('blocking durable runs', () => {
       output: Schema.Void,
       uses: { child: Stuck },
     })
-    const ParentLive = Parent.toLayer((_, d) => d.child(undefined))
+    const ParentLive = Parent.implement((_, d) => d.child(undefined))
     const { provide } = deployment()
     return provide(
       Effect.scoped(

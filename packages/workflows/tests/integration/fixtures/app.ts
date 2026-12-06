@@ -92,7 +92,7 @@ export const recovery = (['timed', 'sibling'] as const).map((name) =>
 
 export const recoveryLive = recovery.map((task) => {
   const name = task.name.slice('it.recovery.'.length)
-  return task.toLayer((input) =>
+  return task.implement((input) =>
     Effect.gen(function* () {
       yield* stubborn(name)
       yield* record('recovered', { name })
@@ -121,7 +121,7 @@ export const Stamp = Task.make('it.stamp', {
   output: Schema.String,
 })
 
-export const StampLive = Stamp.toLayer(({ key, hold }, attempt) =>
+export const StampLive = Stamp.implement(({ key, hold }, attempt) =>
   Effect.gen(function* () {
     if (hold) yield* gate(`${key}.task`)
     yield* record('ran', { step: key, work: attempt.idempotencyKey })
@@ -147,7 +147,7 @@ export const Pack = StaticWorkflow.make(
   },
 )
 
-export const PackLive = Pack.toLayer({
+export const PackLive = Pack.implement({
   box: ({ order, item }, attempt) =>
     Effect.as(
       record('ran', {
@@ -257,7 +257,7 @@ export const Order = StaticWorkflow.make(
   },
 )
 
-export const OrderLive = Order.toLayer({
+export const OrderLive = Order.implement({
   prepare: ({ id, items, hold }, attempt) =>
     Effect.gen(function* () {
       if (hold === 'activity') yield* gate(`${id}.activity`)
@@ -324,7 +324,7 @@ export const Tick = StaticWorkflow.make(
   },
 )
 
-export const TickLive = Tick.toLayer({
+export const TickLive = Tick.implement({
   tick: (text, attempt) =>
     Effect.as(record('ticked', { runId: attempt.runId }), text),
 })
@@ -381,7 +381,7 @@ export function generation(
     input: text,
     output: text,
   })
-  const WorkLive = Work.toLayer((input) => stamp('task', input))
+  const WorkLive = Work.implement((input) => stamp('task', input))
 
   const Child = StaticWorkflow.make(
     'it.rev.child',
@@ -396,7 +396,7 @@ export function generation(
       return yield* w.step({ input: w.input })
     },
   )
-  const ChildLive = Child.toLayer({ step: (input) => stamp('child', input) })
+  const ChildLive = Child.implement({ step: (input) => stamp('child', input) })
 
   // Reshaped, the first step is another one: the graph changes, not the code.
   const first = reshaped ? 'renamed' : 'first'
@@ -417,7 +417,7 @@ export function generation(
       return Effect.all([one, work, sub])
     },
   )
-  const ParentLive = Parent.toLayer({
+  const ParentLive = Parent.implement({
     [first]: (input: string) =>
       Effect.gen(function* () {
         if (input.startsWith('hang')) yield* gate(`${input}.${revision}`)

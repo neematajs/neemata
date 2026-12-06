@@ -60,7 +60,7 @@ describe('headers', () => {
 
   it.effect('are given to the runs a run starts', () => {
     const Echo = Task.make('echo', io)
-    const EchoLive = Echo.toLayer(Effect.succeed)
+    const EchoLive = Echo.implement(Effect.succeed)
     const Flow = StaticWorkflow.make(
       'flow',
       { ...io, uses: { echo: Echo } },
@@ -116,7 +116,7 @@ describe('headers', () => {
 describe('instrumentation', () => {
   it.effect('gives a restarted run the headers of its own start', () => {
     const Echo = Task.make('echo', io)
-    const EchoLive = Echo.toLayer(Effect.succeed)
+    const EchoLive = Echo.implement(Effect.succeed)
     const { provide } = deployment()
 
     return provide(
@@ -188,7 +188,7 @@ describe('instrumentation', () => {
     () => {
       const seen: { attempt: AttemptInfo; span: string }[] = []
       const Echo = Task.make('echo', io)
-      const EchoLive = Echo.toLayer((input, attempt) =>
+      const EchoLive = Echo.implement((input, attempt) =>
         Effect.gen(function* () {
           const span = yield* Effect.currentSpan
           seen.push({ attempt, span: span.name })
@@ -231,7 +231,7 @@ describe('instrumentation', () => {
 
   it.effect('fails the attempt when the handler hook throws', () => {
     const Echo = Task.make('echo', io)
-    const EchoLive = Echo.toLayer(Effect.succeed)
+    const EchoLive = Echo.implement(Effect.succeed)
     const { provide } = deployment()
 
     return provide(
@@ -255,15 +255,15 @@ describe('instrumentation', () => {
 
   it.effect('is told how every attempt that began ended', () => {
     const Flaky = Task.make('flaky', { ...io, retry: { attempts: 2 } })
-    const FlakyLive = Flaky.toLayer((input, { attemptNumber }) =>
+    const FlakyLive = Flaky.implement((input, { attemptNumber }) =>
       attemptNumber === 1
         ? Effect.fail(new Error('once'))
         : Effect.succeed(input),
     )
     const Broken = Task.make('broken', io)
-    const BrokenLive = Broken.toLayer(() => Effect.fail(new Error('always')))
+    const BrokenLive = Broken.implement(() => Effect.fail(new Error('always')))
     const Slow = Task.make('slow', { ...io, timeout: '1s' })
-    const SlowLive = Slow.toLayer(() => Effect.never)
+    const SlowLive = Slow.implement(() => Effect.never)
     const { provide } = deployment()
     const ended: [string, number, AttemptResult][] = []
 
@@ -340,9 +340,9 @@ describe('instrumentation', () => {
       // outcome it would have settled.
       let failNext = false
       const Endless = Task.make('endless', io)
-      const EndlessLive = Endless.toLayer(() => Effect.never)
+      const EndlessLive = Endless.implement(() => Effect.never)
       const Echo = Task.make('echo', io)
-      const EchoLive = Echo.toLayer((input, { deliveries }) =>
+      const EchoLive = Echo.implement((input, { deliveries }) =>
         Effect.sync(() => {
           if (deliveries === 1) failNext = true
           return input
@@ -393,9 +393,9 @@ describe('instrumentation', () => {
     'is told of an attempt its run stopped wanting, and changes nothing when it fails',
     () => {
       const Endless = Task.make('endless', io)
-      const EndlessLive = Endless.toLayer(() => Effect.never)
+      const EndlessLive = Endless.implement(() => Effect.never)
       const Echo = Task.make('echo', io)
-      const EchoLive = Echo.toLayer(Effect.succeed)
+      const EchoLive = Echo.implement(Effect.succeed)
       const { provide } = deployment()
       const ended: AttemptResult[] = []
 

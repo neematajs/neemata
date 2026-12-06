@@ -42,7 +42,7 @@ const Label = StaticWorkflow.make(
   },
 )
 
-const LabelLive = Label.toLayer({
+const LabelLive = Label.implement({
   text: (value) => Effect.succeed(String(value)),
 })
 
@@ -94,7 +94,7 @@ it('types activity handlers and references from the schemas alone', () => {
   )
 
   // The handlers are the implementation's, typed by the activities.
-  Activities.toLayer({
+  Activities.implement({
     total: (values, attempt) => {
       expectTypeOf(values).toEqualTypeOf<readonly number[]>()
       expectTypeOf(attempt).toEqualTypeOf<AttemptInfo>()
@@ -347,7 +347,7 @@ it('carries the services of every activity to the worker', () => {
       })
     },
   )
-  const NotifyLive = Notify.toLayer({ mail: send, record })
+  const NotifyLive = Notify.implement({ mail: send, record })
   // A parent with no activity of its own, two levels above one that has some.
   const Parent = StaticWorkflow.make(
     'parent',
@@ -373,9 +373,8 @@ it('carries the services of every activity to the worker', () => {
   expectTypeOf<ImplementationServices<typeof NotifyLive>>().toEqualTypeOf<
     Audit | Mailer
   >()
-  expectTypeOf<
-    ImplementationServices<ReturnType<typeof Parent.toLayer>>
-  >().toEqualTypeOf<never>()
+  const parent = Parent.implement({})
+  expectTypeOf<ImplementationServices<typeof parent>>().toEqualTypeOf<never>()
   expectTypeOf<
     ImplementationServices<typeof ShipLive>
   >().toEqualTypeOf<Carriers>()

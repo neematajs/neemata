@@ -46,7 +46,7 @@ for (const target of targets) {
             pool: 'p',
             retry: { attempts: 2 },
           })
-          const ItemLive = Item.toLayer((item) =>
+          const ItemLive = Item.implement((item) =>
             Effect.gen(function* () {
               yield* call(`item ${item}`)
               if (broken && item === 'b') {
@@ -85,7 +85,7 @@ for (const target of targets) {
               })
             },
           )
-          const FlowLive = Flow.toLayer({
+          const FlowLive = Flow.implement({
             prepare: (items) => Effect.as(call('prepare'), items.length),
             finish: (summary) => Effect.as(call('finish'), summary),
           })
@@ -176,7 +176,7 @@ for (const target of targets) {
               return yield* w.work({ input: w.input })
             },
           )
-          const ChildLive = Child.toLayer({
+          const ChildLive = Child.implement({
             work: (input) =>
               Effect.as(
                 slow ? Effect.sleep('2 seconds') : Effect.void,

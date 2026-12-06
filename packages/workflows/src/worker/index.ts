@@ -1,6 +1,6 @@
 import * as Effect from 'effect/Effect'
 
-import type { AnyImplementationLayer } from '../dsl/implementation.ts'
+import type { AnyImplementation } from '../dsl/implementation.ts'
 import type {
   CleanupTimeout,
   DefinitionConflict,
@@ -139,7 +139,7 @@ export function execution<R = never>(
   options: Options & ExecutionOptions,
 ): Effect.Effect<never, CleanupTimeout | StorageError, Store | R>
 export function execution<
-  const L extends AnyImplementationLayer = never,
+  const L extends AnyImplementation = never,
   Pool extends string = string,
 >(
   options: PoolOptions &
@@ -182,7 +182,7 @@ export function execution(
  * tests and for applications of one process. It checks what it serves with
  * `verify` before it starts, and ends when either worker fails.
  */
-export function serve<const L extends AnyImplementationLayer = never>(
+export function serve<const L extends AnyImplementation = never>(
   options: Served<L> &
     Pick<MaintenanceOptions, 'schedules'> & {
       readonly coordinator?: PoolOptions & Omit<MaintenanceOptions, 'schedules'>

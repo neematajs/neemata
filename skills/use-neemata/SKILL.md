@@ -1,6 +1,6 @@
 ---
 name: use-neemata
-description: 'Use when answering questions or writing code for Neemata durable workflows and pubsub: Effect task, static workflow and dynamic (replayed) workflow contracts and their implementation layers, execution pools, revisions, the Client and Worker modules, instrumentation (tracing/metrics hooks and run headers), in-memory, PostgreSQL and Redis/Valkey stores, Neem workflow workers, and typed publish/subscribe channels.'
+description: 'Use when answering questions or writing code for Neemata durable workflows and pubsub: Effect task, static workflow and dynamic (replayed) workflow contracts and their implementations, execution pools, revisions, the Client and Worker modules, instrumentation (tracing/metrics hooks and run headers), in-memory, PostgreSQL and Redis/Valkey stores, Neem workflow workers, and typed publish/subscribe channels.'
 ---
 
 # Use Neemata

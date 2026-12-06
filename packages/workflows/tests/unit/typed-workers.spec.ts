@@ -116,7 +116,7 @@ describe('the services a worker requires', () => {
       input: Schema.String,
       output: Schema.String,
     })
-    const ErasedLive = Erased.toLayer((order) =>
+    const ErasedLive = Erased.implement((order) =>
       Effect.flatMap(Carriers, (carriers) => carriers.book(order, 'erased')),
     )
     expectTypeOf(
@@ -136,7 +136,7 @@ describe('the services a worker requires', () => {
       input: Schema.String,
       output: Schema.String,
     })
-    const ScopedLive = Scoped.toLayer((text) =>
+    const ScopedLive = Scoped.implement((text) =>
       Effect.acquireRelease(Effect.succeed(text), () => Effect.void),
     )
     expectTypeOf(
@@ -345,7 +345,7 @@ describe('typed workers', () => {
       })
       return {
         Twice,
-        TwiceLive: Twice.toLayer((input) => Effect.succeed(input)),
+        TwiceLive: Twice.implement((input) => Effect.succeed(input)),
       }
     }
     const one = copy()
@@ -370,7 +370,7 @@ describe('checking what a deployment serves', () => {
   const io = { pool: 'test', input: Schema.String, output: Schema.String }
   const family = (revision?: string, taskRevision = revision) => {
     const Leaf = Task.make('registry.leaf', { ...io, revision: taskRevision })
-    const LeafLive = Leaf.toLayer((input) => Effect.succeed(input))
+    const LeafLive = Leaf.implement((input) => Effect.succeed(input))
     const Child = StaticWorkflow.make(
       'registry.child',
       { ...io, revision, uses: { leaf: Leaf } },
@@ -470,6 +470,19 @@ describe('checking what a deployment serves', () => {
     )
   })
 
+  it('takes only what a contract’s `.implement` returned', () => {
+    const { Leaf, LeafLive } = family()
+    // A look-alike made by hand could pair a contract with another's
+    // programs, which no check of what is served would see.
+    const forged = { contract: Leaf, programs: LeafLive.programs }
+
+    expect(() =>
+      Worker.verify({ tasks: [Leaf], implementations: [forged] }),
+    ).toThrow(
+      'Workflow implementations must be what a contract’s `.implement` returns',
+    )
+  })
+
   it('refuses a reference to a copy of what is served', () => {
     const one = family()
     const copy = family()
@@ -493,7 +506,7 @@ describe('checking what a deployment serves', () => {
     expect(() =>
       Worker.verify({
         workflows: [one.Child],
-        implementations: [one.LeafLive, copy.Child.toLayer({})],
+        implementations: [one.LeafLive, copy.Child.implement({})],
       }),
     ).toThrow(
       'Implementations of [workflow [registry.child]] were made from another object than the contract served',

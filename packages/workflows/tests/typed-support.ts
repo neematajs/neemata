@@ -1,7 +1,7 @@
 import * as Effect from 'effect/Effect'
 
 import type {
-  AnyImplementationLayer,
+  AnyImplementation,
   CleanupTimeout,
   DefinitionConflict,
   StorageError,
@@ -48,13 +48,13 @@ const during = <R>(
   )
 
 /** A coordinator of the workflows alone: nothing runs their handlers. */
-export const coordinate = <const L extends AnyImplementationLayer = never>(
+export const coordinate = <const L extends AnyImplementation = never>(
   served: Omit<Worker.Served<L>, 'tasks'>,
   ms = 0,
 ) => during((pollMs) => [Worker.coordinator({ ...served, pollMs })], ms)
 
 /** An execution worker alone: nothing advances the runs. */
-export const execute = <const L extends AnyImplementationLayer = never>(
+export const execute = <const L extends AnyImplementation = never>(
   served: Worker.Served<L>,
   ms = 0,
 ) =>
@@ -67,7 +67,7 @@ export const execute = <const L extends AnyImplementationLayer = never>(
  * Both worker roles for what is served, long enough for any run of these
  * tests to end and for a command nobody may work to be given back often.
  */
-export const serve = <const L extends AnyImplementationLayer = never>(
+export const serve = <const L extends AnyImplementation = never>(
   served: Worker.Served<L>,
   ms = 20_000,
 ) =>

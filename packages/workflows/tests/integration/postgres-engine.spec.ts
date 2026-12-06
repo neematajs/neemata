@@ -844,7 +844,7 @@ function engine(real: boolean) {
         const pinnedServed = {
           workflows: [Pinned],
           implementations: [
-            Pinned.toLayer({ echo: (text) => Effect.succeed(text) }),
+            Pinned.implement({ echo: (text) => Effect.succeed(text) }),
           ],
         }
         // Saved and committed: from now on every start and pass reads them.

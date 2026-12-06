@@ -6,7 +6,7 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Scope from 'effect/Scope'
 
-import type { AnyImplementationLayer } from '../dsl/implementation.ts'
+import type { AnyImplementation } from '../dsl/implementation.ts'
 import type { AnySchedule } from '../dsl/schedule.ts'
 import type { Store } from '../store.ts'
 import type { PoolServices, Served } from '../worker/index.ts'
@@ -30,24 +30,23 @@ type Provided<L> = Exclude<PoolServices<L, string>, Store | Scope.Scope>
  * services its handlers require. Every thread is given the same definition
  * and takes from it what its role and pool run.
  */
-export type WorkflowsWorker<
-  L extends AnyImplementationLayer = AnyImplementationLayer,
-> = Served<L> & {
-  /**
-   * The schedules of the deployment, all of them: a coordinator makes the
-   * stored schedules these as it starts, removes any other, and fires those
-   * that are due. Omitted, schedules are left alone.
-   */
-  readonly schedules?: readonly AnySchedule[]
-  /**
-   * The store of the thread, built when it starts and released when it has
-   * stopped. Threads share runs only through a durable store: an in-memory
-   * one is a thread's own.
-   */
-  readonly store: (ctx: WorkerContext) => Layer.Layer<Store, unknown>
-} & ([Provided<L>] extends [never]
-    ? { readonly layer?: (ctx: WorkerContext) => HandlerLayer<never> }
-    : { readonly layer: (ctx: WorkerContext) => HandlerLayer<Provided<L>> })
+export type WorkflowsWorker<L extends AnyImplementation = AnyImplementation> =
+  Served<L> & {
+    /**
+     * The schedules of the deployment, all of them: a coordinator makes the
+     * stored schedules these as it starts, removes any other, and fires those
+     * that are due. Omitted, schedules are left alone.
+     */
+    readonly schedules?: readonly AnySchedule[]
+    /**
+     * The store of the thread, built when it starts and released when it has
+     * stopped. Threads share runs only through a durable store: an in-memory
+     * one is a thread's own.
+     */
+    readonly store: (ctx: WorkerContext) => Layer.Layer<Store, unknown>
+  } & ([Provided<L>] extends [never]
+      ? { readonly layer?: (ctx: WorkerContext) => HandlerLayer<never> }
+      : { readonly layer: (ctx: WorkerContext) => HandlerLayer<Provided<L>> })
 
 /**
  * The services of the handlers, built in the threads that run handlers and
@@ -116,7 +115,7 @@ function serve(
  * releases the layers; Neem's stop deadline bounds all of it.
  */
 export function defineWorkflowsWorker<
-  const L extends AnyImplementationLayer = never,
+  const L extends AnyImplementation = never,
 >(definition: WorkflowsWorker<L>) {
   return defineEffectWorker((ctx: WorkerContext) => ({
     // Around everything the thread runs, the building of its layers included.

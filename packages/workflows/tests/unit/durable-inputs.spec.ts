@@ -14,7 +14,9 @@ const Prompt = Task.make('inputs.prompt', {
   output: Schema.String,
 })
 
-const PromptLive = Prompt.toLayer((step) => Effect.succeed(`question ${step}`))
+const PromptLive = Prompt.implement((step) =>
+  Effect.succeed(`question ${step}`),
+)
 
 const Answer = Schema.Struct({ text: Schema.String })
 
@@ -36,7 +38,7 @@ const Session = DynamicWorkflow.make('inputs.session', {
   unique: { key: ({ id }) => ['session', id], behavior: 'join' },
 })
 
-const SessionLive = Session.toLayer(({ steps }, d) =>
+const SessionLive = Session.implement(({ steps }, d) =>
   Effect.forEach(steps, (step) =>
     Effect.all(
       [d.prompt(step, { name: `prompt:${step}` }), d.input('answer', step)],
@@ -53,7 +55,7 @@ const Deadline = DynamicWorkflow.make('inputs.deadline', {
   inputs: { approval: Schema.Boolean },
 })
 
-const DeadlineLive = Deadline.toLayer((_, d) =>
+const DeadlineLive = Deadline.implement((_, d) =>
   Effect.map(d.input('approval', 'only', { timeout: '1h' }), (outcome) =>
     outcome._tag === 'TimedOut'
       ? 'expired'
@@ -253,7 +255,7 @@ describe('inputs of durable workflows', () => {
       uses: { prompt: Prompt },
       inputs: { note: Answer },
     })
-    const NotedLive = Noted.toLayer((_, d) =>
+    const NotedLive = Noted.implement((_, d) =>
       Effect.gen(function* () {
         // The same text as the input's family and key, and another node.
         const prompt = yield* d.prompt('a', { name: 'note:a' })
@@ -283,7 +285,7 @@ describe('inputs of durable workflows', () => {
       output: Schema.Number,
     })
     const [program] = implementationOf(
-      Engine.toLayer(() => Durable.now('@answer:a')),
+      Engine.implement(() => Durable.now('@answer:a')),
     ).programs as [DurableProgram]
     const outcome = program.replay({
       input: undefined,
@@ -328,13 +330,13 @@ describe('inputs of durable workflows', () => {
       revision: 'v1',
       inputs: { score: Schema.NumberFromString },
     })
-    const V1Live = V1.toLayer((_, d) => d.input('score', 'only'))
+    const V1Live = V1.implement((_, d) => d.input('score', 'only'))
     const V2 = DynamicWorkflow.make(name, {
       ...options,
       revision: 'v2',
       inputs: { score: Schema.Number, note: Schema.String },
     })
-    const V2Live = V2.toLayer((_, d) => d.input('score', 'only'))
+    const V2Live = V2.implement((_, d) => d.input('score', 'only'))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -419,7 +421,7 @@ describe('inputs of durable workflows', () => {
       inputs: { answer: Answer },
     })
     expect(() =>
-      Typed.toLayer(
+      Typed.implement(
         // @ts-expect-error a family the declaration does not name
         (_, d) => d.input('other', 'a'),
       ),

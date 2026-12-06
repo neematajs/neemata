@@ -50,7 +50,7 @@ function declare(revision?: string) {
     ...io,
     tags: (input) => ({ order: input.id }),
   })
-  const PayLive = Pay.toLayer((input) =>
+  const PayLive = Pay.implement((input) =>
     Effect.succeed(`${input.cents} by ${revision}`),
   )
   const Checkout = StaticWorkflow.make(

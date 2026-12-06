@@ -32,7 +32,7 @@ export const CreateInvoice = Task.make('billing.invoice', {
   output: Invoice,
 })
 
-export const CreateInvoiceLive = CreateInvoice.toLayer((order) =>
+export const CreateInvoiceLive = CreateInvoice.implement((order) =>
   Effect.succeed({ id: `inv-${order.id}`, cents: order.cents }),
 )
 
@@ -44,7 +44,7 @@ export const ChargeCard = Task.make('billing.charge', {
   timeout: '30s',
 })
 
-export const ChargeCardLive = ChargeCard.toLayer((invoice) =>
+export const ChargeCardLive = ChargeCard.implement((invoice) =>
   Effect.gen(function* () {
     const payments = yield* Payments
     const paidBy = yield* payments.charge(invoice.id, invoice.cents)
@@ -58,7 +58,7 @@ export const RequestApproval = Task.make('billing.approval', {
   output: Approval,
 })
 
-export const RequestApprovalLive = RequestApproval.toLayer((invoice) =>
+export const RequestApprovalLive = RequestApproval.implement((invoice) =>
   Effect.succeed({ id: invoice.id, approver: 'finance' }),
 )
 
@@ -68,7 +68,7 @@ export const RecordPayment = Task.make('billing.record', {
   output: Receipt,
 })
 
-export const RecordPaymentLive = RecordPayment.toLayer((approval) =>
+export const RecordPaymentLive = RecordPayment.implement((approval) =>
   Effect.succeed({ id: approval.id, paidBy: approval.approver }),
 )
 

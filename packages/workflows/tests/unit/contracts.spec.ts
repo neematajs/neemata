@@ -30,7 +30,7 @@ const Greet = Task.make('contracts.greet', {
   idempotency: (name) => ['greet', name],
 })
 
-const GreetLive = Greet.toLayer((name) =>
+const GreetLive = Greet.implement((name) =>
   Effect.map(Greeter, (greeter) => greeter.greet(name)),
 )
 
@@ -66,7 +66,7 @@ Welcome.body(function* () {
   return []
 })
 
-const WelcomeLive = Welcome.toLayer(
+const WelcomeLive = Welcome.implement(
   Welcome.of({ measure: (text) => Effect.succeed(text.length) }),
   welcomeBody,
 )
@@ -108,7 +108,7 @@ const Fanout = StaticWorkflow.make(
   },
 )
 
-const FanoutLive = Fanout.toLayer({
+const FanoutLive = Fanout.implement({
   pick: (names) => Effect.succeed(names[0] ?? ''),
 })
 
