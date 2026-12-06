@@ -167,9 +167,35 @@ async function createConsumerFixture(): Promise<{
   const consumerDir = resolve(rootDir, 'consumer')
   const packagesDir = resolve(rootDir, 'packages')
   await cp(consumerFixtureDir, consumerDir, { recursive: true })
+  await provideEffectPeers(consumerDir)
   await stagePublishedPackages(packagesDir)
 
   return { consumerDir, eventsFile: resolve(rootDir, 'events.jsonl') }
+}
+
+// The consumer owns Neem's Effect peers. It takes the versions the workspace
+// builds the prebuilt infra with, so the install exercises the prebuilt path.
+async function provideEffectPeers(consumerDir: string): Promise<void> {
+  const neemManifest = JSON.parse(
+    await readFile(resolve(neemPackageDir, 'package.json'), 'utf8'),
+  ) as PackageJson
+  const consumerManifestPath = resolve(consumerDir, 'package.json')
+  const consumerManifest = JSON.parse(
+    await readFile(consumerManifestPath, 'utf8'),
+  ) as PackageJson
+  for (const name of ['effect', '@effect/platform-node']) {
+    const version = neemManifest.devDependencies?.[name]
+    if (!version)
+      throw new Error(`${name} is missing from Neem devDependencies`)
+    consumerManifest.dependencies = {
+      ...consumerManifest.dependencies,
+      [name]: version,
+    }
+  }
+  await writeFile(
+    consumerManifestPath,
+    `${JSON.stringify(consumerManifest, null, 2)}\n`,
+  )
 }
 
 async function stagePublishedPackages(packagesDir: string): Promise<void> {
