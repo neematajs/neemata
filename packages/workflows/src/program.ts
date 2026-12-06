@@ -249,7 +249,7 @@ export type Operation = { readonly name: string } & (
       readonly kind: 'sleep'
       /** How long from when the run first comes to it; or */
       readonly durationMs?: number
-      /** when it ends, in Unix milliseconds, whenever the run comes to it. */
+      /** when it ends, in Unix milliseconds. Either is fixed when opened. */
       readonly until?: Timestamp
     }
   | { readonly kind: 'now' }

@@ -1,5 +1,5 @@
 import type { DurationString, RetryPolicy } from '../model.ts'
-import type { Boundary, Declared, EffectSchema } from './codec.ts'
+import type { Boundary, EffectSchema } from './codec.ts'
 import type { Labels } from './declaration.ts'
 import { boundary } from './codec.ts'
 
@@ -62,12 +62,19 @@ export type ActivityOutput<A> = A extends {
 export type ActivityError<A> = A extends {
   readonly error?: EffectSchema<infer E>
 }
-  ? Declared<E>
+  ? E
   : never
 
+// Two signatures: see `Task.make`.
+function make<Input, Output>(
+  options: ActivityOptions<Input, Output> & { readonly error?: undefined },
+): Activity<Input, Output>
 function make<Input, Output, Error = never>(
   options: ActivityOptions<Input, Output, Error>,
-): Activity<Input, Output, Error> {
+): Activity<Input, Output, Error>
+function make(
+  options: ActivityOptions<unknown, unknown, unknown>,
+): Activity<unknown, unknown, unknown> {
   return Object.freeze({ ...options, kind: 'activity' as const })
 }
 
