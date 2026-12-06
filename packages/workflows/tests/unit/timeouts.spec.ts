@@ -11,16 +11,18 @@ import type {
   Registry,
   WorkflowProgram,
 } from '../../src/index.ts'
+import { implementationOf } from '../../src/dsl/implementation.ts'
 import {
+  Activity,
   cancel,
   Client,
   registry,
   retry,
   settle,
   start,
+  StaticWorkflow,
   timeout,
   Worker,
-  workflow,
 } from '../../src/index.ts'
 import {
   claimAttempts,
@@ -380,44 +382,54 @@ describe('a run whose code no worker holds', () => {
   it.effect(
     'is not timed out by a definition changed under its revision',
     () => {
-      const declare = (steps: readonly string[]) =>
-        workflow(
+      const declare = (steps: readonly string[]) => {
+        const activity = Activity.make({
+          input: Schema.String,
+          output: Schema.String,
+        })
+        const Pinned = StaticWorkflow.make(
+          'pinned',
           {
-            name: 'pinned',
             revision: 'v1',
             pool: 'test',
             timeout: '1m',
             input: Schema.String,
             output: Schema.String,
+            activities: Object.fromEntries(
+              steps.map((step) => [step, activity]),
+            ),
           },
           function* (w) {
-            for (const step of steps) {
-              yield* w.activity(step, {
-                input: Schema.String,
-                output: Schema.String,
-                from: w.input,
-                handler: (input) => Effect.succeed(input),
-              })
-            }
+            for (const step of steps) yield* w[step]!({ input: w.input })
             return w.input
           },
         )
+        const live = Pinned.toLayer(
+          Object.fromEntries(
+            steps.map((step) => [
+              step,
+              (input: string) => Effect.succeed(input),
+            ]),
+          ),
+        )
+        return { Pinned, programs: implementationOf(live).programs }
+      }
       const original = declare(['one'])
       const edited = declare(['one', 'two'])
       const { provide } = deployment()
 
       return provide(
         Effect.gen(function* () {
-          const run = yield* Client.start(original, 'x')
+          const run = yield* Client.start(original.Pinned, 'x')
           yield* TestClock.adjust(MINUTE + 1)
 
           // The edited code has no say over the run, its timeout included.
           expect(
-            yield* Worker.timeoutRuns(registry([edited.program])),
+            yield* Worker.timeoutRuns(registry(edited.programs)),
           ).toStrictEqual({ timedOut: 0 })
           expect((yield* load(run.id)).run.status).toBe('queued')
           expect(
-            yield* Worker.timeoutRuns(registry([original.program])),
+            yield* Worker.timeoutRuns(registry(original.programs)),
           ).toStrictEqual({ timedOut: 1 })
         }),
       )

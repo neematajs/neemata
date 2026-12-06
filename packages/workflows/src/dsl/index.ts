@@ -1,38 +1,65 @@
+export { Activity } from './activity.ts'
+export type {
+  Activities,
+  ActivityInput,
+  ActivityOptions,
+  ActivityOutput,
+  AnyActivity,
+} from './activity.ts'
 export type { Boundary, EffectSchema } from './codec.ts'
 export { decodeRun } from './declaration.ts'
-export { Durable, durable } from './durable.ts'
 export type {
-  AnyDurableWorkflow,
-  Closed,
-  DurableOptions,
-  DurableWorkflow,
-  InputOutcome,
-  InputSchemas,
-  Operations,
-} from './durable.ts'
-export type {
+  AnyContract,
+  Contract,
+  ContractOptions,
   DecodedRun,
   Handler,
+  HandlerServices,
   InputOf,
   OutputOf,
-  Services,
 } from './declaration.ts'
+export { Durable, DynamicWorkflow } from './durable.ts'
 export type {
-  ActivityCall,
+  ActivityHandlers,
+  AnyDynamicWorkflow,
+  AnyWorkflowContract,
+  Body,
+  CallOptions,
+  DynamicOptions,
+  Handles,
+  HandlersServices,
+  InputOutcome,
+  InputSchemas,
+  InputWait,
+  OnFailure,
+  TaskCallOptions,
+  Uses,
+  WorkflowCallOptions,
+} from './durable.ts'
+export { implementationKey } from './implementation.ts'
+export type {
+  AnyImplementation,
+  AnyImplementationLayer,
+  Implementation,
+  ImplementationLayer,
+  ImplementationServices,
+  ImplementedContracts,
+} from './implementation.ts'
+export type { ContractMethods } from './methods.ts'
+export type {
   Builder,
-  CaseBuilder,
+  CaseHandles,
   CasePlan,
   MapCall,
   MapOutput,
   Plan,
-  TaskCall,
-  WorkflowCall,
+  StaticUses,
 } from './plan.ts'
 export { Run } from './ref.ts'
+export type { Ref } from './ref.ts'
 export { schedule } from './schedule.ts'
 export type { AnySchedule, Schedule, ScheduleOptions } from './schedule.ts'
-export type { Ref } from './ref.ts'
-export { task } from './task.ts'
-export type { AnyTask, Task } from './task.ts'
-export { workflow } from './workflow.ts'
-export type { AnyWorkflow, ServedWorkflow, Workflow } from './workflow.ts'
+export { Task } from './task.ts'
+export type { AnyTask, TaskOptions } from './task.ts'
+export { StaticWorkflow } from './workflow.ts'
+export type { AnyStaticWorkflow, StaticOptions } from './workflow.ts'

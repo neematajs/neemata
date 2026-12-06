@@ -63,10 +63,11 @@ const store = Postgres.layer().pipe(
 
 ## Transactions
 
-A `Client.*` call made inside the caller's `sql.withTransaction` joins that
-transaction: the run commits or rolls back with the application's writes,
-its hints are sent at commit, and its guards are held until then. A fiber
-forked inside the transaction is part of it too.
+A client call (a contract's `start` or `send`, or `Client.*`) made inside
+the caller's `sql.withTransaction` joins that transaction: the run commits
+or rolls back with the application's writes, its hints are sent at commit,
+and its guards are held until then. A fiber forked inside the transaction is
+part of it too.
 
 ```ts
 const placeOrder = (order: typeof Order.Type) =>
@@ -75,7 +76,7 @@ const placeOrder = (order: typeof Order.Type) =>
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`INSERT INTO orders (id) VALUES (${order.id})`
-        return yield* Client.start(Charge, order)
+        return yield* Charge.start(order)
       }),
     )
   })
@@ -84,7 +85,7 @@ const placeOrder = (order: typeof Order.Type) =>
 A start refused inside the transaction (`IdempotencyConflict`, `RunConflict`,
 `DefinitionConflict`) rolls back only itself, to a savepoint: catch it and
 the caller's transaction can still commit its other writes. The in-memory and
-Redis stores run the same `Client` code without a transaction.
+Redis stores run the same client code without a transaction.
 
 A failed statement, a lost connection or contention that did not clear is a
 `StorageError` carrying the `SqlError`. Workers log it and try again; clients
@@ -113,7 +114,7 @@ The schema is generation **8**. The application owns production migrations.
   `workflow_schema_version`. Unqualified: set `search_path` to place them in
   a schema.
 
-Generation 8 adds `workflow_runs.headers`; generation 7 added what durable
+Generation 8 adds `workflow_runs.headers`; generation 7 added what dynamic
 workflows store: the node kinds `sleep`, `now` and `input`,
 `workflow_nodes.operation`, and the run status `blocked`. Both only add, so
 they take no time that grows with history. Stop the older workers, then run

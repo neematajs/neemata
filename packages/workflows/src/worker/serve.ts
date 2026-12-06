@@ -1,145 +1,202 @@
+import type * as Layer from 'effect/Layer'
 import type * as Scope from 'effect/Scope'
 
-import type { Services } from '../dsl/declaration.ts'
+import type { AnyContract } from '../dsl/declaration.ts'
+import type { AnyWorkflowContract } from '../dsl/durable.ts'
+import type {
+  AnyImplementation,
+  AnyImplementationLayer,
+  Implementation,
+} from '../dsl/implementation.ts'
 import type { AnySchedule } from '../dsl/schedule.ts'
 import type { AnyTask } from '../dsl/task.ts'
-import type { ServedWorkflow } from '../dsl/workflow.ts'
-import type { Registry } from '../program.ts'
-import { stepTargets } from '../dsl/plan.ts'
+import type { Program, Registry } from '../program.ts'
+import {
+  ACTIVITY_SEPARATOR,
+  contractKey,
+  contractLabel,
+} from '../dsl/declaration.ts'
+import { implementationsOf } from '../dsl/implementation.ts'
 import { registry } from '../program.ts'
 
-/** The declarations a worker is given: it serves these, and no others. */
-export type Served<
-  W extends ServedWorkflow = ServedWorkflow,
-  T extends AnyTask = AnyTask,
-> = {
-  readonly workflows?: readonly W[]
-  readonly tasks?: readonly T[]
-}
+/**
+ * What a worker is given: the contracts it serves, as roots, and their
+ * implementations. Every child workflow and task a root can start is served
+ * with it; a task started on its own is a root of its own.
+ */
+export type Served<L extends AnyImplementationLayer = AnyImplementationLayer> =
+  {
+    readonly workflows?: readonly AnyWorkflowContract[]
+    readonly tasks?: readonly AnyTask[]
+    /**
+     * The layers the contracts' `.toLayer` made, as they are: one per
+     * contract that has handlers. A static workflow without activities needs
+     * none.
+     */
+    readonly implementations?: readonly L[]
+  }
 
 /**
- * What the handlers a pool runs require: a workflow's own activities run on
- * the workflow's pool, a task on its own. A declaration whose pool is not
- * known to the type level counts for every pool, as does every declaration
- * for a worker that names none.
+ * What the handlers a pool runs require: a workflow's activities run on the
+ * workflow's pool, a task on its own. An implementation whose pool is not
+ * known to the type level counts for every pool, as does every one for a
+ * worker that names none.
  *
  * A `Scope` is not among them: every handler is given one of its own, which
  * lasts for its attempt.
  */
-export type PoolServices<D, Pool extends string> = D extends {
-  readonly pool: infer Declared
+export type PoolServices<L, Pool extends string> =
+  L extends Layer.Layer<infer I, any, any>
+    ? I extends Implementation<infer C, infer R>
+      ? [Pool & C['pool']] extends [never]
+        ? never
+        : Exclude<R, Scope.Scope>
+      : never
+    : never
+
+/** The contracts of a deployment, from its roots: each once, roots first. */
+export function closure({
+  workflows = [],
+  tasks = [],
+}: Pick<Served, 'workflows' | 'tasks'>): {
+  readonly workflows: readonly AnyWorkflowContract[]
+  readonly tasks: readonly AnyTask[]
+} {
+  const allWorkflows = new Set<AnyWorkflowContract>()
+  const allTasks = new Set<AnyTask>(tasks)
+  for (const root of workflows) {
+    for (const workflow of root.workflows) allWorkflows.add(workflow)
+    for (const task of root.tasks) allTasks.add(task)
+  }
+  return {
+    workflows: Array.from(allWorkflows),
+    tasks: Array.from(allTasks),
+  }
 }
-  ? [Pool & Declared] extends [never]
-    ? never
-    : Exclude<Services<D>, Scope.Scope>
-  : never
+
+/** Whether a task is one a dynamic workflow's activity runs as. */
+export const isActivityTask = (task: AnyTask) =>
+  task.name.includes(ACTIVITY_SEPARATOR)
+
+/**
+ * What runs each contract served: its implementation, or what it carries
+ * when it needs none. The tasks of a dynamic workflow's activities come
+ * with its implementation. A contract without one is left out, for
+ * `verify` to report.
+ */
+function implementations(served: Served) {
+  const given = implementationsOf(served.implementations ?? [])
+  const { workflows, tasks } = closure(served)
+  const found: AnyImplementation[] = []
+  for (const contract of [...workflows, ...tasks]) {
+    const implementation =
+      given.get(contractKey(contract)) ??
+      ('builtIn' in contract ? contract.builtIn : undefined)
+    if (implementation) found.push(implementation as AnyImplementation)
+  }
+  return found
+}
 
 /** The programs of what a worker serves, on `pool` when it names one. */
-export function serving(
-  { workflows = [], tasks = [] }: Served,
-  pool?: string,
-): Registry {
-  const declarations = [...workflows, ...tasks]
-  return registry(
-    declarations
-      .filter((declaration) => pool === undefined || declaration.pool === pool)
-      .map(({ program }) => program),
-  )
+export function serving(served: Served, pool?: string): Registry {
+  const programs: Program[] = []
+  for (const { contract, programs: own } of implementations(served)) {
+    if (pool !== undefined && contract.pool !== pool) continue
+    programs.push(...own)
+  }
+  return registry(programs)
 }
-
-type Declaration = AnyTask | ServedWorkflow
-
-const routeLabel = ({ name, revision }: Declaration) =>
-  revision === undefined ? name : `${name}@${revision}`
-
-const routeKey = ({ kind, name, revision }: Declaration) =>
-  JSON.stringify([kind, name, revision ?? null])
 
 const listed = (names: ReadonlySet<string>) => Array.from(names).join(', ')
 
 /**
  * Checks that what a deployment serves is complete, before any worker starts.
- * A gap would leave durable commands waiting forever, and workers accept
- * partial lists on purpose, so a host calls this once with everything its
- * workers serve between them. Revisions of one name are separate entries:
- * each needs its own declaration and its own targets.
+ * A gap would leave durable commands waiting forever, so a host calls this
+ * once with everything its workers serve between them. Revisions of one name
+ * are separate contracts: each needs its own implementation.
  *
  * What a schedule starts runs of is a target as much as what a step calls:
  * a schedule fires whether or not any worker has code for its run.
  */
-export function verify({
-  workflows = [],
-  tasks = [],
-  schedules = [],
-  pools,
-}: Served & {
-  /** The schedules the deployment's coordinators are given. */
-  readonly schedules?: readonly AnySchedule[]
-  /** The pools the deployment runs workers for; unchecked when omitted. */
-  readonly pools?: readonly string[]
-}): void {
-  const registered = new Map<string, Declaration>()
-  const duplicates = new Set<string>()
-  for (const declaration of [...workflows, ...tasks]) {
-    const key = routeKey(declaration)
-    if (registered.has(key)) {
-      duplicates.add(`${declaration.kind}:${routeLabel(declaration)}`)
-    }
-    registered.set(key, declaration)
+export function verify(
+  served: Served & {
+    /** The schedules the deployment's coordinators are given. */
+    readonly schedules?: readonly AnySchedule[]
+    /** The pools the deployment runs workers for; unchecked when omitted. */
+    readonly pools?: readonly string[]
+  },
+): void {
+  const { workflows, tasks } = closure(served)
+  const contracts: AnyContract[] = [...workflows, ...tasks]
+
+  // A run is started by route, so a copy of a contract would be written
+  // with one schema and read with another.
+  const registered = new Map<string, AnyContract>()
+  const copies = new Set<string>()
+  for (const contract of contracts) {
+    const key = contractKey(contract)
+    const known = registered.get(key)
+    if (known && known !== contract) copies.add(contractLabel(contract))
+    registered.set(key, contract)
   }
-  if (duplicates.size > 0) {
+  if (copies.size > 0) {
     throw new Error(
-      `Declarations [${listed(duplicates)}] are registered more than once; a workflow or task is registered once per revision`,
+      `Contracts [${listed(copies)}] exist as more than one object; a reference and what is served must be one contract`,
     )
   }
 
-  // A run is started by route, so a copy of a declaration would be written
-  // with one schema and read with another.
-  const complete = (targets: Iterable<Declaration>, referrers: string) => {
-    const missing = { workflow: new Set<string>(), task: new Set<string>() }
-    const copies = new Set<string>()
-    for (const target of new Set(targets)) {
-      const known = registered.get(routeKey(target))
-      if (!known) missing[target.kind].add(routeLabel(target))
-      else if (known !== target) copies.add(routeLabel(target))
+  const given = implementationsOf(served.implementations ?? [])
+  const missing = new Set<string>()
+  for (const contract of contracts) {
+    if (contract.kind === 'task' && isActivityTask(contract as AnyTask)) {
+      continue
     }
-    if (missing.workflow.size > 0) {
-      throw new Error(
-        `Workflows [${listed(missing.workflow)}] referenced by ${referrers} are not registered`,
-      )
-    }
-    if (missing.task.size > 0) {
-      throw new Error(
-        `Tasks [${listed(missing.task)}] referenced by ${referrers} are not registered`,
-      )
-    }
-    if (copies.size > 0) {
-      throw new Error(
-        `Declarations [${listed(copies)}] exist as more than one object; a reference and what is registered must be one declaration`,
-      )
+    if ('builtIn' in contract && contract.builtIn) continue
+    const implementation = given.get(contractKey(contract))
+    if (!implementation) missing.add(contractLabel(contract))
+    else if (implementation.contract !== contract) {
+      copies.add(contractLabel(contract))
     }
   }
-  complete(
-    workflows.flatMap(({ steps, uses = [] }): Declaration[] => [
-      ...steps.flatMap((step) => stepTargets(step).map(({ target }) => target)),
-      // A durable workflow may start any of these, as its runs come to it.
-      ...uses,
-    ]),
-    'registered workflows',
-  )
-  complete(
-    schedules.map(({ runnable }) => runnable),
-    'schedules',
-  )
+  if (missing.size > 0) {
+    throw new Error(
+      `Contracts [${listed(missing)}] have no implementation: give the layer their \`.toLayer\` makes`,
+    )
+  }
+  if (copies.size > 0) {
+    throw new Error(
+      `Implementations of [${listed(copies)}] were made from another object than the contract served`,
+    )
+  }
+  const stray = new Set<string>()
+  for (const [key, { contract }] of given) {
+    if (!registered.has(key)) stray.add(contractLabel(contract))
+  }
+  if (stray.size > 0) {
+    throw new Error(
+      `Implementations of [${listed(stray)}] are given for contracts no root reaches: serve them as roots`,
+    )
+  }
 
-  if (!pools) return
+  const unserved = new Set<string>()
+  for (const { runnable } of served.schedules ?? []) {
+    const known = registered.get(contractKey(runnable))
+    if (known !== runnable) unserved.add(contractLabel(runnable))
+  }
+  if (unserved.size > 0) {
+    throw new Error(
+      `Contracts [${listed(unserved)}] referenced by schedules are not served`,
+    )
+  }
+
+  if (!served.pools) return
   const undeclared = new Set<string>()
   for (const { pool } of registered.values()) {
-    if (!pools.includes(pool)) undeclared.add(pool)
+    if (!served.pools.includes(pool)) undeclared.add(pool)
   }
   if (undeclared.size > 0) {
     throw new Error(
-      `Execution pools [${listed(undeclared)}] named by declarations are not declared`,
+      `Execution pools [${listed(undeclared)}] named by contracts are not declared`,
     )
   }
 }

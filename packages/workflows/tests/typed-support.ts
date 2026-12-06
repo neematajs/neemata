@@ -1,10 +1,9 @@
 import * as Effect from 'effect/Effect'
 
 import type {
-  AnyTask,
+  AnyImplementationLayer,
   CleanupTimeout,
   DefinitionConflict,
-  ServedWorkflow,
   StorageError,
 } from '../src/index.ts'
 import { InMemory, Store, Worker } from '../src/index.ts'
@@ -49,12 +48,14 @@ const during = <R>(
   )
 
 /** A coordinator of the workflows alone: nothing runs their handlers. */
-export const coordinate = (workflows: readonly ServedWorkflow[], ms = 0) =>
-  during((pollMs) => [Worker.coordinator({ workflows, pollMs })], ms)
+export const coordinate = <const L extends AnyImplementationLayer = never>(
+  served: Omit<Worker.Served<L>, 'tasks'>,
+  ms = 0,
+) => during((pollMs) => [Worker.coordinator({ ...served, pollMs })], ms)
 
 /** An execution worker alone: nothing advances the runs. */
-export const execute = <W extends ServedWorkflow, T extends AnyTask>(
-  served: Worker.Served<W, T>,
+export const execute = <const L extends AnyImplementationLayer = never>(
+  served: Worker.Served<L>,
   ms = 0,
 ) =>
   during(
@@ -66,13 +67,19 @@ export const execute = <W extends ServedWorkflow, T extends AnyTask>(
  * Both worker roles for what is served, long enough for any run of these
  * tests to end and for a command nobody may work to be given back often.
  */
-export const serve = <W extends ServedWorkflow, T extends AnyTask>(
-  served: Worker.Served<W, T>,
+export const serve = <const L extends AnyImplementationLayer = never>(
+  served: Worker.Served<L>,
   ms = 20_000,
 ) =>
   during(
     (pollMs) => [
-      Worker.coordinator({ workflows: served.workflows ?? [], pollMs }),
+      Worker.coordinator({
+        workflows: served.workflows ?? [],
+        ...(served.implementations === undefined
+          ? {}
+          : { implementations: served.implementations }),
+        pollMs,
+      }),
       Worker.execution({ ...served, pollMs, concurrency: 8 }),
     ],
     ms,

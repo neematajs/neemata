@@ -27,7 +27,7 @@ export default createWorkflowsRuntime({
 })
 ```
 
-The planner describes deployment, not application declarations or clients.
+The planner describes deployment, not application contracts or clients.
 It executes in Neem's host-runner thread; keep app imports in the worker.
 
 ```ts
@@ -42,7 +42,7 @@ export default defineWorkflowsPlanner(() => ({
 
 `defineWorkflowsPlanner` takes a zero-argument sync/async factory returning
 `{ coordinator?, pools }`. At least one named execution pool is required, and
-every pool a declaration names must be planned. The coordinator and each pool
+every pool a contract names must be planned. The coordinator and each pool
 take `threads` (default 1, a positive integer) plus the options of the worker
 they run, passed through unchanged: `concurrency` (1), `leaseMs` (30,000) and
 `pollMs` (250) for both, `cleanupTimeoutMs` (5,000) for pools, and the
@@ -55,19 +55,22 @@ threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`.
 
 `defineWorkflowsWorker` from `@nmtjs/workflows/neem/worker` (requires the
 `@nmtjs/effect` and `effect@^4.1.4` peers) takes
-`{ workflows?, tasks?, schedules?, store, layer? }`:
+`{ workflows?, tasks?, implementations?, schedules?, store, layer? }`:
 
-- `workflows` / `tasks` are declaration arrays, typically
-  `Root.workflows` / `Root.tasks`. Repeated declarations count once.
+- `workflows` / `tasks` are the roots, as contract arrays: every child
+  workflow and task a root can start is served with it, so a task is listed
+  only when runs of it are started on their own.
+- `implementations` are the layers the contracts' `.toLayer` made, one per
+  contract with handlers. A root or implementation listed twice counts once.
 - `schedules` is the deployment's complete list. Coordinators reconcile the
   stored schedules to it, removing any other; omitted, they are left alone.
 - `store(ctx)` returns a `Layer` providing `Store`. Every thread builds its
   own, so threads share runs only through a durable store (PostgreSQL or
   Redis); `InMemory.layer()` is per thread.
 - `layer(ctx)` returns a `Layer` of the handlers' services; it may require
-  `Store`. Its type must cover every task and activity handler of the
-  definition; it is optional only when they need none. It is built only in
-  execution threads.
+  `Store`. Its type must cover the services every implementation carries,
+  whatever pool runs it; it is optional only when they need none. It is
+  built only in execution threads.
 - Both are called each time a thread starts, including dev reloads in the
   same thread. `ctx.data` names the `role` (`'coordinator' | 'execution'`),
   the `pool` and the planned `pools`; `ctx.logger` receives `Effect.log*`.
@@ -75,23 +78,27 @@ threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`.
 ```ts
 // workflows.worker.ts
 import { NodeRedis } from '@effect/platform-node'
-import { task } from '@nmtjs/workflows'
+import { Task } from '@nmtjs/workflows'
 import { defineWorkflowsWorker } from '@nmtjs/workflows/neem/worker'
 import * as Redis from '@nmtjs/workflows/redis'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 
-const Normalize = task({
-  name: 'normalize',
+// The contract; app code that starts runs imports it, usually from a module
+// of its own.
+const Normalize = Task.make('normalize', {
   pool: 'jobs',
   input: Schema.String,
   output: Schema.String,
-  handler: (input) => Effect.succeed(input.trim()),
 })
+
+// The handler: only the worker imports it.
+const NormalizeLive = Normalize.toLayer((input) => Effect.succeed(input.trim()))
 
 export default defineWorkflowsWorker({
   tasks: [Normalize],
+  implementations: [NormalizeLive],
   store: () =>
     Redis.layer({ prefix: 'jobs:' }).pipe(
       Layer.provide(NodeRedis.layer({ url: process.env.REDIS_URL! })),
@@ -100,8 +107,9 @@ export default defineWorkflowsWorker({
 ```
 
 A thread starts only if `Worker.verify` accepts the definition with the
-planned pools and schedules: missing child workflows, tasks or schedule
-targets, two declarations of one name and revision, and undeclared pools fail
+planned pools and schedules: a contract a root or schedule can start without
+an implementation, an implementation given twice or for a contract no root
+reaches, two contracts of one name and revision, and undeclared pools fail
 startup before anything is acquired.
 
 On stop, Neem interrupts the thread: handlers are interrupted and their

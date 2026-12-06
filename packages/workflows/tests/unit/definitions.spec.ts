@@ -2,14 +2,19 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import type { DefinitionRecord, Mutation } from '../../src/index.ts'
+import type {
+  AnyStaticWorkflow,
+  DefinitionRecord,
+  Mutation,
+  WorkflowProgram,
+} from '../../src/index.ts'
 import {
   Client,
   describeDefinition,
   InMemory,
+  StaticWorkflow,
   Store,
-  task,
-  workflow,
+  Task,
 } from '../../src/index.ts'
 
 const text = Schema.String
@@ -17,21 +22,21 @@ const io = { pool: 'test', input: text, output: text }
 
 /** `flow@v1` over one task, the workflow's steps as given. */
 function declare(steps: readonly string[] = ['work']) {
-  const Work = task({
-    ...io,
-    name: 'work',
-    revision: 'v1',
-    handler: (input) => Effect.succeed(input),
-  })
-  const Flow = workflow(
-    { ...io, name: 'flow', revision: 'v1', title: 'Flow' },
+  const Work = Task.make('work', { ...io, revision: 'v1' })
+  const Flow = StaticWorkflow.make(
+    'flow',
+    { ...io, revision: 'v1', title: 'Flow', uses: { work: Work } },
     function* (w) {
-      for (const step of steps) yield* w.task(step, Work, { input: w.input })
+      for (const step of steps) yield* w.work({ name: step, input: w.input })
       return w.input
     },
   )
   return { Work, Flow }
 }
+
+/** The program a worker runs for a workflow without activities. */
+const programOf = (workflow: AnyStaticWorkflow) =>
+  workflow.builtIn!.programs[0] as WorkflowProgram
 
 const keyOf = (kind: string, name: string) =>
   `revision:${JSON.stringify([kind, name, 'v1'])}`
@@ -42,7 +47,7 @@ describe('what a declaration carries for the engine', () => {
     const flow = describeDefinition(Flow)
     const work = describeDefinition(Work)
 
-    expect(Flow.program.definition).toStrictEqual({
+    expect(Flow.definition).toStrictEqual({
       graphHash: flow.graphHash,
       presentation: { title: 'Flow' },
       records: [
@@ -53,22 +58,24 @@ describe('what a declaration carries for the engine', () => {
       ],
     })
     // A step names its target's description, which is the target's own.
-    expect(Flow.program.steps).toMatchObject([{ task: { name: 'work' } }])
-    const [step] = Flow.program.steps
-    expect(step!.kind === 'task' && step.task.definition).toBe(
-      Work.program.definition,
-    )
+    expect(programOf(Flow).steps).toMatchObject([{ task: { name: 'work' } }])
+    const [step] = programOf(Flow).steps
+    expect(step!.kind === 'task' && step.task.definition).toBe(Work.definition)
   })
 
   it('is its own graph alone without a revision', () => {
     const Pinned = declare().Work
-    const Loose = workflow({ ...io, name: 'loose' }, function* (w) {
-      return yield* w.task('work', Pinned, { input: w.input })
-    })
+    const Loose = StaticWorkflow.make(
+      'loose',
+      { ...io, uses: { work: Pinned } },
+      function* (w) {
+        return yield* w.work({ input: w.input })
+      },
+    )
     const { graphHash, structure } = describeDefinition(Loose)
 
     // Nothing pins what it references: the child brings its own records.
-    expect(Loose.program.definition).toStrictEqual({
+    expect(Loose.definition).toStrictEqual({
       graphHash,
       records: [{ key: `graph:${graphHash}`, value: structure }],
     })
@@ -89,14 +96,11 @@ describe('saving definitions', () => {
         yield* Client.start(Flow, 'b')
 
         expect(commits.map(({ definitions }) => definitions)).toStrictEqual([
-          Flow.program.definition!.records,
+          Flow.definition.records,
           [],
         ])
         expect(Array.from(memory.inspect.definitions())).toStrictEqual(
-          Flow.program.definition!.records.map(({ key, value }) => [
-            key,
-            value,
-          ]),
+          Flow.definition.records.map(({ key, value }) => [key, value]),
         )
       }),
       Store,

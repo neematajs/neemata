@@ -109,12 +109,9 @@ export function describeDefinition(
   }
 }
 
-/** What a declaration a durable workflow uses describes itself as, if anything. */
+/** What a contract a dynamic workflow uses describes itself as, if anything. */
 function described(target: unknown) {
-  const program = (
-    target as { readonly program?: { readonly definition?: Described } }
-  ).program
-  return program?.definition
+  return (target as { readonly definition?: Described }).definition
 }
 
 function deepFreeze<A>(value: A): A {
@@ -153,7 +150,7 @@ export function describe(definition: Definition): Described {
     for (const step of definition.steps) {
       for (const { target } of stepTargets(step)) {
         // A target's records are its own closure already.
-        target.program.definition?.records.forEach(add)
+        target.definition?.records.forEach(add)
       }
     }
     for (const target of definition.uses ?? []) {

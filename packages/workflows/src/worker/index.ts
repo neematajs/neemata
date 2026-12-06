@@ -1,7 +1,6 @@
 import * as Effect from 'effect/Effect'
 
-import type { AnyTask } from '../dsl/task.ts'
-import type { ServedWorkflow } from '../dsl/workflow.ts'
+import type { AnyImplementationLayer } from '../dsl/implementation.ts'
 import type {
   CleanupTimeout,
   DefinitionConflict,
@@ -18,7 +17,7 @@ import { Store } from '../store.ts'
 import { runAttempt } from './attempt.ts'
 import { jobs, periodically, reconcileSchedules } from './maintenance.ts'
 import { backoffMs, pool, resolve, surviving } from './pool.ts'
-import { serving } from './serve.ts'
+import { serving, verify } from './serve.ts'
 
 export type Options = PoolOptions & {
   /** The code this worker has: it takes work of these routes only. */
@@ -48,12 +47,19 @@ export type ExecutionOptions = {
  */
 export const coordinator = (
   options: MaintenanceOptions &
-    (Options | (PoolOptions & Pick<Served, 'workflows'>)),
+    (Options | (PoolOptions & Omit<Served, 'tasks'>)),
 ): Effect.Effect<never, DefinitionConflict | StorageError, Store> => {
   const registry =
     'registry' in options
       ? options.registry
-      : serving({ workflows: options.workflows })
+      : serving({
+          ...(options.workflows === undefined
+            ? {}
+            : { workflows: options.workflows }),
+          ...(options.implementations === undefined
+            ? {}
+            : { implementations: options.implementations }),
+        })
   const maintenance = jobs(registry, options)
   // Before any slot is fired: a fire pins its run to what is reconciled.
   const reconciled = options.schedules
@@ -133,20 +139,19 @@ export function execution<R = never>(
   options: Options & ExecutionOptions,
 ): Effect.Effect<never, CleanupTimeout | StorageError, Store | R>
 export function execution<
-  W extends ServedWorkflow = never,
-  T extends AnyTask = never,
+  const L extends AnyImplementationLayer = never,
   Pool extends string = string,
 >(
   options: PoolOptions &
     ExecutionOptions &
-    Served<W, T> & {
+    Served<L> & {
       /** The pool this worker is of; it serves every pool when omitted. */
       readonly pool?: Pool
     },
 ): Effect.Effect<
   never,
   CleanupTimeout | StorageError,
-  Store | PoolServices<W | T, Pool>
+  Store | PoolServices<L, Pool>
 >
 export function execution(
   options: ExecutionOptions &
@@ -172,6 +177,60 @@ export function execution(
   )
 }
 
+/**
+ * A coordinator and an execution worker of every pool, in one Effect: for
+ * tests and for applications of one process. It checks what it serves with
+ * `verify` before it starts, and ends when either worker fails.
+ */
+export function serve<const L extends AnyImplementationLayer = never>(
+  options: Served<L> &
+    Pick<MaintenanceOptions, 'schedules'> & {
+      readonly coordinator?: PoolOptions & Omit<MaintenanceOptions, 'schedules'>
+      readonly execution?: PoolOptions & ExecutionOptions
+    },
+): Effect.Effect<
+  never,
+  CleanupTimeout | DefinitionConflict | StorageError,
+  Store | PoolServices<L, string>
+> {
+  const { coordinator: coordinating = {}, execution: executing = {} } = options
+  const served = {
+    ...(options.workflows === undefined
+      ? {}
+      : { workflows: options.workflows }),
+    ...(options.tasks === undefined ? {} : { tasks: options.tasks }),
+    ...(options.implementations === undefined
+      ? {}
+      : { implementations: options.implementations }),
+  }
+  return Effect.suspend(() => {
+    verify({
+      ...served,
+      ...(options.schedules === undefined
+        ? {}
+        : { schedules: options.schedules }),
+    })
+    return Effect.raceFirst(
+      coordinator({
+        ...coordinating,
+        ...served,
+        ...(options.schedules === undefined
+          ? {}
+          : { schedules: options.schedules }),
+      }),
+      execution({ ...executing, ...served }) as Effect.Effect<
+        never,
+        CleanupTimeout | StorageError,
+        Store
+      >,
+    )
+  }) as Effect.Effect<
+    never,
+    CleanupTimeout | DefinitionConflict | StorageError,
+    Store | PoolServices<L, string>
+  >
+}
+
 export {
   drainCancellations,
   fireSchedules,
@@ -185,5 +244,5 @@ export type {
   PruneParams,
   SweepOptions,
 } from './maintenance.ts'
-export { verify } from './serve.ts'
+export { closure, verify } from './serve.ts'
 export type { PoolServices, Served } from './serve.ts'

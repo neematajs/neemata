@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { threadId } from 'node:worker_threads'
 
-import { schedule, task, workflow } from '@nmtjs/workflows'
+import { Activity, schedule, StaticWorkflow, Task } from '@nmtjs/workflows'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -79,23 +79,27 @@ const stubborn = (name: string) =>
   )
 
 /** Two tasks of one pool; the first attempt of each never ends. */
-export const recovery = ['timed', 'sibling'].map((name) =>
-  task({
-    name: `it.recovery.${name}`,
+export const recovery = (['timed', 'sibling'] as const).map((name) =>
+  Task.make(`it.recovery.${name}`, {
     pool: 'recovery',
     input: Schema.Number,
     output: Schema.Number,
     retry: { attempts: 3 },
     // The timed one is told to stop by its time limit, and does not.
     ...(name === 'timed' ? { timeout: '300ms' as const } : {}),
-    handler: (input: number) =>
-      Effect.gen(function* () {
-        yield* stubborn(name)
-        yield* record('recovered', { name })
-        return input + 1
-      }),
   }),
 )
+
+export const recoveryLive = recovery.map((task) => {
+  const name = task.name.slice('it.recovery.'.length)
+  return task.toLayer((input) =>
+    Effect.gen(function* () {
+      yield* stubborn(name)
+      yield* record('recovered', { name })
+      return input + 1
+    }),
+  )
+})
 
 const Hold = Schema.Literals(['none', 'activity', 'task', 'pass'])
 
@@ -111,40 +115,48 @@ export type OrderInput = typeof OrderInput.Type
 const StampInput = Schema.Struct({ key: Schema.String, hold: Schema.Boolean })
 
 /** A task on a pool of its own; every step that is a task runs it. */
-export const Stamp = task({
-  name: 'it.stamp',
+export const Stamp = Task.make('it.stamp', {
   pool: 'stamps',
   input: StampInput,
   output: Schema.String,
-  handler: ({ key, hold }, attempt) =>
-    Effect.gen(function* () {
-      if (hold) yield* gate(`${key}.task`)
-      yield* record('ran', { step: key, work: attempt.idempotencyKey })
-      return `stamped:${key}`
-    }),
 })
+
+export const StampLive = Stamp.toLayer(({ key, hold }, attempt) =>
+  Effect.gen(function* () {
+    if (hold) yield* gate(`${key}.task`)
+    yield* record('ran', { step: key, work: attempt.idempotencyKey })
+    return `stamped:${key}`
+  }),
+)
 
 const PackInput = Schema.Struct({ order: Schema.String, item: Schema.String })
 
 /** A child workflow of one activity. */
-export const Pack = workflow(
-  { name: 'it.pack', pool: 'orders', input: PackInput, output: Schema.String },
+export const Pack = StaticWorkflow.make(
+  'it.pack',
+  {
+    pool: 'orders',
+    input: PackInput,
+    output: Schema.String,
+    activities: {
+      box: Activity.make({ input: PackInput, output: Schema.String }),
+    },
+  },
   function* (w) {
-    return yield* w.activity('box', {
-      input: PackInput,
-      output: Schema.String,
-      from: w.input,
-      handler: ({ order, item }, attempt) =>
-        Effect.as(
-          record('ran', {
-            step: `${order}:box:${item}`,
-            work: attempt.idempotencyKey,
-          }),
-          `boxed:${item}`,
-        ),
-    })
+    return yield* w.box({ input: w.input })
   },
 )
+
+export const PackLive = Pack.toLayer({
+  box: ({ order, item }, attempt) =>
+    Effect.as(
+      record('ran', {
+        step: `${order}:box:${item}`,
+        work: attempt.idempotencyKey,
+      }),
+      `boxed:${item}`,
+    ),
+})
 
 const OrderOutput = Schema.Struct({
   id: Schema.String,
@@ -159,30 +171,30 @@ const OrderOutput = Schema.Struct({
 })
 
 /** One step of every kind the engine has. */
-export const Order = workflow(
-  { name: 'it.order', pool: 'orders', input: OrderInput, output: OrderOutput },
+export const Order = StaticWorkflow.make(
+  'it.order',
+  {
+    pool: 'orders',
+    input: OrderInput,
+    output: OrderOutput,
+    activities: {
+      prepare: Activity.make({ input: OrderInput, output: Schema.Number }),
+      standard: Activity.make({ input: Schema.String, output: Schema.String }),
+      label: Activity.make({ input: Schema.String, output: Schema.String }),
+    },
+    uses: { stamp: Stamp, pack: Pack },
+  },
   function* (w) {
-    const prepared = yield* w.activity('prepare', {
-      input: OrderInput,
-      output: Schema.Number,
-      from: w.input,
-      handler: ({ id, items, hold }, attempt) =>
-        Effect.gen(function* () {
-          if (hold === 'activity') yield* gate(`${id}.activity`)
-          yield* record('ran', {
-            step: `${id}:prepare`,
-            work: attempt.idempotencyKey,
-          })
-          return items.length
-        }),
-    })
-    const stamped = yield* w.task('first', Stamp, {
+    const prepared = yield* w.prepare({ input: w.input })
+    const stamped = yield* w.stamp({
+      name: 'first',
       input: Effect.map(w.input, ({ id, hold }) => ({
         key: `${id}:first`,
         hold: hold === 'task',
       })),
     })
-    const lines = yield* w.mapTask('lines', Stamp, {
+    const lines = yield* w.stamp.map({
+      name: 'lines',
       item: Schema.String,
       items: Effect.map(w.input, ({ items }) => items),
       input: (item) =>
@@ -192,10 +204,11 @@ export const Order = workflow(
         })),
       concurrency: 2,
     })
-    const pack = yield* w.workflow('pack', Pack, {
+    const pack = yield* w.pack({
       input: Effect.map(w.input, ({ id }) => ({ order: id, item: 'all' })),
     })
-    const parcels = yield* w.mapWorkflow('parcels', Pack, {
+    const parcels = yield* w.pack.map({
+      name: 'parcels',
       item: Schema.String,
       items: Effect.map(w.input, ({ items }) => items),
       input: (item) => Effect.map(w.input, ({ id }) => ({ order: id, item })),
@@ -206,43 +219,19 @@ export const Order = workflow(
         return express ? 'express' : 'standard'
       }),
       cases: (p) => ({
-        express: p.task(Stamp, {
+        express: p.stamp({
           input: Effect.map(w.input, ({ id }) => ({
             key: `${id}:express`,
             hold: false,
           })),
         }),
-        standard: p.activity({
-          input: Schema.String,
-          output: Schema.String,
-          from: Effect.map(w.input, ({ id }) => id),
-          handler: (id, attempt) =>
-            Effect.as(
-              record('ran', {
-                step: `${id}:standard`,
-                work: attempt.idempotencyKey,
-              }),
-              `standard:${id}`,
-            ),
-        }),
+        standard: p.standard({ input: Effect.map(w.input, ({ id }) => id) }),
       }),
     })
     const wrap = yield* w.parallel('wrap', {
       members: (p) => ({
-        label: p.activity({
-          input: Schema.String,
-          output: Schema.String,
-          from: Effect.map(w.input, ({ id }) => id),
-          handler: (id, attempt) =>
-            Effect.as(
-              record('ran', {
-                step: `${id}:label`,
-                work: attempt.idempotencyKey,
-              }),
-              `label:${id}`,
-            ),
-        }),
-        receipt: p.task(Stamp, {
+        label: p.label({ input: Effect.map(w.input, ({ id }) => id) }),
+        receipt: p.stamp({
           input: Effect.map(w.input, ({ id }) => ({
             key: `${id}:receipt`,
             hold: false,
@@ -267,6 +256,31 @@ export const Order = workflow(
     })
   },
 )
+
+export const OrderLive = Order.toLayer({
+  prepare: ({ id, items, hold }, attempt) =>
+    Effect.gen(function* () {
+      if (hold === 'activity') yield* gate(`${id}.activity`)
+      yield* record('ran', {
+        step: `${id}:prepare`,
+        work: attempt.idempotencyKey,
+      })
+      return items.length
+    }),
+  standard: (id, attempt) =>
+    Effect.as(
+      record('ran', { step: `${id}:standard`, work: attempt.idempotencyKey }),
+      `standard:${id}`,
+    ),
+  label: (id, attempt) =>
+    Effect.as(
+      record('ran', { step: `${id}:label`, work: attempt.idempotencyKey }),
+      `label:${id}`,
+    ),
+})
+
+/** Every implementation a deployment of `Order` needs. */
+export const OrderImplementations = [OrderLive, PackLive, StampLive] as const
 
 /** What a run of `Order` ends with. */
 export const orderOutput = ({ id, items, express }: OrderInput) => ({
@@ -295,23 +309,25 @@ export const orderSteps = ({ id, items, express }: OrderInput) =>
   ].toSorted()
 
 /** What a schedule starts: one activity that records its run. */
-export const Tick = workflow(
+export const Tick = StaticWorkflow.make(
+  'it.tick',
   {
-    name: 'it.tick',
     pool: 'orders',
     input: Schema.String,
     output: Schema.String,
+    activities: {
+      tick: Activity.make({ input: Schema.String, output: Schema.String }),
+    },
   },
   function* (w) {
-    return yield* w.activity('tick', {
-      input: Schema.String,
-      output: Schema.String,
-      from: w.input,
-      handler: (text, attempt) =>
-        Effect.as(record('ticked', { runId: attempt.runId }), text),
-    })
+    return yield* w.tick({ input: w.input })
   },
 )
+
+export const TickLive = Tick.toLayer({
+  tick: (text, attempt) =>
+    Effect.as(record('ticked', { runId: attempt.runId }), text),
+})
 
 export const EverySecond = schedule({
   name: 'it.every-second',
@@ -359,49 +375,55 @@ export function generation(
       return `${input}|${step}@${revision}`
     })
 
-  const Work = task({
-    name: 'it.rev.task',
+  const Work = Task.make('it.rev.task', {
     revision,
     pool,
     input: text,
     output: text,
-    handler: (input) => stamp('task', input),
   })
-  const Child = workflow(
-    { name: 'it.rev.child', revision, pool, input: text, output: text },
+  const WorkLive = Work.toLayer((input) => stamp('task', input))
+
+  const Child = StaticWorkflow.make(
+    'it.rev.child',
+    {
+      revision,
+      pool,
+      input: text,
+      output: text,
+      activities: { step: Activity.make({ input: text, output: text }) },
+    },
     function* (w) {
-      return yield* w.activity('step', {
-        input: text,
-        output: text,
-        from: w.input,
-        handler: (input) => stamp('child', input),
-      })
+      return yield* w.step({ input: w.input })
     },
   )
-  const Parent = workflow(
+  const ChildLive = Child.toLayer({ step: (input) => stamp('child', input) })
+
+  // Reshaped, the first step is another one: the graph changes, not the code.
+  const first = reshaped ? 'renamed' : 'first'
+  const Parent = StaticWorkflow.make(
+    'it.rev.parent',
     {
-      name: 'it.rev.parent',
       revision,
       pool,
       input: text,
       output: Schema.Array(text),
+      activities: { [first]: Activity.make({ input: text, output: text }) },
+      uses: { work: Work, sub: Child },
     },
     function* (w) {
-      const first = yield* w.activity(reshaped ? 'renamed' : 'first', {
-        input: text,
-        output: text,
-        from: w.input,
-        handler: (input) =>
-          Effect.gen(function* () {
-            if (input.startsWith('hang')) yield* gate(`${input}.${revision}`)
-            return yield* stamp('first', input)
-          }),
-      })
-      const work = yield* w.task('work', Work, { input: w.input })
-      const sub = yield* w.workflow('sub', Child, { input: w.input })
-      return Effect.all([first, work, sub])
+      const one = yield* w[first]!({ input: w.input })
+      const work = yield* w.work({ input: w.input })
+      const sub = yield* w.sub({ input: w.input })
+      return Effect.all([one, work, sub])
     },
   )
+  const ParentLive = Parent.toLayer({
+    [first]: (input: string) =>
+      Effect.gen(function* () {
+        if (input.startsWith('hang')) yield* gate(`${input}.${revision}`)
+        return yield* stamp('first', input)
+      }),
+  })
 
   return {
     revision,
@@ -409,8 +431,12 @@ export function generation(
     Parent,
     Child,
     Work,
+    ParentLive,
+    ChildLive,
+    WorkLive,
     workflows: [Parent, Child],
     tasks: [Work],
+    implementations: [ParentLive, ChildLive, WorkLive],
   }
 }
 

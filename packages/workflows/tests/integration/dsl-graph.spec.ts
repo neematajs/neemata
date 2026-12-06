@@ -3,8 +3,9 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
 import type { Definition } from '../../src/graph/index.ts'
+import type { WorkflowProgram } from '../../src/program.ts'
 import type { Saved } from '../promise-engine.ts'
-import { task, workflow } from '../../src/dsl/index.ts'
+import { Activity, StaticWorkflow, Task } from '../../src/dsl/index.ts'
 import {
   canonicalJson,
   captureGraphPresentation,
@@ -16,6 +17,7 @@ import {
   serializeWorkflowGraph,
   structureSlots,
 } from '../../src/graph/index.ts'
+import { programOf } from '../dsl-support.ts'
 import { Billing } from '../fixtures/billing.ts'
 import { Fulfillment } from '../fixtures/fulfillment.ts'
 import { PROMISE_ENGINE } from '../promise-engine.ts'
@@ -30,58 +32,63 @@ type Labels = { readonly title?: string; readonly description?: string }
  */
 function declare(revision?: string, labels: Labels = {}) {
   const options = { revision, pool: 'graph', input: text, output: text }
-  const echo = {
-    input: text,
-    output: text,
-    handler: (value: string) => Effect.succeed(value),
-  }
+  const echo = Activity.make({ input: text, output: text })
+  const handler = (value: string) => Effect.succeed(value)
   const items = {
     item: text,
     items: Effect.succeed([]),
     input: (item: string) => Effect.succeed(item),
   }
 
-  const embed = task({
-    ...options,
-    ...labels,
-    ...echo,
-    name: 'graph.embed',
-  })
-  const child = workflow(
-    { ...options, ...labels, name: 'graph.child' },
+  const embed = Task.make('graph.embed', { ...options, ...labels })
+  const child = StaticWorkflow.make(
+    'graph.child',
+    { ...options, ...labels, activities: { step: echo } },
     function* (w) {
-      return yield* w.activity('step', { ...echo, from: w.input })
+      return yield* w.step({ input: w.input })
     },
   )
-  const parent = workflow(
-    { ...options, ...labels, name: 'graph.parent' },
+  const parent = StaticWorkflow.make(
+    'graph.parent',
+    {
+      ...options,
+      ...labels,
+      activities: { load: echo, inline: echo },
+      uses: { embed, child },
+    },
     function* (w) {
       const input = w.input
-      yield* w.activity('load', { ...echo, ...labels, from: input })
-      yield* w.task('embed', embed, { ...labels, input })
+      yield* w.load({ ...labels, input })
+      yield* w.embed({ ...labels, input })
       yield* w.branch('route', {
         ...labels,
         select: Effect.succeed('inline' as const),
         cases: (p) => ({
-          viaTask: p.task(embed, { ...labels, input }),
-          viaChild: p.workflow(child, { ...labels, input }),
-          inline: p.activity({ ...echo, ...labels, from: input }),
+          viaTask: p.embed({ ...labels, input }),
+          viaChild: p.child({ ...labels, input }),
+          inline: p.inline({ ...labels, input }),
         }),
       })
       yield* w.parallel('both', {
         ...labels,
         members: (p) => ({
-          left: p.task(embed, { input }),
-          right: p.workflow(child, { input }),
+          left: p.embed({ input }),
+          right: p.child({ input }),
         }),
       })
-      yield* w.mapTask('each', embed, { ...labels, ...items })
-      yield* w.mapWorkflow('eachChild', child, { ...labels, ...items })
+      yield* w.embed.map({ ...labels, ...items, name: 'each' })
+      yield* w.child.map({ ...labels, ...items, name: 'eachChild' })
       return input
     },
   )
 
-  return { task: embed, child, parent }
+  return {
+    task: embed,
+    child,
+    parent,
+    taskLive: embed.toLayer(handler),
+    parentLive: parent.toLayer({ load: handler, inline: handler }),
+  }
 }
 
 describe('canonical JSON', () => {
@@ -154,17 +161,23 @@ describe('structural hash', () => {
       declare('2026-01', { title: 'Title', description: 'Text' }).parent,
     )
     const step = (retry?: { readonly attempts: number }) =>
-      workflow(
-        { name: 'graph.step', pool: 'graph', input: text, output: text },
+      StaticWorkflow.make(
+        'graph.step',
+        {
+          pool: 'graph',
+          input: text,
+          output: text,
+          activities: {
+            step: Activity.make({
+              input: text,
+              output: text,
+              retry,
+              timeout: retry && '5s',
+            }),
+          },
+        },
         function* (w) {
-          return yield* w.activity('step', {
-            input: text,
-            output: text,
-            from: w.input,
-            retry,
-            timeout: retry && '5s',
-            handler: (value) => Effect.succeed(value),
-          })
+          return yield* w.step({ input: w.input })
         },
       )
 
@@ -177,20 +190,25 @@ describe('structural hash', () => {
 
   it('changes with the order of nodes and of cases', () => {
     const { task } = declare()
-    const options = { pool: 'graph', input: text, output: text }
+    const options = {
+      pool: 'graph',
+      input: text,
+      output: text,
+      uses: { embed: task },
+    }
     const build = (order: readonly string[]) =>
-      workflow({ ...options, name: 'graph.order' }, function* (w) {
+      StaticWorkflow.make('graph.order', options, function* (w) {
         for (const name of order) {
-          yield* w.task(name, task, { input: w.input })
+          yield* w.embed({ name, input: w.input })
         }
         return w.input
       })
     const branch = (order: readonly ('one' | 'two')[]) =>
-      workflow({ ...options, name: 'graph.cases' }, function* (w) {
+      StaticWorkflow.make('graph.cases', options, function* (w) {
         return yield* w.branch('route', {
           select: Effect.succeed('one' as const),
           cases: (p) => {
-            const member = p.task(task, { input: w.input })
+            const member = p.embed({ input: w.input })
             const [first, second] = order
             // Declared in this order, whatever the keys sort to.
             return { [first!]: member, [second!]: member } as Record<
@@ -457,16 +475,15 @@ describe('revision manifest', () => {
   it('keeps a parent graph hash when only a child revision changes', () => {
     function parentOf(taskRevision: string, revision: string) {
       const options = { pool: 'graph', input: text, output: text }
-      const work = task({
+      const work = Task.make('graph.bump.task', {
         ...options,
-        name: 'graph.bump.task',
         revision: taskRevision,
-        handler: (value) => Effect.succeed(value),
       })
-      return workflow(
-        { ...options, name: 'graph.bump.parent', revision },
+      return StaticWorkflow.make(
+        'graph.bump.parent',
+        { ...options, revision, uses: { work } },
         function* (w) {
-          return yield* w.task('work', work, { input: w.input })
+          return yield* w.work({ input: w.input })
         },
       )
     }
@@ -484,7 +501,7 @@ describe('revisions', () => {
   const options = { pool: 'graph', input: text, output: text }
   const loose = declare()
   const pinned = declare('v1')
-  const strict = { ...options, name: 'graph.strict', revision: 'v1' }
+  const strict = { ...options, revision: 'v1' }
   const items = {
     item: text,
     items: Effect.succeed([]),
@@ -496,7 +513,7 @@ describe('revisions', () => {
       name: 'graph.parent',
       revision: 'v1',
     })
-    expect(pinned.parent.program).toMatchObject({
+    expect(programOf(pinned.parentLive)).toMatchObject({
       name: 'graph.parent',
       revision: 'v1',
       steps: [
@@ -512,53 +529,76 @@ describe('revisions', () => {
         { target: { workflow: { name: 'graph.child', revision: 'v1' } } },
       ],
     })
-    expect(pinned.task.program).toMatchObject({ kind: 'task', revision: 'v1' })
+    expect(programOf(pinned.taskLive)).toMatchObject({
+      kind: 'task',
+      revision: 'v1',
+    })
     // Unversioned is a lane of its own: nothing names a revision there.
-    expect(loose.parent.program).not.toHaveProperty('revision')
-    expect(loose.task.program).not.toHaveProperty('revision')
+    expect(programOf(loose.parentLive)).not.toHaveProperty('revision')
+    expect(programOf(loose.taskLive)).not.toHaveProperty('revision')
   })
 
   it('refuse a versioned workflow that references an unversioned target', () => {
     expect(() =>
-      workflow(strict, function* (w) {
-        return yield* w.task('work', loose.task, { input: w.input })
-      }),
+      StaticWorkflow.make(
+        'graph.strict',
+        { ...strict, uses: { work: loose.task } },
+        function* (w) {
+          return yield* w.work({ input: w.input })
+        },
+      ),
     ).toThrow(
       'Workflow [graph.strict@v1] node [work] references unversioned task [graph.embed]: every task and child workflow of a versioned workflow must declare a revision',
     )
     expect(() =>
-      workflow(strict, function* (w) {
-        yield* w.mapWorkflow('each', loose.child, items)
-        return w.input
-      }),
+      StaticWorkflow.make(
+        'graph.strict',
+        { ...strict, uses: { each: loose.child } },
+        function* (w) {
+          yield* w.each.map(items)
+          return w.input
+        },
+      ),
     ).toThrow('node [each] references unversioned workflow [graph.child]')
     expect(() =>
-      workflow(strict, function* (w) {
-        yield* w.parallel('both', {
-          members: (p) => ({
-            pinned: p.task(pinned.task, { input: w.input }),
-            loose: p.task(loose.task, { input: w.input }),
-          }),
-        })
-        return w.input
-      }),
+      StaticWorkflow.make(
+        'graph.strict',
+        { ...strict, uses: { pinned: pinned.task, loose: loose.task } },
+        function* (w) {
+          yield* w.parallel('both', {
+            members: (p) => ({
+              pinned: p.pinned({ input: w.input }),
+              loose: p.loose({ input: w.input }),
+            }),
+          })
+          return w.input
+        },
+      ),
     ).toThrow('node [both] references unversioned task [graph.embed]')
     expect(() =>
-      workflow(strict, function* (w) {
-        return yield* w.branch('route', {
-          select: Effect.succeed('a' as const),
-          cases: (p) => ({ a: p.workflow(loose.child, { input: w.input }) }),
-        })
-      }),
+      StaticWorkflow.make(
+        'graph.strict',
+        { ...strict, uses: { child: loose.child } },
+        function* (w) {
+          return yield* w.branch('route', {
+            select: Effect.succeed('a' as const),
+            cases: (p) => ({ a: p.child({ input: w.input }) }),
+          })
+        },
+      ),
     ).toThrow('node [route] references unversioned workflow [graph.child]')
   })
 
   it('let an unversioned workflow use versioned targets', () => {
-    const Flow = workflow({ ...options, name: 'graph.free' }, function* (w) {
-      return yield* w.task('work', pinned.task, { input: w.input })
-    })
+    const Flow = StaticWorkflow.make(
+      'graph.free',
+      { ...options, uses: { work: pinned.task } },
+      function* (w) {
+        return yield* w.work({ input: w.input })
+      },
+    )
 
-    expect(Flow.program.steps).toMatchObject([
+    expect((programOf(Flow) as WorkflowProgram).steps).toMatchObject([
       { task: { name: 'graph.embed', revision: 'v1' } },
     ])
     expect(describeDefinition(Flow).manifest).toBeUndefined()
@@ -566,20 +606,16 @@ describe('revisions', () => {
 
   it('require a revision to be a non-empty string', () => {
     expect(() =>
-      task({
-        ...options,
-        name: 'graph.empty',
-        revision: '',
-        handler: (value) => Effect.succeed(value),
-      }),
+      Task.make('graph.empty', { ...options, revision: '' }),
     ).toThrow(
       'Invalid task revision [graph.empty]: expected a non-empty string',
     )
     expect(() =>
-      workflow(
-        { ...options, name: 'graph.empty', revision: '' },
+      StaticWorkflow.make(
+        'graph.empty',
+        { ...options, revision: '', uses: { work: pinned.task } },
         function* (w) {
-          return yield* w.task('work', pinned.task, { input: w.input })
+          return yield* w.work({ input: w.input })
         },
       ),
     ).toThrow(

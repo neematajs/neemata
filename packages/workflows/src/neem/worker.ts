@@ -6,12 +6,10 @@ import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Scope from 'effect/Scope'
 
-import type { Services } from '../dsl/declaration.ts'
+import type { AnyImplementationLayer } from '../dsl/implementation.ts'
 import type { AnySchedule } from '../dsl/schedule.ts'
-import type { AnyTask } from '../dsl/task.ts'
-import type { ServedWorkflow } from '../dsl/workflow.ts'
 import type { Store } from '../store.ts'
-import type { Served } from '../worker/index.ts'
+import type { PoolServices, Served } from '../worker/index.ts'
 import type { WorkerData } from './plan.ts'
 import { CleanupTimeout } from '../errors.ts'
 import { coordinator, execution, verify } from '../worker/index.ts'
@@ -21,10 +19,11 @@ import { logging } from './logger.ts'
 export type WorkerContext = NeemRuntimeWorkerContext<WorkerData, undefined>
 
 /**
- * What `layer` is to provide: `store` already provides the store, and each
- * handler is given the scope of its attempt.
+ * What `layer` is to provide: what every implementation's handlers require,
+ * but the store, which `store` provides, and the scope each handler is given
+ * for its attempt.
  */
-type Provided<D> = Exclude<Services<D>, Store | Scope.Scope>
+type Provided<L> = Exclude<PoolServices<L, string>, Store | Scope.Scope>
 
 /**
  * Everything the deployment serves, the store its threads share, and the
@@ -32,9 +31,8 @@ type Provided<D> = Exclude<Services<D>, Store | Scope.Scope>
  * and takes from it what its role and pool run.
  */
 export type WorkflowsWorker<
-  W extends ServedWorkflow = ServedWorkflow,
-  T extends AnyTask = AnyTask,
-> = Served<W, T> & {
+  L extends AnyImplementationLayer = AnyImplementationLayer,
+> = Served<L> & {
   /**
    * The schedules of the deployment, all of them: a coordinator makes the
    * stored schedules these as it starts, removes any other, and fires those
@@ -47,9 +45,9 @@ export type WorkflowsWorker<
    * one is a thread's own.
    */
   readonly store: (ctx: WorkerContext) => Layer.Layer<Store, unknown>
-} & ([Provided<W | T>] extends [never]
+} & ([Provided<L>] extends [never]
     ? { readonly layer?: (ctx: WorkerContext) => HandlerLayer<never> }
-    : { readonly layer: (ctx: WorkerContext) => HandlerLayer<Provided<W | T>> })
+    : { readonly layer: (ctx: WorkerContext) => HandlerLayer<Provided<L>> })
 
 /**
  * The services of the handlers, built in the threads that run handlers and
@@ -74,14 +72,16 @@ function serve(
   {
     workflows = [],
     tasks = [],
+    implementations = [],
     schedules,
   }: Served & Pick<WorkflowsWorker, 'schedules'>,
   data: WorkerData,
 ): Effect.Effect<never, unknown, unknown> {
-  // One declaration may arrive through several module lists.
+  // One contract may arrive through several module lists.
   const served = {
     workflows: Array.from(new Set(workflows)),
     tasks: Array.from(new Set(tasks)),
+    implementations: Array.from(new Set(implementations)),
   }
   verify({
     ...served,
@@ -94,6 +94,7 @@ function serve(
       return coordinator({
         ...data.options,
         workflows: served.workflows,
+        implementations: served.implementations,
         ...(schedules === undefined ? {} : { schedules }),
       })
     case 'execution':
@@ -115,9 +116,8 @@ function serve(
  * releases the layers; Neem's stop deadline bounds all of it.
  */
 export function defineWorkflowsWorker<
-  const W extends ServedWorkflow = never,
-  const T extends AnyTask = never,
->(definition: WorkflowsWorker<W, T>) {
+  const L extends AnyImplementationLayer = never,
+>(definition: WorkflowsWorker<L>) {
   return defineEffectWorker((ctx: WorkerContext) => ({
     // Around everything the thread runs, the building of its layers included.
     layer: logging(ctx.logger),

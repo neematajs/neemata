@@ -11,7 +11,7 @@ import {
   start,
   StorageError,
   Store,
-  task,
+  Task,
   Worker,
 } from '../../src/index.ts'
 import { elapse, idle, LEASE, load, setup } from '../support.ts'
@@ -166,12 +166,10 @@ describe('a coordinator whose store fails', () => {
   )
 
   it.effect('fails when the store fails it as it starts', () => {
-    const Job = task({
-      name: 'job',
+    const Job = Task.make('job', {
       pool: 'jobs',
       input: Schema.Number,
       output: Schema.Number,
-      handler: (input) => Effect.succeed(input),
     })
     const { provide, failing } = flaky([])
     failing.add('transact')
@@ -192,12 +190,10 @@ describe('a coordinator whose store fails', () => {
   })
 
   it.effect('goes on with a maintenance job at its next turn', () => {
-    const Job = task({
-      name: 'job',
+    const Job = Task.make('job', {
       pool: 'jobs',
       input: Schema.Number,
       output: Schema.Number,
-      handler: (input) => Effect.succeed(input),
     })
     const { provide, failing, failed } = flaky([])
 
@@ -292,12 +288,10 @@ describe('an execution worker whose store fails', () => {
 })
 
 describe('the client', () => {
-  const Job = task({
-    name: 'job',
+  const Job = Task.make('job', {
     pool: 'jobs',
     input: Schema.Number,
     output: Schema.Number,
-    handler: (input) => Effect.succeed(input),
   })
 
   it.effect('gives a storage failure to its caller', () => {

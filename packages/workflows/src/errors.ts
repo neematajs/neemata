@@ -264,3 +264,39 @@ export class BlockerNotResumable extends Data.TaggedError(
     return `Operation [${this.operation}] of workflow run [${this.runId}] cannot be resumed: ${this.reason}`
   }
 }
+
+/**
+ * A run read through a contract is a run of another task, workflow or
+ * revision: its values were written by another contract's schemas, so this
+ * one cannot be trusted to read them.
+ */
+export class WrongRun extends Data.TaggedError('WrongRun')<{
+  readonly runId: string
+  /** What the caller read it as, e.g. `workflow [billing@v2]`. */
+  readonly expected: string
+  /** What the run is. */
+  readonly found: string
+}> {
+  override get message() {
+    return `Run [${this.runId}] is a run of ${this.found}, not of ${this.expected}`
+  }
+}
+
+/** A run waited on ended failed: its error as it is stored. */
+export class RunFailed extends Data.TaggedError('RunFailed')<{
+  readonly runId: string
+  readonly error: StoredError
+}> {
+  override get message() {
+    return `Run [${this.runId}] failed: ${this.error.message}`
+  }
+}
+
+/** A run waited on ended cancelled. */
+export class RunCancelled extends Data.TaggedError('RunCancelled')<{
+  readonly runId: string
+}> {
+  override get message() {
+    return `Run [${this.runId}] was cancelled`
+  }
+}

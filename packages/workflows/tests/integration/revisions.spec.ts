@@ -74,8 +74,16 @@ for (const target of targets) {
             })
           // Each revision has workers of its own; none serves the other.
           yield* serve(
-            Worker.coordinator({ workflows: v1.workflows, ...fast }),
-            Worker.coordinator({ workflows: v2.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: v1.workflows,
+              implementations: v1.implementations,
+              ...fast,
+            }),
+            Worker.coordinator({
+              workflows: v2.workflows,
+              implementations: v2.implementations,
+              ...fast,
+            }),
             host('io')(Worker.execution({ ...v1, pool: 'io', ...fast })),
             host('heavy')(Worker.execution({ ...v2, pool: 'heavy', ...fast })),
           )
@@ -187,6 +195,7 @@ for (const target of targets) {
           yield* serve(
             Worker.coordinator({
               workflows: drifted.workflows,
+              implementations: drifted.implementations,
               ...fast,
               reaping: { everyMs: 250 },
             }),
@@ -224,7 +233,11 @@ for (const target of targets) {
         Effect.gen(function* () {
           // Only v2 is served.
           yield* serve(
-            Worker.coordinator({ workflows: v2.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: v2.workflows,
+              implementations: v2.implementations,
+              ...fast,
+            }),
             Worker.execution({ ...v2, ...fast }).pipe(
               Effect.provideService(Host, { pool: 'heavy' }),
             ),
@@ -237,7 +250,13 @@ for (const target of targets) {
           yield* Effect.sleep('1 second')
           expect((yield* Client.get(flow.id))!.run.status).toBe('cancelling')
 
-          yield* serve(Worker.coordinator({ workflows: v1.workflows, ...fast }))
+          yield* serve(
+            Worker.coordinator({
+              workflows: v1.workflows,
+              implementations: v1.implementations,
+              ...fast,
+            }),
+          )
           const { run } = yield* reached(flow.id, 'cancelled')
           expect(run.revision).toBe('v1')
           expect(yield* settled([task.id, flow.id])).toEqual({
@@ -265,6 +284,7 @@ for (const target of targets) {
           yield* serve(
             Worker.coordinator({
               workflows: [...v1.workflows, ...v2.workflows],
+              implementations: [...v1.implementations, ...v2.implementations],
               ...fast,
             }),
             host('io')(Worker.execution({ ...v1, pool: 'io', ...fast })),

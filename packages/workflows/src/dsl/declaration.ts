@@ -7,10 +7,9 @@ import type {
   RunUniqueScope,
   StoredRun,
 } from '../model.ts'
-import type { AttemptInfo } from '../program.ts'
+import type { AttemptInfo, Described } from '../program.ts'
 import type { Boundary, EffectSchema } from './codec.ts'
-
-declare const services: unique symbol
+import { WrongRun } from '../errors.ts'
 
 export type Labels = {
   readonly title?: string
@@ -25,61 +24,68 @@ export type UniqueBuilder<Input> =
       readonly behavior?: RunUniqueBehavior
     }
 
-/** What a declaration says about every run started from it, from its input. */
-type StartOptions<Input> = {
+/** What a contract says about every run started from it, from its input. */
+export type StartOptions<Input> = {
   readonly tags?: (input: Input) => Readonly<Record<string, string>>
   readonly idempotency?: (input: Input) => readonly unknown[]
   readonly unique?: UniqueBuilder<Input>
 }
 
-type Identity<Name extends string, Pool extends string> = Labels & {
+export type Identity<
+  Name extends string,
+  Pool extends string,
+  Revision extends string | undefined,
+> = Labels & {
   readonly name: Name
   /**
    * Pins runs to this exact code. Opaque and compared for equality only;
    * absent is the unversioned lane.
    */
-  readonly revision?: string
-  /** The pool whose workers run the handlers declared here. */
+  readonly revision: Revision
+  /** The pool whose workers run the handlers implemented for this contract. */
   readonly pool: Pool
   /** Limits one attempt of a task, and the whole run of a workflow. */
   readonly timeout?: DurationString
 }
 
-export type Options<
-  Name extends string,
+/** What every contract is declared with, its name aside. */
+export type ContractOptions<
   Input,
   Output,
-  Pool extends string = string,
-> = Identity<Name, Pool> &
+  Pool extends string,
+  Revision extends string | undefined,
+> = Labels &
   StartOptions<Input> & {
+    readonly revision?: Revision
+    readonly pool: Pool
+    readonly timeout?: DurationString
     readonly input: EffectSchema<Input>
     readonly output: EffectSchema<Output>
   }
 
 /**
- * What a task and a workflow declaration share. `program` is what the engine
- * runs; `input` and `output` are how a caller crosses to stored values; the
- * rest is carried as declared, for whoever starts and serves runs.
+ * What a task and a workflow contract share: what a run of it is called and
+ * pinned to, how its values cross to storage, and what a start saves. A
+ * contract holds no handler: clients import it to start and read runs, and
+ * workers pair it with an implementation (`.toLayer`).
  */
-export type Declared<
+export type Contract<
   Kind extends 'task' | 'workflow',
   Name extends string,
   Input,
   Output,
-  R,
-  Program,
   Pool extends string = string,
-> = Identity<Name, Pool> &
+  Revision extends string | undefined = string | undefined,
+> = Identity<Name, Pool, Revision> &
   StartOptions<Input> & {
     readonly kind: Kind
     readonly input: Boundary<Input>
     readonly output: Boundary<Output>
-    readonly program: Program
-    /** Type-only: the services the handlers declared here require. */
-    readonly [services]?: R
+    /** What a start saves, and what a worker serving it compares a run with. */
+    readonly definition: Described
   }
 
-type AnyDeclared = Declared<'task' | 'workflow', string, any, any, any, unknown>
+export type AnyContract = Contract<'task' | 'workflow', string, any, any>
 
 export type InputOf<D> = D extends { readonly input: Boundary<infer Input> }
   ? Input
@@ -90,16 +96,6 @@ export type OutputOf<D> = D extends { readonly output: Boundary<infer Output> }
   : never
 
 /**
- * The services a worker must provide to run the handlers a declaration holds:
- * a task's handler, or a workflow's own activities. What a workflow can start
- * is in its `workflows` and `tasks`, each with its own.
- */
-export type Services<D> = D extends { readonly [services]?: infer R }
-  ? // The property is optional, so what is inferred includes its absence.
-    Exclude<R, undefined>
-  : never
-
-/**
  * A task or activity handler: it receives the decoded input and produces the
  * decoded output. Interruption is how it is told to stop.
  */
@@ -107,6 +103,13 @@ export type Handler<R, Input, Output> = (
   input: Input,
   attempt: AttemptInfo,
 ) => Effect.Effect<Output, unknown, R>
+
+/** The services a handler requires, from its type. */
+export type HandlerServices<H> = H extends (
+  ...args: any[]
+) => Effect.Effect<any, any, infer R>
+  ? R
+  : never
 
 export function assertRevision(
   kind: 'task' | 'workflow',
@@ -120,37 +123,82 @@ export function assertRevision(
   }
 }
 
+/** Refuses what is not a name; a contract's name is its route. */
+export function assertName(kind: 'task' | 'workflow', name: unknown) {
+  if (typeof name !== 'string' || name === '') {
+    throw new Error(`Invalid ${kind} name: expected a non-empty string`)
+  }
+  // Reserved for the tasks a dynamic workflow's activities run as, so no
+  // declared task can take a route one of them has.
+  if (name.includes(ACTIVITY_SEPARATOR)) {
+    throw new Error(
+      `Invalid ${kind} name [${name}]: [${ACTIVITY_SEPARATOR}] is reserved for activities`,
+    )
+  }
+}
+
+/** Joins a dynamic workflow's name and an activity key into a task's route. */
+export const ACTIVITY_SEPARATOR = '#'
+
 export const route = ({ name, revision }: Route): Route =>
   revision === undefined ? { name } : { name, revision }
 
-/** A stored run as its declaration types it. */
+export const contractKey = ({
+  kind,
+  name,
+  revision,
+}: {
+  readonly kind: string
+  readonly name: string
+  readonly revision?: string
+}) => JSON.stringify([kind, name, revision ?? null])
+
+export const contractLabel = ({
+  kind,
+  name,
+  revision,
+}: {
+  readonly kind: string
+  readonly name: string
+  readonly revision?: string
+}) => `${kind} [${name}${revision === undefined ? '' : `@${revision}`}]`
+
+/** A stored run as its contract types it. */
 export type DecodedRun<Input, Output> = Omit<StoredRun, 'input' | 'output'> & {
   readonly input: Input
   /** Present once the run has completed. */
   readonly output?: Output
 }
 
+/** Whether a run was started from this contract: its kind, name, revision. */
+export const isRunOf = (contract: AnyContract, run: StoredRun) =>
+  run.kind === contract.kind &&
+  run.name === contract.name &&
+  run.revision === contract.revision
+
 /**
- * Decodes a run for a caller. Only the declaration a run was started from is
- * known to read its values back right, so any other run is refused.
+ * Decodes a run for a caller. Only the contract a run was started from is
+ * known to read its values back right, so any other run is refused with
+ * `WrongRun`, thrown.
  */
-export function decodeRun<D extends AnyDeclared>(
-  declaration: D,
+export function decodeRun<D extends AnyContract>(
+  contract: D,
   run: StoredRun,
 ): DecodedRun<InputOf<D>, OutputOf<D>> {
-  const { kind, name, revision } = declaration
-  if (run.kind !== kind || run.name !== name || run.revision !== revision) {
-    throw new Error(
-      `Run [${run.id}] is not a run of ${kind} [${name}${revision === undefined ? '' : `@${revision}`}]`,
-    )
+  if (!isRunOf(contract, run)) {
+    throw new WrongRun({
+      runId: run.id,
+      expected: contractLabel(contract),
+      found: contractLabel(run),
+    })
   }
 
   const { input, output, ...rest } = run
   return {
     ...rest,
-    input: declaration.input.decode(input),
+    input: contract.input.decode(input),
     ...(run.status === 'completed'
-      ? { output: declaration.output.decode(output) }
+      ? { output: contract.output.decode(output) }
       : {}),
   }
 }

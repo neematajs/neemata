@@ -34,8 +34,10 @@ export default defineWorkflowsPlanner(() => ({
 import { defineWorkflowsWorker } from '@nmtjs/workflows/neem/worker'
 
 export default defineWorkflowsWorker({
-  workflows: [Billing, ManualBilling],
-  tasks: [CreateInvoice, ChargeCard, RequestApproval, RecordPayment],
+  // The roots; every child workflow and task they start is served with them.
+  workflows: [Billing],
+  // The layers their contracts' `.toLayer` made.
+  implementations: BillingLive,
   schedules: [NightlyBilling],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
   layer: (ctx) => Layer.succeed(Payments, payments(ctx.logger)),
@@ -54,11 +56,11 @@ of the worker they run: `concurrency`, `leaseMs` and `pollMs` for both,
 option the engine adds is an option of the plan.
 
 A plan is copied to the threads as data, so it holds settings only. The
-schedules are declarations and belong to the worker.
+schedules are contracts' and belong to the worker.
 
 Neem names the threads `<runtime>:coordinator:<n>` and
 `<runtime>:execution:<n>`, the pools in the order they are declared. Every pool
-a declaration names must be declared; there is no default pool.
+a contract names must be declared; there is no default pool.
 
 ## The worker
 
@@ -73,14 +75,19 @@ names the role and the pool, `ctx.logger` is the worker's logger.
 - `schedules` are the deployment's schedules, all of them. Every coordinator
   thread makes the stored schedules these as it starts, removing any other,
   and fires those that are due. Omitted, schedules are left alone.
+- `workflows` and `tasks` are the roots: a task is listed only when runs of
+  it are started on their own. `implementations` are the layers the
+  contracts' `.toLayer` made, as they are; every thread takes the programs
+  of its role and pool from them, and none of them requires a service to
+  build.
 - `layer` provides what the handlers require, and the type of the definition
-  requires it to provide all of it: the services of every task handler and of
-  every activity, whatever pool runs it. It may use the store, as handlers
-  may. It is built only in the threads that run handlers.
+  requires it to provide all of it: the services every implementation
+  carries, whatever pool runs it. It may use the store, as handlers may. It
+  is built only in the threads that run handlers.
 
 A thread starts only if `Worker.verify` accepts what is served with the
 planned pools and the schedules, and its options are valid; nothing is
-acquired before that. A declaration listed twice counts once.
+acquired before that. A root or an implementation listed twice counts once.
 
 `Effect.log*` goes to `ctx.logger`: the engine's reports and the handlers' own
 logs, annotations as fields and a cause as `err`.

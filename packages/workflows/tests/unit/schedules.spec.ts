@@ -9,16 +9,17 @@ import type { AnySchedule, InMemory } from '../../src/index.ts'
 import { scheduleEntry } from '../../src/dsl/schedule.ts'
 import { reconcile as reconcileEntries } from '../../src/engine.ts'
 import {
+  Activity,
   Client,
   DefinitionConflict,
   describeDefinition,
   schedule,
   start,
+  StaticWorkflow,
   Store,
-  task,
+  Task,
   UnknownSchedule,
   Worker,
-  workflow,
 } from '../../src/index.ts'
 import { graphKey, revisionKey } from '../../src/plan/definitions.ts'
 import { elapse, idle } from '../support.ts'
@@ -42,23 +43,26 @@ const report = (
   } = {},
 ) => {
   const { step = 'write', ...rest } = options
-  return workflow({ ...io, ...rest, name: 'report' }, function* (w) {
-    return yield* w.activity(step, {
-      input: Scenario,
-      output: Schema.String,
-      from: w.input,
-      handler: ({ scenario }) =>
-        Effect.succeed(`${scenario}@${options.revision}`),
-    })
-  })
+  return StaticWorkflow.make(
+    'report',
+    {
+      ...io,
+      ...rest,
+      activities: {
+        [step]: Activity.make({ input: Scenario, output: Schema.String }),
+      },
+    },
+    function* (w) {
+      return yield* w[step]!({ input: w.input })
+    },
+  )
 }
 const Report = report()
-
-const Sweep = task({
-  ...io,
-  name: 'sweep',
-  handler: ({ scenario }) => Effect.succeed(scenario),
+const ReportLive = Report.toLayer({
+  write: ({ scenario }) => Effect.succeed(`${scenario}@${undefined}`),
 })
+
+const Sweep = Task.make('sweep', io)
 
 const every = (name: string, options: Partial<AnySchedule> = {}) =>
   schedule({
@@ -553,14 +557,12 @@ describe('firing', () => {
     'stores the input encoded, and builds tags from the decoded one',
     () => {
       const { provide } = setup()
-      const Counted = task({
-        name: 'counted',
+      const Counted = Task.make('counted', {
         pool: 'jobs',
         input: Schema.Struct({ count: Schema.NumberFromString }),
         output: Schema.Number,
         // What the stored text would not give: '21' + 1 is '211'.
         tags: ({ count }) => ({ next: String(count + 1) }),
-        handler: ({ count }) => Effect.succeed(count),
       })
 
       return provide(
@@ -730,7 +732,7 @@ describe('firing', () => {
           const { run: orphan } = yield* start({
             name: 'report',
             revision: 'v1',
-            definition: v1.program.definition,
+            definition: v1.definition,
             input: { scenario: 'before' },
             tags: { schedule: 's' },
             idempotencyKey: ['$schedule', 's', START],
@@ -841,8 +843,17 @@ describe('the client', () => {
 
 describe('a coordinator given schedules', () => {
   const coordinator = (options: Partial<Worker.MaintenanceOptions> = {}) =>
-    Worker.coordinator({ workflows: [Report], pollMs: POLL, ...options })
-  const execution = Worker.execution({ workflows: [Report], pollMs: POLL })
+    Worker.coordinator({
+      workflows: [Report],
+      implementations: [ReportLive],
+      pollMs: POLL,
+      ...options,
+    })
+  const execution = Worker.execution({
+    workflows: [Report],
+    implementations: [ReportLive],
+    pollMs: POLL,
+  })
 
   it.effect(
     'reconciles them as it starts, then fires each slot and works its run',

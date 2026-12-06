@@ -5,30 +5,32 @@ import * as SchemaTransformation from 'effect/SchemaTransformation'
 import * as TestClock from 'effect/testing/TestClock'
 
 import type {
-  AnyTask,
+  AnyWorkflowContract,
   Definition,
+  ImplementationLayer,
   RevisionManifest,
-  ServedWorkflow,
   Snapshot,
 } from '../../src/index.ts'
 import {
+  Activity,
   captureGraphPresentation,
   Client,
   describeDefinition,
   projectStructure,
   start,
+  StaticWorkflow,
   Store,
-  task,
-  workflow,
+  Task,
 } from '../../src/index.ts'
 import { coordinate, deployment, execute, serve } from '../typed-support.ts'
 
 const text = Schema.String
 const pool = 'test'
 
+/** What workers serve: roots, and the implementations of their closure. */
 type Served = {
-  readonly workflows: readonly ServedWorkflow[]
-  readonly tasks: readonly AnyTask[]
+  readonly workflows: readonly AnyWorkflowContract[]
+  readonly implementations: readonly ImplementationLayer<any, never>[]
 }
 
 /**
@@ -43,66 +45,70 @@ function deploy(prefix: string, revision?: string, title?: string) {
     Effect.succeed(`${input}|${place}@${tag}`)
   const io = { input: text, output: text }
 
-  const Task = task({
+  const Work = Task.make(`${prefix}.task`, {
     ...io,
     ...labels,
-    name: `${prefix}.task`,
     revision,
     pool,
-    handler: stamp('task'),
   })
-  const Child = workflow(
-    { ...io, ...labels, name: `${prefix}.child`, revision, pool },
+  const WorkLive = Work.toLayer(stamp('task'))
+  const Child = StaticWorkflow.make(
+    `${prefix}.child`,
+    {
+      ...io,
+      ...labels,
+      revision,
+      pool,
+      activities: { step: Activity.make({ ...io, ...labels }) },
+    },
     function* (w) {
-      return yield* w.activity('step', {
-        ...io,
-        ...labels,
-        from: w.input,
-        handler: stamp('child'),
-      })
+      return yield* w.step({ input: w.input })
     },
   )
-  const Parent = workflow(
+  const ChildLive = Child.toLayer({ step: stamp('child') })
+  const Parent = StaticWorkflow.make(
+    `${prefix}.parent`,
     {
       ...labels,
-      name: `${prefix}.parent`,
       revision,
       pool,
       input: text,
       output: Schema.Array(text),
+      activities: {
+        first: Activity.make({ ...io, ...labels }),
+        inline: Activity.make(io),
+      },
+      uses: { work: Work, child: Child },
     },
     function* (w) {
       const input = w.input
-      const first = yield* w.activity('first', {
-        ...io,
-        ...labels,
-        from: input,
-        handler: stamp('first'),
-      })
-      const work = yield* w.task('work', Task, { ...labels, input })
+      const first = yield* w.first({ input })
+      const work = yield* w.work({ ...labels, input })
       const route = yield* w.branch('route', {
         ...labels,
         select: Effect.map(input, (value) =>
           value.startsWith('child') ? 'viaChild' : 'viaTask',
         ),
         cases: (p) => ({
-          viaTask: p.task(Task, { ...labels, input }),
-          viaChild: p.workflow(Child, { ...labels, input }),
+          viaTask: p.work({ ...labels, input }),
+          viaChild: p.child({ ...labels, input }),
         }),
       })
       const both = yield* w.parallel('both', {
         members: (p) => ({
-          left: p.task(Task, { input }),
-          right: p.workflow(Child, { input }),
-          inline: p.activity({ ...io, from: input, handler: stamp('inline') }),
+          left: p.work({ input }),
+          right: p.child({ input }),
+          inline: p.inline({ input }),
         }),
       })
-      const each = yield* w.mapTask('each', Task, {
+      const each = yield* w.work.map({
+        name: 'each',
         item: text,
         items: Effect.succeed(['a', 'b']),
         input: (item) => Effect.succeed(item),
       })
-      const eachChild = yield* w.mapWorkflow('eachChild', Child, {
+      const eachChild = yield* w.child.map({
+        name: 'eachChild',
         item: text,
         items: Effect.succeed(['c']),
         input: (item) => Effect.succeed(item),
@@ -123,8 +129,19 @@ function deploy(prefix: string, revision?: string, title?: string) {
       })
     },
   )
+  const ParentLive = Parent.toLayer({
+    first: stamp('first'),
+    inline: stamp('inline'),
+  })
 
-  return { tag, Task, Child, Parent, workflows: [Parent, Child], tasks: [Task] }
+  return {
+    tag,
+    Task: Work,
+    Child,
+    Parent,
+    workflows: [Parent],
+    implementations: [ParentLive, ChildLive, WorkLive],
+  }
 }
 
 /**
@@ -133,61 +150,69 @@ function deploy(prefix: string, revision?: string, title?: string) {
  */
 function reshape(prefix: string, revision?: string) {
   const seen = { ran: 0 }
-  const Parent = workflow(
+  const Parent = StaticWorkflow.make(
+    `${prefix}.parent`,
     {
-      name: `${prefix}.parent`,
       revision,
       pool,
       input: text,
       output: Schema.Array(text),
+      activities: { first: Activity.make({ input: text, output: text }) },
     },
     function* (w) {
-      const first = yield* w.activity('first', {
-        input: text,
-        output: text,
-        from: w.input,
-        handler: (input) =>
-          Effect.sync(() => {
-            seen.ran += 1
-            return `${input}|reshaped`
-          }),
-      })
+      const first = yield* w.first({ input: w.input })
       return Effect.map(first, (value) => [value])
     },
   )
+  const ParentLive = Parent.toLayer({
+    first: (input) =>
+      Effect.sync(() => {
+        seen.ran += 1
+        return `${input}|reshaped`
+      }),
+  })
 
-  return { seen, Parent, workflows: [Parent], tasks: [] }
+  return { seen, Parent, workflows: [Parent], implementations: [ParentLive] }
 }
 
 /** A parent of one task step, the task at a revision of its own. */
 function bound(prefix: string, taskRevision: string) {
-  const Task = task({
-    name: `${prefix}.task`,
+  const Work = Task.make(`${prefix}.task`, {
     revision: taskRevision,
     pool,
     input: text,
     output: text,
-    handler: (input) => Effect.succeed(`${input}|${taskRevision}`),
   })
-  const Parent = workflow(
+  const WorkLive = Work.toLayer((input) =>
+    Effect.succeed(`${input}|${taskRevision}`),
+  )
+  const Parent = StaticWorkflow.make(
+    `${prefix}.parent`,
     {
-      name: `${prefix}.parent`,
       revision: 'p1',
       pool,
       input: text,
       output: text,
+      uses: { work: Work },
     },
     function* (w) {
-      return yield* w.task('work', Task, { input: w.input })
+      return yield* w.work({ input: w.input })
     },
   )
 
-  return { Task, Parent, workflows: [Parent], tasks: [Task] }
+  return {
+    Task: Work,
+    Parent,
+    workflows: [Parent],
+    implementations: [WorkLive],
+  }
 }
 
 const all = (...deployments: readonly Served[]): Served => ({
   workflows: deployments.flatMap(({ workflows }) => workflows),
-  tasks: deployments.flatMap(({ tasks }) => tasks),
+  implementations: deployments.flatMap(
+    ({ implementations }) => implementations,
+  ),
 })
 
 const refOf = ({ kind, name, revision }: Definition) => ({
@@ -243,7 +268,7 @@ describe('pinning', () => {
           const viaChild = yield* Client.start(v1.Parent, 'child-y')
           // One pass under v1 alone: only the first activity exists so far,
           // every child is created after v2 is deployed.
-          yield* coordinate(v1.workflows)
+          yield* coordinate(v1)
           expect(inspect.runs()).toHaveLength(2)
           const next = yield* Client.start(v2.Parent, 'x')
           yield* serve(all(v1, v2))
@@ -280,10 +305,11 @@ describe('pinning', () => {
 
   it.effect('lets an unversioned parent run versioned children', () => {
     const v1 = deploy('mixed', 'v1')
-    const Loose = workflow(
-      { name: 'mixed.loose', pool, input: text, output: text },
+    const Loose = StaticWorkflow.make(
+      'mixed.loose',
+      { pool, input: text, output: text, uses: { sub: v1.Child } },
       function* (w) {
-        return yield* w.workflow('sub', v1.Child, { input: w.input })
+        return yield* w.sub({ input: w.input })
       },
     )
     const { provide, inspect } = deployment()
@@ -295,7 +321,7 @@ describe('pinning', () => {
         // child was saved when the root started.
         expect(yield* Client.getDefinition(refOf(v1.Child))).toBeUndefined()
 
-        yield* serve(all(v1, { workflows: [Loose], tasks: [] }))
+        yield* serve(all(v1, { workflows: [Loose], implementations: [] }))
 
         const [parent, child] = inspect.runs()
         expect(parent!.run).toMatchObject({ id: run.id, status: 'completed' })
@@ -347,7 +373,7 @@ describe('routing', () => {
       return provide(
         Effect.gen(function* () {
           const run = yield* Client.start(v1.Parent, 'x')
-          yield* coordinate(v1.workflows)
+          yield* coordinate(v1)
           // The first activity is dispatched; only v2 code is running now.
           yield* serve(v2)
 
@@ -525,7 +551,7 @@ describe('saved definitions', () => {
       return provide(
         Effect.gen(function* () {
           const run = yield* Client.start(v1.Parent, 'x')
-          const carried = v1.Parent.program.definition!
+          const carried = v1.Parent.definition
           const own = `revision:${JSON.stringify(['workflow', v1.Parent.name, 'v1'])}`
           const { bindings } = carried.records.find(({ key }) => key === own)!
             .value as RevisionManifest
@@ -552,28 +578,30 @@ describe('saved definitions', () => {
   )
 
   it.effect('runs and saves a workflow whose case key is empty', () => {
-    const Flow = workflow(
-      { name: 'emptykey', pool, input: text, output: text },
+    const Flow = StaticWorkflow.make(
+      'emptykey',
+      {
+        pool,
+        input: text,
+        output: text,
+        activities: { exclaim: Activity.make({ input: text, output: text }) },
+      },
       function* (w) {
         return yield* w.branch('route', {
           select: Effect.succeed('' as const),
-          cases: (p) => ({
-            '': p.activity({
-              input: text,
-              output: text,
-              from: w.input,
-              handler: (input) => Effect.succeed(`${input}!`),
-            }),
-          }),
+          cases: (p) => ({ '': p.exclaim({ input: w.input }) }),
         })
       },
     )
+    const FlowLive = Flow.toLayer({
+      exclaim: (input) => Effect.succeed(`${input}!`),
+    })
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Flow, 'x')
-        yield* serve({ workflows: [Flow] })
+        yield* serve({ workflows: [Flow], implementations: [FlowLive] })
 
         expect((yield* stored(run.id)).run).toMatchObject({
           status: 'completed',
@@ -593,17 +621,18 @@ describe('saved definitions', () => {
 
     // Both parents are `closure.parent@p1`, with different bindings.
     expect(() =>
-      workflow(
+      StaticWorkflow.make(
+        'closure.root',
         {
-          name: 'closure.root',
           revision: 'r1',
           pool,
           input: text,
           output: text,
+          uses: { one: one.Parent, other: other.Parent },
         },
         function* (w) {
-          yield* w.workflow('one', one.Parent, { input: w.input })
-          yield* w.workflow('other', other.Parent, { input: w.input })
+          yield* w.one({ input: w.input })
+          yield* w.other({ input: w.input })
           return w.input
         },
       ),
@@ -693,7 +722,7 @@ describe('definition drift on a worker', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(v1.Parent, 'x')
-        yield* coordinate(v1.workflows)
+        yield* coordinate(v1)
         expect(inspect.queue()).toMatchObject([
           { command: { kind: 'runAttempt', nodeName: 'first' } },
         ])
@@ -749,40 +778,46 @@ describe('definition drift on a worker', () => {
     'writes nothing of a pass that would start a child edited under its revision',
     () => {
       const family = (steps: readonly string[]) => {
-        const Child = workflow(
+        const activity = Activity.make({ input: text, output: text })
+        const Child = StaticWorkflow.make(
+          'childdrift.child',
           {
-            name: 'childdrift.child',
             revision: 'c1',
             pool,
             input: text,
             output: text,
+            activities: Object.fromEntries(
+              steps.map((step) => [step, activity]),
+            ),
           },
           function* (w) {
-            for (const step of steps) {
-              yield* w.activity(step, {
-                input: text,
-                output: text,
-                from: w.input,
-                handler: (input) => Effect.succeed(input),
-              })
-            }
+            for (const step of steps) yield* w[step]!({ input: w.input })
             return w.input
           },
         )
-        const Parent = workflow(
+        const ChildLive = Child.toLayer(
+          Object.fromEntries(
+            steps.map((step) => [
+              step,
+              (input: string) => Effect.succeed(input),
+            ]),
+          ),
+        )
+        const Parent = StaticWorkflow.make(
+          'childdrift.parent',
           {
-            name: 'childdrift.parent',
             revision: 'p1',
             pool,
             input: text,
             output: text,
+            uses: { sub: Child },
           },
           function* (w) {
-            yield* w.workflow('sub', Child, { input: w.input })
+            yield* w.sub({ input: w.input })
             return w.input
           },
         )
-        return { Parent, workflows: [Parent, Child], tasks: [] }
+        return { Parent, workflows: [Parent], implementations: [ChildLive] }
       }
       const original = family(['one'])
       // The parent still binds `child@c1`: its own manifest has not changed.
@@ -968,12 +1003,11 @@ describe('idempotency and uniqueness', () => {
 
   it.effect('joins two unversioned runs as before, whatever they are', () => {
     const legacy = deploy('joinlegacy')
-    const Other = task({
-      name: 'joinlegacy.other',
+    // Never run: it joins the run that holds the key.
+    const Other = Task.make('joinlegacy.other', {
       pool,
       input: text,
       output: text,
-      handler: (input) => Effect.succeed(input),
     })
     const { provide, inspect } = deployment()
     const join = { key: ['joinlegacy', 'tenant'], behavior: 'join' } as const
@@ -1021,44 +1055,42 @@ describe('codecs', () => {
         return input + increment
       })
 
-    const Task = task({
-      ...io,
-      name: 'amounts.task',
-      revision,
-      pool,
-      handler: add(1),
-    })
+    const Work = Task.make('amounts.task', { ...io, revision, pool })
+    const WorkLive = Work.toLayer(add(1))
     // Every node reads an earlier node's stored output, so each step crosses
     // the durable boundary in both directions.
-    const Parent = workflow(
+    const Parent = StaticWorkflow.make(
+      'amounts.parent',
       {
-        name: 'amounts.parent',
         revision,
         pool,
         input: amount,
         output: Schema.Array(amount),
+        activities: {
+          first: Activity.make(io),
+          routed: Activity.make(io),
+          joined: Activity.make(io),
+        },
+        uses: { work: Work },
       },
       function* (w) {
-        const first = yield* w.activity('first', {
-          ...io,
-          from: w.input,
-          handler: add(10),
-        })
-        const work = yield* w.task('work', Task, { input: first })
+        const first = yield* w.first({ input: w.input })
+        const work = yield* w.work({ input: first })
         const route = yield* w.branch('route', {
           select: Effect.succeed('inline' as const),
           cases: (p) => ({
-            viaTask: p.task(Task, { input: work }),
-            inline: p.activity({ ...io, from: work, handler: add(100) }),
+            viaTask: p.work({ input: work }),
+            inline: p.routed({ input: work }),
           }),
         })
         const both = yield* w.parallel('both', {
           members: (p) => ({
-            left: p.task(Task, { input: route }),
-            inline: p.activity({ ...io, from: route, handler: add(1000) }),
+            left: p.work({ input: route }),
+            inline: p.joined({ input: route }),
           }),
         })
-        const each = yield* w.mapTask('each', Task, {
+        const each = yield* w.work.map({
+          name: 'each',
           item: amount,
           items: Effect.map(both, ({ left, inline }) => [left, inline]),
           input: (item) => Effect.succeed(item),
@@ -1078,7 +1110,18 @@ describe('codecs', () => {
       },
     )
 
-    return { received, Parent, workflows: [Parent], tasks: [Task] }
+    const ParentLive = Parent.toLayer({
+      first: add(10),
+      routed: add(100),
+      joined: add(1000),
+    })
+
+    return {
+      received,
+      Parent,
+      workflows: [Parent],
+      implementations: [ParentLive, WorkLive],
+    }
   }
 
   it.effect(

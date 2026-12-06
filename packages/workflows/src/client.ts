@@ -5,14 +5,13 @@ import * as Stream from 'effect/Stream'
 
 import type { Boundary } from './dsl/codec.ts'
 import type {
+  AnyContract,
   DecodedRun,
   InputOf,
   OutputOf,
   UniqueBuilder,
 } from './dsl/declaration.ts'
-import type { AnyDurableWorkflow } from './dsl/durable.ts'
-import type { AnyTask } from './dsl/task.ts'
-import type { ServedWorkflow } from './dsl/workflow.ts'
+import type { AnyDynamicWorkflow } from './dsl/durable.ts'
 import type { InputRefused, StorageError, UnknownSchedule } from './errors.ts'
 import type { RevisionManifest, RunnableRevision } from './graph/revision.ts'
 import type {
@@ -39,16 +38,19 @@ import type { HeldKey, Receipt } from './plan/send.ts'
 import type { StartError, StartInput } from './plan/start.ts'
 import type { DeadCommand, ListedRun, RunFilter } from './store.ts'
 import type { PruneParams } from './worker/maintenance.ts'
-import { decodeRun } from './dsl/declaration.ts'
+import { contractLabel, decodeRun, isRunOf } from './dsl/declaration.ts'
 import * as Engine from './engine.ts'
 import {
   DefinitionConflict,
   RunBusy,
+  RunCancelled,
+  RunFailed,
   RunNotFound,
   RunNotRoot,
   RunNotTerminal,
   StaleClaim,
   UnknownDefinition,
+  WrongRun,
 } from './errors.ts'
 import { hashStructure } from './graph/revision.ts'
 import { parseStructure } from './graph/structure.ts'
@@ -61,7 +63,7 @@ import { revisionOf } from './plan/send.ts'
 import { Store } from './store.ts'
 import * as Maintenance from './worker/maintenance.ts'
 
-type Declaration = AnyTask | ServedWorkflow
+type Declaration = AnyContract
 
 export type StartOptions = {
   /** Each of these replaces what the declaration builds from the input. */
@@ -138,7 +140,7 @@ export const start = <D extends Declaration>(
     const next = (headers: Headers | undefined) =>
       Engine.start({
         ...route,
-        definition: declaration.program.definition,
+        definition: declaration.definition,
         input: encoded,
         ...(tags === undefined ? {} : { tags }),
         ...(headers === undefined ? {} : { headers }),
@@ -195,11 +197,11 @@ export type SendTo =
   | { readonly unique: HeldKey['key']; readonly scope?: HeldKey['scope'] }
 
 /** One durable workflow, or revisions of one, a sender holds the schemas of. */
-type Revisions = AnyDurableWorkflow | readonly AnyDurableWorkflow[]
+type Revisions = AnyDynamicWorkflow | readonly AnyDynamicWorkflow[]
 
 type Listed<Ds> = Extract<
   Ds extends readonly (infer D)[] ? D : Ds,
-  AnyDurableWorkflow
+  AnyDynamicWorkflow
 >
 
 /**
@@ -216,7 +218,7 @@ type SharedFamilies<Ds> = keyof Listed<Ds>['inputs'] & string
 type InputValue<Ds, F> = (
   (
     Listed<Ds> extends infer D
-      ? D extends AnyDurableWorkflow
+      ? D extends AnyDynamicWorkflow
         ? (
             box: [
               D['inputs'][F & keyof D['inputs']] extends Boundary<infer A>
@@ -264,9 +266,9 @@ export const send = <const Ds extends Revisions, F extends SharedFamilies<Ds>>(
   value: InputValue<Ds, F>,
 ): Effect.Effect<Receipt, InputRefused | StorageError, Store> =>
   Effect.suspend(() => {
-    const listed: readonly AnyDurableWorkflow[] = Array.isArray(declarations)
+    const listed: readonly AnyDynamicWorkflow[] = Array.isArray(declarations)
       ? declarations
-      : [declarations as AnyDurableWorkflow]
+      : [declarations as AnyDynamicWorkflow]
     const [first] = listed
     if (!first) {
       return Effect.die(new Error('Client.send needs a durable workflow'))
@@ -1048,6 +1050,155 @@ export const watch = (
     }),
   )
 }
+
+const wrongRun = (contract: Declaration, run: StoredRun) =>
+  new WrongRun({
+    runId: run.id,
+    expected: contractLabel(contract),
+    found: contractLabel(run),
+  })
+
+/**
+ * A run as its contract types it, `undefined` when it does not exist. A run
+ * of another task, workflow or revision is refused with `WrongRun`: its
+ * values were written by other schemas.
+ */
+export const read = <D extends Declaration>(
+  contract: D,
+  runId: string,
+): Effect.Effect<
+  DecodedRun<InputOf<D>, OutputOf<D>> | undefined,
+  WrongRun | StorageError,
+  Store
+> =>
+  Effect.flatMap(head(runId), (run) => {
+    if (!run) return Effect.succeed(undefined)
+    if (!isRunOf(contract, run)) return Effect.fail(wrongRun(contract, run))
+    return Effect.succeed(decodeRun(contract, run))
+  })
+
+/** The run once it has ended, as it is stored; `undefined` once it is gone. */
+const ended = (runId: string, options: WatchOptions) =>
+  Effect.andThen(Stream.runDrain(watch(runId, options)), head(runId))
+
+/** A run that ended, as the outcome of waiting for it. */
+function outcome<A>(
+  run: StoredRun | undefined,
+  runId: string,
+  decode: (run: StoredRun) => A,
+): Effect.Effect<A, RunFailed | RunCancelled | RunNotFound> {
+  if (!run) return Effect.fail(new RunNotFound({ runId }))
+  switch (run.status) {
+    case 'completed':
+      return Effect.sync(() => decode(run))
+    case 'failed':
+      return Effect.fail(
+        new RunFailed({
+          runId,
+          error: run.error ?? { message: 'Run failed' },
+        }),
+      )
+    case 'cancelled':
+      return Effect.fail(new RunCancelled({ runId }))
+    default:
+      // A watch ends only at an end, or when the run is gone.
+      return Effect.fail(new RunNotFound({ runId }))
+  }
+}
+
+/**
+ * Waits for a run to end and has its output, as its contract types it. A
+ * run that fails or is cancelled is a failure of the wait. A blocked run has
+ * not ended, as an operator may still resume it: the wait goes on, and a
+ * caller bounds it with `Effect.timeout`.
+ *
+ * Never inside the transaction that started the run: no worker can see the
+ * run until it commits, so the wait would never end.
+ */
+export const wait = <D extends Declaration>(
+  contract: D,
+  runId: string,
+  options: WatchOptions = {},
+): Effect.Effect<
+  OutputOf<D>,
+  RunFailed | RunCancelled | RunNotFound | WrongRun | StorageError,
+  Store
+> =>
+  Effect.gen(function* () {
+    const found = yield* head(runId)
+    if (!found) return yield* Effect.fail(new RunNotFound({ runId }))
+    if (!isRunOf(contract, found)) {
+      return yield* Effect.fail(wrongRun(contract, found))
+    }
+    const run = yield* ended(runId, options)
+    return yield* outcome(
+      run,
+      runId,
+      (run) => contract.output.decode(run.output) as OutputOf<D>,
+    )
+  })
+
+/**
+ * Starts a run and waits for its output: `start`, then `wait`. A start that
+ * joins an unversioned run of another contract waits for that run, read with
+ * the caller's codecs, as `start` answers it.
+ */
+export const run = <D extends Declaration>(
+  contract: D,
+  input: InputOf<D>,
+  options: StartOptions & WatchOptions = {},
+): Effect.Effect<
+  OutputOf<D>,
+  StartError | RunFailed | RunCancelled | RunNotFound | StorageError,
+  Store
+> =>
+  Effect.gen(function* () {
+    const { wake, debounceMs, pollIntervalMs, ...startOptions } = options
+    const started = yield* start(contract, input, startOptions)
+    const run = yield* ended(started.id, {
+      ...(wake === undefined ? {} : { wake }),
+      ...(debounceMs === undefined ? {} : { debounceMs }),
+      ...(pollIntervalMs === undefined ? {} : { pollIntervalMs }),
+    })
+    return yield* outcome(
+      run,
+      started.id,
+      (run) => contract.output.decode(run.output) as OutputOf<D>,
+    )
+  })
+
+/** A contract's runs, as its contract types them: of its revision only. */
+export const listOf = <D extends Declaration>(
+  contract: D,
+  filter: Omit<ListFilter, 'kind' | 'name' | 'revision'> = {},
+): Effect.Effect<
+  {
+    readonly runs: readonly DecodedRun<InputOf<D>, OutputOf<D>>[]
+    readonly nextCursor?: string
+  },
+  StorageError,
+  Store
+> =>
+  Effect.map(
+    list({ ...filter, ...lane(contract) }),
+    ({ runs, nextCursor }) => ({
+      runs: runs.map((run) => decodeRun(contract, run)),
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+    }),
+  )
+
+/** A contract's runs without their payloads, of its revision only. */
+export const listSummariesOf = (
+  contract: Declaration,
+  filter: Omit<ListFilter, 'kind' | 'name' | 'revision'> = {},
+) => listSummaries({ ...filter, ...lane(contract) })
+
+/** The filter of one contract's runs: `null` is the unversioned lane alone. */
+const lane = ({ kind, name, revision }: Declaration) => ({
+  kind,
+  name,
+  revision: revision ?? null,
+})
 
 /** Commands set aside as dead, the earliest set aside first. */
 export const listDeadCommands = (

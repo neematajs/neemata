@@ -4,8 +4,14 @@ import * as Schema from 'effect/Schema'
 import * as SchemaTransformation from 'effect/SchemaTransformation'
 
 import type { WorkflowProgram } from '../../src/program.ts'
-import { decodeRun, task, workflow } from '../../src/dsl/index.ts'
-import { node, serve } from '../dsl-support.ts'
+import {
+  Activity,
+  decodeRun,
+  StaticWorkflow,
+  Task,
+} from '../../src/dsl/index.ts'
+import { WrongRun } from '../../src/errors.ts'
+import { node, programOf, serve, servePrograms } from '../dsl-support.ts'
 
 // Both are stored as text, so a value that skipped a boundary in either
 // direction has the wrong type on the other side.
@@ -42,61 +48,64 @@ function author() {
         return run(input)
       })
 
-  const Next = task({
-    name: 'next',
-    pool: 'test',
-    input: When,
-    output: When,
-    handler: logged('next', (at) => new Date(at.getTime() + DAY)),
-  })
-  const Plain = task({
-    name: 'plain',
+  const Next = Task.make('next', { pool: 'test', input: When, output: When })
+  const NextLive = Next.toLayer(
+    logged('next', (at: Date) => new Date(at.getTime() + DAY)),
+  )
+  const Plain = Task.make('plain', {
     pool: 'test',
     input: Schema.Number,
     output: Schema.Number,
-    handler: logged('plain', (count) => count + 1),
   })
-  const Tenfold = workflow(
-    { name: 'tenfold', pool: 'test', input: Count, output: Count },
+  const PlainLive = Plain.toLayer(logged('plain', (count: number) => count + 1))
+  const Tenfold = StaticWorkflow.make(
+    'tenfold',
+    {
+      pool: 'test',
+      input: Count,
+      output: Count,
+      activities: { times: Activity.make({ input: Count, output: Count }) },
+    },
     function* (w) {
-      return yield* w.activity('times', {
-        input: Count,
-        output: Count,
-        from: w.input,
-        handler: logged('tenfold', (count) => count * 10),
-      })
+      return yield* w.times({ input: w.input })
     },
   )
+  const TenfoldLive = Tenfold.toLayer({
+    times: logged('tenfold', (count: number) => count * 10),
+  })
 
-  const Flow = workflow(
-    { name: 'flow', pool: 'test', input: Order, output: Summary },
+  const Flow = StaticWorkflow.make(
+    'flow',
+    {
+      pool: 'test',
+      input: Order,
+      output: Summary,
+      activities: {
+        double: Activity.make({ input: Count, output: Count }),
+        text: Activity.make({ input: Count, output: Count }),
+      },
+      uses: { plain: Plain, next: Next, tenfold: Tenfold },
+    },
     function* (w) {
-      const doubled = yield* w.activity('double', {
-        input: Count,
-        output: Count,
-        from: Effect.map(w.input, ({ count }) => count),
-        handler: logged('double', (count) => count * 2),
+      const doubled = yield* w.double({
+        input: Effect.map(w.input, ({ count }) => count),
       })
       const picked = yield* w.branch('pick', {
         select: Effect.map(w.input, ({ text }) => (text ? 'text' : 'plain')),
         // Both cases produce a number; only `text` stores it as text.
         cases: (p) => ({
-          text: p.activity({
-            input: Count,
-            output: Count,
-            from: doubled,
-            handler: logged('text', (count) => count + 1),
-          }),
-          plain: p.task(Plain, { input: doubled }),
+          text: p.text({ input: doubled }),
+          plain: p.plain({ input: doubled }),
         }),
       })
       const both = yield* w.parallel('both', {
         members: (p) => ({
-          next: p.task(Next, { input: Effect.map(w.input, ({ at }) => at) }),
-          child: p.workflow(Tenfold, { input: picked }),
+          next: p.next({ input: Effect.map(w.input, ({ at }) => at) }),
+          child: p.tenfold({ input: picked }),
         }),
       })
-      const each = yield* w.mapTask('each', Next, {
+      const each = yield* w.next.map({
+        name: 'each',
         item: When,
         items: Effect.map(both, ({ next }) => {
           seen.push(['items', next])
@@ -108,7 +117,8 @@ function author() {
             return item
           }),
       })
-      const tens = yield* w.mapWorkflow('tens', Tenfold, {
+      const tens = yield* w.tenfold.map({
+        name: 'tens',
         item: Count,
         items: Effect.map(picked, (count) => [count, count + 1]),
         input: (count) => Effect.succeed(count),
@@ -128,7 +138,16 @@ function author() {
     },
   )
 
-  return { saw, Flow, Next, Tenfold }
+  const FlowLive = Flow.toLayer({
+    double: logged('double', (count: number) => count * 2),
+    text: logged('text', (count: number) => count + 1),
+  })
+  const served = {
+    workflows: [Flow],
+    implementations: [FlowLive, TenfoldLive, NextLive, PlainLive],
+  }
+
+  return { saw, Flow, Next, NextLive, Tenfold, served }
 }
 
 describe('stored values', () => {
@@ -136,8 +155,8 @@ describe('stored values', () => {
     'are the schemas` encodings at every boundary, and decoded values everywhere else',
     () =>
       Effect.gen(function* () {
-        const { saw, Flow, Tenfold } = author()
-        const engine = serve(Flow.programs)
+        const { saw, Flow, Tenfold, served } = author()
+        const engine = serve(served)
 
         const records = yield* engine.run(Flow, {
           at: day(1),
@@ -244,17 +263,18 @@ describe('stored values', () => {
             tens: [430, 440],
           },
         })
+        expect(() => decodeRun(Tenfold, records.run)).toThrow(WrongRun)
         expect(() => decodeRun(Tenfold, records.run)).toThrow(
-          `Run [${records.run.id}] is not a run of workflow [tenfold]`,
+          `Run [${records.run.id}] is a run of workflow [flow], not of workflow [tenfold]`,
         )
       }),
   )
 
   it.effect('of a branch are read back with the selected case`s schema', () =>
     Effect.gen(function* () {
-      const { saw, Flow } = author()
+      const { saw, Flow, served } = author()
 
-      const records = yield* serve(Flow.programs).run(Flow, {
+      const records = yield* serve(served).run(Flow, {
         at: day(1),
         count: 21,
         text: false,
@@ -277,8 +297,8 @@ describe('stored values', () => {
 
   it.effect('of a pending run decode without an output', () =>
     Effect.gen(function* () {
-      const { Flow } = author()
-      const run = yield* serve(Flow.programs).start(Flow, {
+      const { Flow, served } = author()
+      const run = yield* serve(served).start(Flow, {
         at: day(1),
         count: 1,
         text: true,
@@ -294,6 +314,9 @@ describe('stored values', () => {
 
 describe('a value that cannot cross a boundary', () => {
   const text = { pool: 'test', input: Schema.String, output: Schema.String }
+  const Echo = Task.make('echo', text)
+  const EchoLive = Echo.toLayer((input) => Effect.succeed(input))
+  const echoing = { ...text, uses: { echo: Echo } }
 
   it('is refused before a caller starts a run with it', () => {
     const { Flow } = author()
@@ -306,20 +329,26 @@ describe('a value that cannot cross a boundary', () => {
 
   it.effect('fails the attempt whose handler produced it', () =>
     Effect.gen(function* () {
-      const Raw = task({
-        name: 'raw',
+      const Raw = Task.make('raw', {
         pool: 'test',
         input: Schema.String,
         // Any value fits its schema; a stored one must still be JSON.
         output: Schema.Any,
-        handler: () => Effect.succeed({ when: day(1) }),
       })
-      const Flow = workflow({ ...text, name: 'flow' }, function* (w) {
-        yield* w.task('raw', Raw, { input: w.input })
-        return w.input
-      })
+      const RawLive = Raw.toLayer(() => Effect.succeed({ when: day(1) }))
+      const Flow = StaticWorkflow.make(
+        'flow',
+        { ...text, uses: { raw: Raw } },
+        function* (w) {
+          yield* w.raw({ input: w.input })
+          return w.input
+        },
+      )
 
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [RawLive],
+      }).run(Flow, 'x')
 
       expect(records.run).toMatchObject({
         status: 'failed',
@@ -333,8 +362,8 @@ describe('a value that cannot cross a boundary', () => {
 
   it.effect('fails the attempt that was handed one its schema refuses', () =>
     Effect.gen(function* () {
-      const { saw, Next } = author()
-      const engine = serve([Next.program])
+      const { saw, Next, NextLive } = author()
+      const engine = serve({ tasks: [Next], implementations: [NextLive] })
       // Stored by a caller that went around the declaration.
       const run = yield* engine.startStored({
         kind: 'task',
@@ -354,20 +383,19 @@ describe('a value that cannot cross a boundary', () => {
 
   it.effect('fails the step it was computed for, like any computed value', () =>
     Effect.gen(function* () {
-      const Echo = task({
-        ...text,
-        name: 'echo',
-        handler: (input) => Effect.succeed(input),
-      })
-      const Flow = workflow({ ...text, name: 'flow' }, function* (w) {
-        yield* w.task('step', Echo, {
+      const Flow = StaticWorkflow.make('flow', echoing, function* (w) {
+        yield* w.echo({
+          name: 'step',
           // @ts-expect-error A step's input is the task's input type.
           input: Effect.succeed(7),
         })
         return w.input
       })
 
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [EchoLive],
+      }).run(Flow, 'x')
 
       expect(records.nodes).toMatchObject([{ name: 'step', status: 'failed' }])
       expect(records.run).toMatchObject({
@@ -379,21 +407,20 @@ describe('a value that cannot cross a boundary', () => {
 
   it.effect('fails the run when it is the result', () =>
     Effect.gen(function* () {
-      const Echo = task({
-        ...text,
-        name: 'echo',
-        handler: (input) => Effect.succeed(input),
-      })
-      const Flow = workflow(
-        { ...text, name: 'flow' },
+      const Flow = StaticWorkflow.make(
+        'flow',
+        echoing,
         // @ts-expect-error The result is the workflow's output type.
         function* (w) {
-          yield* w.task('step', Echo, { input: w.input })
+          yield* w.echo({ name: 'step', input: w.input })
           return Effect.succeed(7)
         },
       )
 
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [EchoLive],
+      }).run(Flow, 'x')
 
       expect(records.nodes).toMatchObject([
         { name: 'step', status: 'completed' },
@@ -408,25 +435,30 @@ describe('a value that cannot cross a boundary', () => {
 
 describe('a map whose items are not a list', () => {
   const text = { pool: 'test', input: Schema.String, output: Schema.String }
-  const Echo = task({
-    ...text,
-    name: 'echo',
-    handler: (input) => Effect.succeed(input),
-  })
+  const Echo = Task.make('echo', text)
+  const EchoLive = Echo.toLayer((input) => Effect.succeed(input))
 
   it.effect('fails its step when the workflow is declared with schemas', () =>
     Effect.gen(function* () {
-      const Flow = workflow({ ...text, name: 'flow' }, function* (w) {
-        yield* w.mapTask('each', Echo, {
-          item: Schema.String,
-          // @ts-expect-error The items are a list.
-          items: w.input,
-          input: (item) => Effect.succeed(item),
-        })
-        return w.input
-      })
+      const Flow = StaticWorkflow.make(
+        'flow',
+        { ...text, uses: { echo: Echo } },
+        function* (w) {
+          yield* w.echo.map({
+            name: 'each',
+            item: Schema.String,
+            // @ts-expect-error The items are a list.
+            items: w.input,
+            input: (item) => Effect.succeed(item),
+          })
+          return w.input
+        },
+      )
 
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [EchoLive],
+      }).run(Flow, 'x')
 
       expect(records.nodes).toMatchObject([
         { name: 'each', kind: 'mapTask', status: 'failed' },
@@ -456,7 +488,7 @@ describe('a map whose items are not a list', () => {
         ],
         result: () => null,
       }
-      const engine = serve([program, Echo.program])
+      const engine = servePrograms([program, programOf(EchoLive)])
       const run = yield* engine.startStored({ name: 'flow', input: 'x' })
 
       const records = yield* engine.drain(run.id)
@@ -489,17 +521,22 @@ describe('the functions of a program', () => {
         }),
       ),
     )
-    const Echo = task({
-      name: 'echo',
+    const Echo = Task.make('echo', {
       pool: 'test',
       input: Schema.String,
       output: Schema.String,
-      handler: (input) => Effect.succeed(input),
     })
-    const Flow = workflow(
-      { name: 'flow', pool: 'test', input: Counted, output: Schema.String },
+    const Flow = StaticWorkflow.make(
+      'flow',
+      {
+        pool: 'test',
+        input: Counted,
+        output: Schema.String,
+        uses: { echo: Echo },
+      },
       function* (w) {
-        yield* w.mapTask('each', Echo, {
+        yield* w.echo.map({
+          name: 'each',
           item: Schema.String,
           items: Effect.map(w.input, (word) => word.split('')),
           input: (letter) => Effect.map(w.input, (word) => `${word}:${letter}`),
@@ -507,10 +544,12 @@ describe('the functions of a program', () => {
         return w.input
       },
     )
-    const [each] = Flow.program.steps
+    // Without activities, the workflow carries the program a worker runs.
+    const program = programOf(Flow) as WorkflowProgram
+    const [each] = program.steps
     if (each?.kind !== 'map') throw new Error('Expected a map')
 
-    return { count, each, result: Flow.program.result }
+    return { count, each, result: program.result }
   }
 
   it('decode what a pass reads once, however many values read it', () => {

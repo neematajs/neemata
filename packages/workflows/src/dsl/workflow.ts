@@ -1,18 +1,27 @@
 import * as Schema from 'effect/Schema'
 
-import type { Route } from '../model.ts'
 import type {
-  AnyWorkflowProgram,
   Compute,
+  Execute,
   Outputs,
-  Program,
   Leaf as ProgramLeaf,
   Step as ProgramStep,
   Selected,
   Target,
   WorkflowProgram,
 } from '../program.ts'
-import type { Declared, Options } from './declaration.ts'
+import type { Activities } from './activity.ts'
+import type { Contract, ContractOptions } from './declaration.ts'
+import type {
+  ActivityHandlers,
+  AnyWorkflowContract,
+  HandlersServices,
+} from './durable.ts'
+import type {
+  AnyImplementation,
+  ImplementationLayer,
+} from './implementation.ts'
+import type { ContractMethods } from './methods.ts'
 import type {
   AnyPlan,
   Builder,
@@ -20,67 +29,86 @@ import type {
   Leaves,
   MapStep,
   Placed,
-  PlanServices,
+  StaticUses,
 } from './plan.ts'
 import type { Position, Read, Ref, Scope } from './ref.ts'
 import type { AnyTask } from './task.ts'
 import { describe } from '../graph/revision.ts'
+import { activityBoundaries, assertKeys } from './activity.ts'
 import { boundary } from './codec.ts'
-import { assertRevision, route } from './declaration.ts'
-import { createBuilder, Plan, stepTargets } from './plan.ts'
+import { assertName, assertRevision, route } from './declaration.ts'
+import { implementationLayer } from './implementation.ts'
+import { contractMethods } from './methods.ts'
+import { BUILDER_RESERVED, createBuilder, Plan, stepTargets } from './plan.ts'
 import { assertValue, INPUT, resolve } from './ref.ts'
 import { execution } from './task.ts'
 
 /**
- * A workflow as a worker serves it: its steps, its program and the services
- * its own activities require, whatever it can start.
+ * A static workflow: a fixed graph of steps, known before any run. Its
+ * contract holds the graph, as the body built it, and what the steps read;
+ * `.toLayer` gives the handlers of its activities. A workflow without
+ * activities needs no implementation.
  */
-export type ServedWorkflow<
-  Name extends string = string,
-  Input = any,
-  Output = any,
-  R = any,
-  Pool extends string = string,
-> = Declared<'workflow', Name, Input, Output, R, AnyWorkflowProgram, Pool> & {
-  /**
-   * In the order they were yielded, which is the order they run in. Empty
-   * for a durable workflow, whose body decides its steps as a run goes.
-   */
-  readonly steps: readonly Placed[]
-  /** What a durable workflow's body may start; absent for a static one. */
-  readonly uses?: readonly (AnyTask | ServedWorkflow)[]
-}
-
-/** A workflow declared once, with everything a worker must serve to run it. */
-export type Workflow<
+export type StaticWorkflow<
   Name extends string = string,
   Input = unknown,
   Output = unknown,
-  T extends AnyTask = never,
-  W extends ServedWorkflow = never,
-  R = never,
+  A extends Activities = Activities,
+  U extends StaticUses = StaticUses,
   Pool extends string = string,
-> = ServedWorkflow<Name, Input, Output, R, Pool> & {
-  readonly program: WorkflowProgram
-  /** This workflow and every child workflow it can start, each once. */
-  readonly workflows: readonly (
-    | ServedWorkflow<Name, Input, Output, R, Pool>
-    | W
-  )[]
-  /** Every task this workflow or its child workflows can start, each once. */
-  readonly tasks: readonly T[]
-  /** The programs of `workflows` and `tasks`: what a registry takes. */
-  readonly programs: readonly Program[]
+  Revision extends string | undefined = string | undefined,
+> = StaticShape<Name, Input, Output, A, U, Pool, Revision> & {
+  /** Checks a map of handlers against the activities, keeping its types. */
+  readonly of: <H extends ActivityHandlers<A>>(handlers: H) => H
+  /** Implements the workflow: the handlers of its activities. */
+  readonly toLayer: <H extends ActivityHandlers<A>>(
+    handlers: H,
+  ) => ImplementationLayer<
+    StaticWorkflow<Name, Input, Output, A, U, Pool, Revision>,
+    HandlersServices<H>
+  >
 }
 
-export type AnyWorkflow = Workflow<
-  string,
-  any,
-  any,
-  AnyTask,
-  ServedWorkflow,
-  any
->
+/** What a static workflow is, but how it is implemented. */
+type StaticShape<
+  Name extends string,
+  Input,
+  Output,
+  A extends Activities,
+  U extends StaticUses,
+  Pool extends string,
+  Revision extends string | undefined,
+> = Contract<'workflow', Name, Input, Output, Pool, Revision> &
+  ContractMethods<Input, Output> & {
+    readonly activities: A
+    /** What its steps may start, by key. */
+    readonly targets: U
+    /** In the order they were yielded, which is the order they run in. */
+    readonly steps: readonly Placed[]
+    /** This workflow and every child workflow it can start, each once. */
+    readonly workflows: readonly AnyWorkflowContract[]
+    /** Every task this workflow or its child workflows can start, each once. */
+    readonly tasks: readonly AnyTask[]
+    /** What a worker runs for it when it has no activities to implement. */
+    readonly builtIn?: AnyImplementation
+  }
+
+// Without what is generic in the contract: see `AnyTask`.
+export type AnyStaticWorkflow = StaticShape<any, any, any, any, any, any, any>
+
+export type StaticOptions<
+  Input,
+  Output,
+  A extends Activities,
+  U extends StaticUses,
+  Pool extends string,
+  Revision extends string | undefined,
+> = ContractOptions<Input, Output, Pool, Revision> & {
+  /** Steps private to the workflow, implemented with it, by key. */
+  readonly activities?: A
+  /** The tasks and workflows its steps start, by key. */
+  readonly uses?: U
+}
 
 /** The decoded values one pass may read, from what it has stored. */
 type Reading = (outputs: Outputs, input: unknown, selected: Selected) => Read
@@ -90,41 +118,79 @@ type Decode = (stored: unknown, selectedCase?: string) => unknown
 /** What the engine runs for a step, and how that step's output is read back. */
 type Lowered<S> = { readonly step: S; readonly decode: Decode }
 
-/**
- * Runs `body` once, now, to collect its steps. Handlers are stored and no
- * reference is run: there is no run yet to read from. Plain JavaScript in the
- * body runs like any other code, so it must not branch on a reference: use
- * `w.branch`.
- */
-export function workflow<
-  Name extends string,
+/** An activity's handler, stood in for until an implementation gives it. */
+const unbound =
+  (key: string): Execute =>
+  () => {
+    throw new Error(`Activity [${key}] has no handler`)
+  }
+
+const keyOf = new WeakMap<object, string>()
+
+/** The steps with each activity's handler, by the key it was lowered with. */
+function bind(
+  steps: readonly ProgramStep[],
+  executes: Readonly<Record<string, Execute>>,
+): readonly ProgramStep[] {
+  const leaf = <L extends ProgramLeaf>(target: L): L => {
+    if (target.kind !== 'activity') return target
+    const key = keyOf.get(target.execute)!
+    return { ...target, execute: executes[key]! }
+  }
+  const leaves = (record: Readonly<Record<string, ProgramLeaf>>) => {
+    const bound: Record<string, ProgramLeaf> = Object.create(null)
+    for (const key of Object.keys(record)) bound[key] = leaf(record[key]!)
+    return bound
+  }
+  return steps.map((step) => {
+    switch (step.kind) {
+      case 'branch':
+        return { ...step, cases: leaves(step.cases) }
+      case 'parallel':
+        return { ...step, members: leaves(step.members) }
+      case 'map':
+        return step
+      default:
+        return leaf(step)
+    }
+  })
+}
+
+function make<
+  const Name extends string,
   Input,
   Output,
-  Y extends AnyPlan = never,
-  Pool extends string = string,
+  const A extends Activities = {},
+  const U extends StaticUses = {},
+  const Pool extends string = string,
+  const Revision extends string | undefined = undefined,
 >(
-  options: Options<Name, Input, Output, Pool>,
+  name: Name,
+  options: StaticOptions<Input, Output, A, U, Pool, Revision>,
   // The schemas alone decide Input and Output, never the body.
   body: (
-    w: Builder<NoInfer<Input>>,
-  ) => Generator<Y, Ref<NoInfer<Output>>, unknown>,
-): Workflow<
-  Name,
-  Input,
-  Output,
-  Y['served']['tasks'][number],
-  Y['served']['workflows'][number],
-  PlanServices<Y>,
-  Pool
-> {
-  assertRevision('workflow', options)
-  const { input: from, output: to, ...declared } = options
-  const { name } = options
+    w: Builder<NoInfer<Input>, A, U>,
+  ) => Generator<AnyPlan, Ref<NoInfer<Output>>, unknown>,
+): StaticWorkflow<Name, Input, Output, A, U, Pool, Revision> {
+  assertName('workflow', name)
+  assertRevision('workflow', { name, revision: options.revision })
+  const {
+    input: from,
+    output: to,
+    activities = {} as A,
+    uses: targets = {} as U,
+    ...declared
+  } = options
+  assertKeys(
+    name,
+    [...Object.keys(activities), ...Object.keys(targets)],
+    BUILDER_RESERVED,
+  )
   const input = boundary(from, `workflow input [${name}]`)
   const output = boundary(to, `workflow output [${name}]`)
+  const identity = { name, revision: options.revision }
   const scope: Scope = { workflow: name }
   const pending = new Set<AnyPlan>()
-  const plans: Y[] = []
   const steps: Placed[] = []
   const lowered: Lowered<ProgramStep>[] = []
 
@@ -153,7 +219,11 @@ export function workflow<
     }
   }
 
-  const iterator = body(createBuilder(scope, (plan) => pending.add(plan)))
+  const iterator = body(
+    createBuilder<NoInfer<Input>, A, U>(scope, activities, targets, (plan) =>
+      pending.add(plan),
+    ),
+  )
   let next = iterator.next()
 
   while (!next.done) {
@@ -169,10 +239,9 @@ export function workflow<
     plan.place(scope, at.limit)
     pending.delete(plan)
     const step = { ...plan.step, name: plan.name }
-    assertStep(options, step, steps)
+    assertStep(identity, step, steps)
     lowered.push(lower(step, at, reading))
     steps.push(step)
-    plans.push(plan)
     next = iterator.next()
   }
 
@@ -186,47 +255,139 @@ export function workflow<
   const end = { scope, limit: steps.length, label: `${name} result` }
   assertValue(result, end)
 
-  const program: WorkflowProgram = Object.freeze({
-    kind: 'workflow',
-    ...route(options),
-    steps: lowered.map(({ step }) => step),
-    result: compute(result, end, reading, output.encode),
-    timeout: options.timeout,
-    definition: describe({ ...options, kind: 'workflow', steps }),
-  })
+  // What the contract declares and no step places would be served and
+  // pinned for nothing; it is almost always a step that was left out.
+  const placed = new Set<unknown>(
+    steps.flatMap((step) => stepTargets(step).map(({ target }) => target)),
+  )
+  // By key: two keys of one target are two declarations, each to be placed.
+  const placedKeys = new Set<string | undefined>(
+    steps.flatMap((step) =>
+      step.kind === 'mapTask' || step.kind === 'mapWorkflow'
+        ? [step.key]
+        : leavesOf(step).map((leaf) => leaf.key),
+    ),
+  )
+  for (const key of Object.keys(targets)) {
+    if (!placedKeys.has(key)) {
+      throw new Error(`Workflow [${name}] uses [${key}], which no step places`)
+    }
+  }
+  for (const key of Object.keys(activities)) {
+    if (!placedKeys.has(key)) {
+      throw new Error(
+        `Workflow [${name}] declares activity [${key}], which no step places`,
+      )
+    }
+  }
 
-  // The lists hold the declaration itself, so they are filled once it exists.
-  const workflows: (
-    | ServedWorkflow<Name, Input, Output, PlanServices<Y>, Pool>
-    | Y['served']['workflows'][number]
-  )[] = []
-  const tasks: Y['served']['tasks'][number][] = []
-  const programs: Program[] = []
-  const declaration = Object.freeze({
+  const programSteps = lowered.map(({ step }) => step)
+  const programOf = (executes: Readonly<Record<string, Execute>>) =>
+    Object.freeze({
+      kind: 'workflow',
+      ...route(identity),
+      steps: bind(programSteps, executes),
+      result: compute(result, end, reading, output.encode),
+      timeout: options.timeout,
+      definition: contract.definition,
+    }) as WorkflowProgram
+
+  type Self = StaticWorkflow<Name, Input, Output, A, U, Pool, Revision>
+  // The lists hold the contract itself, so they are filled once it exists.
+  const workflows: AnyWorkflowContract[] = []
+  const tasks: AnyTask[] = []
+  const hasActivities = Object.keys(activities).length > 0
+  const contract = {
     ...declared,
+    name,
+    revision: options.revision as Revision,
     kind: 'workflow' as const,
     input,
     output,
+    activities,
+    targets,
     steps,
-    program,
+    definition: describe({
+      ...declared,
+      name,
+      kind: 'workflow',
+      steps,
+    }),
     workflows,
     tasks,
-    programs,
-  })
+    ...contractMethods<Input, Output>(() => contract),
+    of: (handlers: ActivityHandlers<A>) => handlers,
+    toLayer: (handlers: ActivityHandlers<A>) => {
+      const executes: Record<string, Execute> = Object.create(null)
+      for (const key of Object.keys(activities)) {
+        const handler = (handlers as Record<string, unknown>)[key]
+        if (typeof handler !== 'function') {
+          throw new Error(`Missing activity handler [${name}.${key}]`)
+        }
+        const { input, output } = activityBoundaries(
+          activities[key]!,
+          `${name}.${key}`,
+        )
+        executes[key] = execution(input, output, handler as never)
+      }
+      for (const key of Object.keys(handlers)) {
+        if (!Object.hasOwn(activities, key)) {
+          throw new Error(
+            `Workflow [${name}] has a handler for [${key}], which is no activity of it`,
+          )
+        }
+      }
+      return implementationLayer({ contract, programs: [programOf(executes)] })
+    },
+  } as Self
+  if (!hasActivities) {
+    // Nothing to implement: the graph is the whole program.
+    ;(contract as { builtIn?: AnyImplementation }).builtIn = Object.freeze({
+      contract,
+      programs: [programOf({})],
+    })
+  }
+  Object.freeze(contract)
 
-  const served = new Set<(typeof workflows)[number]>([declaration])
-  const servedTasks = new Set<(typeof tasks)[number]>()
-  for (const plan of plans) {
-    for (const child of plan.served.workflows) served.add(child)
-    for (const task of plan.served.tasks) servedTasks.add(task)
+  const served = new Set<AnyWorkflowContract>([contract])
+  const servedTasks = new Set<AnyTask>()
+  for (const target of placed as Set<AnyTask | AnyWorkflowContract>) {
+    if (target.kind === 'task') {
+      servedTasks.add(target)
+      continue
+    }
+    for (const child of target.workflows) served.add(child)
+    for (const task of target.tasks) servedTasks.add(task)
   }
   workflows.push(...served)
   tasks.push(...servedTasks)
-  programs.push(...[...workflows, ...tasks].map(({ program }) => program))
-  for (const list of [steps, workflows, tasks, programs]) Object.freeze(list)
+  for (const list of [steps, workflows, tasks]) Object.freeze(list)
 
-  return declaration
+  return contract
 }
+
+/** The leaves of a step: its own, or its cases' or members'. */
+function leavesOf(step: Placed): readonly Leaf[] {
+  switch (step.kind) {
+    case 'branch':
+      return step.cases.map(([, leaf]) => leaf)
+    case 'parallel':
+      return step.members.map(([, leaf]) => leaf)
+    case 'mapTask':
+    case 'mapWorkflow':
+      return []
+    default:
+      return [step]
+  }
+}
+
+/**
+ * Declares a static workflow: `body` runs once, now, to collect its steps.
+ * No reference is run: there is no run yet to read from. Plain JavaScript in
+ * the body runs like any other code, so it must not branch on a reference:
+ * use `w.branch`.
+ */
+export const StaticWorkflow = Object.freeze({ make })
 
 const namePattern = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/
 
@@ -236,7 +397,10 @@ const reservedNames = new Set(['__proto__', 'constructor', 'prototype'])
 
 /** What can be refused about a step from its declaration alone. */
 function assertStep(
-  { name: workflow, revision }: Route,
+  {
+    name: workflow,
+    revision,
+  }: { readonly name: string; readonly revision?: string },
   step: Placed,
   placed: readonly Placed[],
 ) {
@@ -290,9 +454,9 @@ function assertStep(
 }
 
 /** A task or child workflow as a step's program names it. */
-const reference = (target: AnyTask | ServedWorkflow) => ({
+const reference = (target: AnyTask | AnyWorkflowContract) => ({
   ...route(target),
-  definition: target.program.definition,
+  definition: target.definition,
 })
 
 /** A value computed at one position, encoded for whatever receives it. */
@@ -403,25 +567,19 @@ function lowerLeaf(
 
   switch (leaf.kind) {
     case 'activity': {
-      // Types rule this out; untyped callers get a build error, not a run failure.
-      if (typeof leaf.handler !== 'function') {
-        throw new Error(`Missing activity handler [${at.label}]`)
-      }
-
-      const { retry, timeout } = leaf
-      const input = boundary(leaf.schema.input, `activity input [${at.label}]`)
-      const output = boundary(
-        leaf.schema.output,
-        `activity output [${at.label}]`,
-      )
+      const { key, activity } = leaf
+      const { input, output } = activityBoundaries(activity, at.label)
+      // Its handler is the implementation's: bound by key when there is one.
+      const execute = unbound(key)
+      keyOf.set(execute, key)
 
       return {
         step: {
           kind: 'activity',
-          execute: execution(input, output, leaf.handler),
+          execute,
           input: compute(leaf.input, at, reading, input.encode),
-          retry,
-          timeout,
+          retry: leaf.retry ?? activity.retry,
+          timeout: leaf.timeout ?? activity.timeout,
         },
         decode: output.decode,
       }

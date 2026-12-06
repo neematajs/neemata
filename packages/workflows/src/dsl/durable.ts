@@ -17,22 +17,50 @@ import type {
   ReplayOutcome,
 } from '../program.ts'
 import type { NodeWithoutInput } from '../store.ts'
+import type {
+  Activities,
+  ActivityInput,
+  ActivityOutput,
+  AnyActivity,
+} from './activity.ts'
 import type { Boundary, EffectSchema } from './codec.ts'
-import type { Declared, InputOf, Options, OutputOf } from './declaration.ts'
+import type {
+  Contract,
+  ContractOptions,
+  Handler,
+  HandlerServices,
+  InputOf,
+  OutputOf,
+} from './declaration.ts'
+import type { ImplementationLayer } from './implementation.ts'
+import type { ContractMethods } from './methods.ts'
 import type { AnyTask } from './task.ts'
-import type { ServedWorkflow } from './workflow.ts'
+import type { AnyStaticWorkflow } from './workflow.ts'
+import * as Client from '../client.ts'
 import { OperationFailed } from '../errors.ts'
 import { describe } from '../graph/revision.ts'
 import { parseDurationMs, storedError } from '../model.ts'
 import { ENGINE, inputName } from '../plan/send.ts'
+import { assertKeys } from './activity.ts'
 import { boundary } from './codec.ts'
-import { assertRevision, route } from './declaration.ts'
+import {
+  ACTIVITY_SEPARATOR,
+  assertName,
+  assertRevision,
+  route,
+} from './declaration.ts'
+import { implementationLayer } from './implementation.ts'
+import { contractMethods } from './methods.ts'
+import { taskContract, taskProgram } from './task.ts'
 
 /**
  * One replay of a body: the run's history it reads, and what it records of
  * the operations it comes to. Provided by this module for each replay and by
  * nothing else: it is the only requirement a body may have, so a service of
  * a handler's, which exists on workers, is a type error in the coordinator.
+ *
+ * Its statics are the operations that need nothing of a contract: they read
+ * this service alone, so a helper may call them without a body's handles.
  */
 export class Durable extends Context.Service<
   Durable,
@@ -50,7 +78,50 @@ export class Durable extends Context.Service<
      */
     readonly releases: (name: string, blocked: boolean) => void
   }
->()('@nmtjs/workflows/dsl/Durable') {}
+>()('@nmtjs/workflows/dsl/Durable') {
+  /**
+   * Waits for this long from when the run first comes to it, without a
+   * worker held: the run is woken when it is over.
+   */
+  static sleep(
+    name: string,
+    duration: DurationString,
+  ): Effect.Effect<void, never, Durable> {
+    return Effect.suspend(() => {
+      assertOperationName(name)
+      const durationMs = parseDurationMs(duration)
+      if (durationMs === undefined) {
+        throw new Error(
+          `Durable sleep [${name}] has an invalid duration [${duration}]`,
+        )
+      }
+      // Nothing a sleep or a time starts can fail.
+      return Effect.orDie(
+        operate({ name, kind: 'sleep', durationMs }, () => Effect.void),
+      )
+    })
+  }
+
+  /**
+   * The time, in Unix milliseconds, as the run first came to it, and the
+   * same in every replay after. The body has no clock of its own.
+   */
+  static now(name: string): Effect.Effect<number, never, Durable> {
+    return Effect.suspend(() => {
+      assertOperationName(name)
+      return Effect.orDie(
+        operate({ name, kind: 'now' }, (output) =>
+          Effect.sync(() => {
+            if (typeof output !== 'number') {
+              throw new TypeError(`Invalid stored time [${name}]`)
+            }
+            return output
+          }),
+        ),
+      )
+    })
+  }
+}
 
 /**
  * What an operation whose work failed, its retries spent, comes to: `block`
@@ -60,155 +131,133 @@ export class Durable extends Context.Service<
  */
 export type OnFailure = 'block' | 'fail'
 
-type Target = AnyTask | ServedWorkflow
+/** A workflow a dynamic one may start: any declared workflow. */
+export type AnyWorkflowContract = AnyStaticWorkflow | AnyDynamicWorkflow
 
-/**
- * A workflow a durable one may start: one that lists what it serves, as
- * every declared workflow, static or durable, does.
- */
-export type Closed = ServedWorkflow & {
-  readonly workflows: readonly ServedWorkflow[]
-  readonly tasks: readonly AnyTask[]
-}
+/** What a dynamic workflow may start, by the key its body calls it by. */
+export type Uses = Readonly<Record<string, AnyTask | AnyWorkflowContract>>
 
-/** The inputs a durable workflow takes from outside: a schema per family. */
+/** The inputs a dynamic workflow takes from outside: a schema per family. */
 export type InputSchemas = Readonly<Record<string, EffectSchema<any>>>
 
-type SchemaType<S> = S extends EffectSchema<infer A> ? A : never
+// `any` stays `any`, so a contract of any inputs takes every contract's.
+type SchemaType<S> = 0 extends 1 & S
+  ? any
+  : S extends EffectSchema<infer A>
+    ? A
+    : never
 
 /** What a wait for an input with a timeout came to. */
 export type InputOutcome<A> =
   | { readonly _tag: 'Received'; readonly value: A }
   | { readonly _tag: 'TimedOut' }
 
+/** What every call of a body may say: the name it keeps, and its failure. */
+export type CallOptions = {
+  /**
+   * The operation's name in the run: the key it is called by when omitted.
+   * A call made more than once in a run, in a loop say, needs one of its
+   * own each time, built from ids the run holds.
+   */
+  readonly name?: string
+  /** The declaration's `onFailure` when omitted. */
+  readonly onFailure?: OnFailure
+}
+
+export type TaskCallOptions = CallOptions & {
+  readonly retry?: RetryPolicy
+  readonly timeout?: DurationString
+}
+
+export type WorkflowCallOptions = CallOptions & {
+  readonly cancellation?: CancellationPolicy
+}
+
+type Call<Input, Output, Options> = (
+  input: Input,
+  options?: Options,
+) => Effect.Effect<Output, OperationFailed, Durable>
+
+/** Waits for an input sent with `send`, under the name `@family:key`. */
+export type InputWait<I extends InputSchemas> = {
+  <F extends keyof I & string>(
+    family: F,
+    key: string,
+  ): Effect.Effect<SchemaType<I[F]>, never, Durable>
+  <F extends keyof I & string>(
+    family: F,
+    key: string,
+    options: { readonly timeout: DurationString },
+  ): Effect.Effect<InputOutcome<SchemaType<I[F]>>, never, Durable>
+}
+
 /**
- * What a body calls to have something done durably. Each call is an
- * operation the run keeps under its name, and a replay that comes to the
- * name again gets what is kept: a name stands for one operation for the
- * whole run, so one in a loop takes the loop's position in it.
+ * What a body calls to have something done durably, by key: its activities,
+ * what it uses, and `input`. Each call is an operation the run keeps under
+ * its name, and a replay that comes to the name again gets what is kept.
  */
-export type Operations<
-  T extends AnyTask,
-  W extends Closed,
-  I extends InputSchemas = {},
+export type Handles<
+  A extends Activities,
+  U extends Uses,
+  I extends InputSchemas,
 > = {
-  /** Starts a run of a task the declaration uses, and has its output. */
-  readonly task: <D extends T>(
-    name: string,
-    task: D,
-    input: InputOf<D>,
-    options?: {
-      readonly retry?: RetryPolicy
-      readonly timeout?: DurationString
-      /** The declaration's `onFailure` when omitted. */
-      readonly onFailure?: OnFailure
-    },
-  ) => Effect.Effect<OutputOf<D>, OperationFailed, Durable>
-  /**
-   * Starts a run of a workflow the declaration uses, and has its output. A
-   * durable child's failure is one its body decided on, so it always fails
-   * the operation: only a static child's may `block`.
-   */
-  readonly workflow: <D extends W>(
-    name: string,
-    workflow: D,
-    input: InputOf<D>,
-    options?: {
-      readonly cancellation?: CancellationPolicy
-      readonly onFailure?: OnFailure
-    },
-  ) => Effect.Effect<OutputOf<D>, OperationFailed, Durable>
-  /**
-   * Waits for this long from when the run first comes to it, without a
-   * worker held: the run is woken when it is over.
-   */
-  readonly sleep: (
-    name: string,
-    duration: DurationString,
-  ) => Effect.Effect<void, never, Durable>
-  /**
-   * The time, in Unix milliseconds, as the run first came to it, and the
-   * same in every replay after. The body has no clock of its own.
-   */
-  readonly now: (name: string) => Effect.Effect<number, never, Durable>
-  /**
-   * Waits for an input sent from outside the run with `Client.send`, under
-   * the name `family:key`. A value sent before the run comes here is kept
-   * for it; the first value sent is the input's. With a timeout, the wait
-   * ends at that time from when the run first comes here, and a value sent
-   * after it is refused.
-   */
-  readonly input: {
-    <F extends keyof I & string>(
-      family: F,
-      key: string,
-    ): Effect.Effect<SchemaType<I[F]>, never, Durable>
-    <F extends keyof I & string>(
-      family: F,
-      key: string,
-      options: { readonly timeout: DurationString },
-    ): Effect.Effect<InputOutcome<SchemaType<I[F]>>, never, Durable>
-  }
+  readonly [K in keyof A]: Call<
+    ActivityInput<A[K]>,
+    ActivityOutput<A[K]>,
+    TaskCallOptions
+  >
+} & {
+  readonly [K in keyof U]: U[K] extends AnyTask
+    ? Call<InputOf<U[K]>, OutputOf<U[K]>, TaskCallOptions>
+    : Call<InputOf<U[K]>, OutputOf<U[K]>, WorkflowCallOptions>
+} & { readonly input: InputWait<I> }
+
+/** A dynamic workflow's body: replayed by the coordinator, pure, synchronous. */
+export type Body<Input, Output, H> = (
+  input: Input,
+  handles: H,
+) => Effect.Effect<Output, unknown, Durable>
+
+/** The handlers of a contract's activities, by key. */
+export type ActivityHandlers<A extends Activities> = {
+  readonly [K in keyof A]: Handler<
+    any,
+    ActivityInput<A[K]>,
+    ActivityOutput<A[K]>
+  >
 }
 
-/** A durable workflow declared once: its body, and what it may start. */
-export type DurableWorkflow<
-  Name extends string = string,
-  Input = unknown,
-  Output = unknown,
-  T extends AnyTask = never,
-  W extends Closed = never,
-  Pool extends string = string,
-  I extends InputSchemas = {},
-> = Declared<'workflow', Name, Input, Output, never, DurableProgram, Pool> & {
-  readonly revision: string
-  readonly mode: 'durable'
-  /** How a sender crosses to stored values, per input family. */
-  readonly inputs: { readonly [F in keyof I]: Boundary<SchemaType<I[F]>> }
-  /** A durable workflow has no steps of its own declared. */
-  readonly steps: readonly []
-  /** What its body may start, as declared. */
-  readonly uses: readonly (T | W)[]
-  /** This workflow and every child workflow it can start, each once. */
-  readonly workflows: readonly (
-    | ServedWorkflow<Name, Input, Output, never, Pool>
-    | W['workflows'][number]
-  )[]
-  /** Every task it or its child workflows can start, each once. */
-  readonly tasks: readonly (T | W['tasks'][number])[]
-  /** The programs of `workflows` and `tasks`: what a registry takes. */
-  readonly programs: readonly Program[]
-}
+/** The services the handlers of a map require. */
+export type HandlersServices<H> = {
+  [K in keyof H]: HandlerServices<H[K]>
+}[keyof H]
 
-export type AnyDurableWorkflow = DurableWorkflow<
-  string,
-  any,
-  any,
-  AnyTask,
-  Closed,
-  string,
-  InputSchemas
->
+/** Keys a body's handles use for something of their own. */
+const RESERVED = new Set(['input'])
 
-export type DurableOptions<
-  Name extends string,
+export type DynamicOptions<
   Input,
   Output,
-  T extends AnyTask,
-  W extends Closed,
+  A extends Activities,
+  U extends Uses,
+  I extends InputSchemas,
   Pool extends string,
-  I extends InputSchemas = {},
-> = Options<Name, Input, Output, Pool> & {
+  Revision extends string,
+> = ContractOptions<Input, Output, Pool, Revision> & {
   /**
    * Required: a run replays its body for days, and is pinned to the code it
    * started with. A fix that keeps what runs in flight have stored may ship
    * under the same revision; anything else needs a new one.
    */
-  readonly revision: string
-  /** The tasks the body may start, each with a revision of its own. */
-  readonly tasks?: readonly T[]
-  /** The workflows the body may start, each with a revision of its own. */
-  readonly workflows?: readonly W[]
+  readonly revision: Revision
+  /** Steps private to the workflow, implemented with it, by key. */
+  readonly activities?: A
+  /**
+   * The tasks and workflows the body may start, by the key it calls them
+   * by, each with a revision of its own. Their order is the order of the
+   * saved definition's: keep it as it is for runs in flight.
+   */
+  readonly uses?: U
   /** The inputs the body waits for, sent from outside the run, by family. */
   readonly inputs?: I
   /**
@@ -220,189 +269,134 @@ export type DurableOptions<
 }
 
 /**
- * Declares a durable workflow: a body written as ordinary Effect code, with
- * loops and branches on real values, that the coordinator replays from the
- * start against what the run has stored, in every pass. Its operations are
- * what persists: a replay that comes to one done has its output at once, and
- * one that comes to one not done waits there, the run waiting without a
- * worker held.
- *
- * The body must be pure and synchronous: it may require nothing but
- * `Durable`, and must not read the clock, draw random numbers or wait on a
- * promise. Work with effects is a task, started with `d.task`.
+ * A dynamic workflow: a body written as ordinary Effect code, with loops and
+ * branches on real values, that the coordinator replays from the start
+ * against what the run has stored, in every pass. Declared without the body,
+ * which `.toLayer` gives with the activities' handlers.
  */
-export function durable<
+export type DynamicWorkflow<
+  Name extends string = string,
+  Input = unknown,
+  Output = unknown,
+  A extends Activities = Activities,
+  U extends Uses = Uses,
+  I extends InputSchemas = InputSchemas,
+  Pool extends string = string,
+  Revision extends string = string,
+> = DynamicShape<Name, Input, Output, A, U, I, Pool, Revision> & {
+  /**
+   * Sends a value for one of the run's input families, to the run of an id
+   * or of a unique key the run holds. See `Client.send` for revisions.
+   */
+  readonly send: <F extends keyof I & string>(
+    to: Client.SendTo,
+    family: F,
+    key: string,
+    value: SchemaType<I[F]>,
+  ) => ReturnType<typeof Client.send>
+  /** Types a body from the contract, so it needs no annotations. */
+  readonly body: (
+    body: (
+      input: Input,
+      handles: Handles<A, U, I>,
+    ) => Generator<any, Output, any>,
+  ) => Body<Input, Output, Handles<A, U, I>>
+  /** Checks a map of handlers against the activities, keeping its types. */
+  readonly of: <H extends ActivityHandlers<A>>(handlers: H) => H
+  /** Implements the workflow: its activities' handlers, and its body. */
+  readonly toLayer: {
+    <H extends ActivityHandlers<A>>(
+      handlers: H,
+      body: Body<Input, Output, Handles<A, U, I>>,
+    ): ImplementationLayer<
+      DynamicWorkflow<Name, Input, Output, A, U, I, Pool, Revision>,
+      HandlersServices<H>
+    >
+    (
+      body: keyof A extends never
+        ? Body<Input, Output, Handles<A, U, I>>
+        : never,
+    ): ImplementationLayer<
+      DynamicWorkflow<Name, Input, Output, A, U, I, Pool, Revision>,
+      never
+    >
+  }
+}
+
+/** What a dynamic workflow is, but how it is implemented and sent to. */
+type DynamicShape<
   Name extends string,
   Input,
   Output,
-  T extends AnyTask = never,
-  W extends Closed = never,
-  Pool extends string = string,
-  const I extends InputSchemas = {},
->(
-  options: DurableOptions<Name, Input, Output, T, W, Pool, I>,
-  // The schemas alone decide Input and Output, never the body.
-  body: (
-    input: NoInfer<Input>,
-    d: Operations<T, W, I>,
-  ) => Effect.Effect<NoInfer<Output>, unknown, Durable>,
-): DurableWorkflow<Name, Input, Output, T, W, Pool, I> {
-  assertRevision('workflow', options)
-  const { name, revision } = options
-  if (revision === undefined) {
-    throw new Error(`Durable workflow [${name}] needs a revision`)
-  }
-  const {
-    input: from,
-    output: to,
-    tasks: usedTasks = [],
-    workflows: usedWorkflows = [],
-    inputs: schemas = {} as I,
-    ...declared
-  } = options
-  const uses: readonly (T | W)[] = [...usedTasks, ...usedWorkflows]
-  const named = new Set<string>()
-  for (const target of uses) {
-    if (target.revision === undefined) {
-      throw new Error(
-        `Durable workflow [${name}@${revision}] uses unversioned ${target.kind} [${target.name}]: everything a durable workflow starts must declare a revision`,
-      )
-    }
-    // Its graph names what it uses by kind and name, as a step names its
-    // target: two revisions of one would be one target there.
-    const key = `${target.kind}:${target.name}`
-    if (named.has(key)) {
-      throw new Error(
-        `Durable workflow [${name}@${revision}] uses ${target.kind} [${target.name}] more than once: one revision of each`,
-      )
-    }
-    named.add(key)
+  A extends Activities,
+  U extends Uses,
+  I extends InputSchemas,
+  Pool extends string,
+  Revision extends string,
+> = Contract<'workflow', Name, Input, Output, Pool, Revision> &
+  ContractMethods<Input, Output> & {
+    readonly mode: 'durable'
+    readonly activities: A
+    /** What the body may start, by key. */
+    readonly targets: U
+    /** A dynamic workflow has no steps of its own declared. */
+    readonly steps: readonly []
+    /**
+     * What its runs may start, in the order its definition lists them: the
+     * targets, then the tasks its activities run as.
+     */
+    readonly uses: readonly (AnyTask | AnyWorkflowContract)[]
+    /** How a sender crosses to stored values, per input family. */
+    readonly inputs: { readonly [F in keyof I]: Boundary<SchemaType<I[F]>> }
+    readonly onFailure?: OnFailure
+    /** This workflow and every child workflow it can start, each once. */
+    readonly workflows: readonly AnyWorkflowContract[]
+    /** Every task it or its child workflows can start, each once. */
+    readonly tasks: readonly AnyTask[]
   }
 
-  const input = boundary(from, `workflow input [${name}]`)
-  const output = boundary(to, `workflow output [${name}]`)
-  // Null prototype, so no family is mistaken for an inherited member.
-  const inputs = Object.create(null) as DurableWorkflow<
-    Name,
-    Input,
-    Output,
-    T,
-    W,
-    Pool,
-    I
-  >['inputs']
-  for (const family of Object.keys(schemas)) {
-    if (!familyPattern.test(family)) {
-      throw new Error(
-        `Durable workflow [${name}] has an invalid input family [${family}]`,
-      )
-    }
-    ;(inputs as Record<string, unknown>)[family] = boundary(
-      schemas[family]!,
-      `input [${name}.${family}]`,
-    )
-  }
-  Object.freeze(inputs)
-  const operations = operationsOf<T, W, I>(
-    name,
-    uses,
-    inputs,
-    options.onFailure ?? 'block',
-  )
-  const program: DurableProgram = Object.freeze({
-    kind: 'workflow',
-    mode: 'durable',
-    ...route(options),
-    replay: replay(name, (stored) =>
-      body(input.decode(stored), operations).pipe(
-        Effect.map((value) => output.encode(value)),
-      ),
-    ),
-    timeout: options.timeout,
-    references: uses.map(reference),
-    definition: describe({
-      ...options,
-      kind: 'workflow',
-      steps: [],
-      mode: 'durable',
-      uses,
-      inputs,
-    }),
-  })
+// Without what is generic in the contract: see `AnyTask`.
+export type AnyDynamicWorkflow = DynamicShape<
+  any,
+  any,
+  any,
+  any,
+  any,
+  any,
+  any,
+  any
+>
 
-  // The lists hold the declaration itself, so they are filled once it exists.
-  const workflows: DurableWorkflow<
-    Name,
-    Input,
-    Output,
-    T,
-    W,
-    Pool,
-    I
-  >['workflows'][number][] = []
-  const tasks: (T | W['tasks'][number])[] = []
-  const programs: Program[] = []
-  const declaration = Object.freeze({
-    ...declared,
-    revision,
-    kind: 'workflow' as const,
-    mode: 'durable' as const,
-    input,
-    output,
-    steps: [] as const,
-    uses,
-    inputs,
-    program,
-    workflows,
-    tasks,
-    programs,
-  })
-
-  const served = new Set<(typeof workflows)[number]>([declaration])
-  const servedTasks = new Set<(typeof tasks)[number]>(usedTasks)
-  for (const workflow of usedWorkflows) {
-    // A workflow's own list holds it, and every child of it.
-    for (const child of workflow.workflows) served.add(child)
-    for (const task of workflow.tasks) servedTasks.add(task)
-  }
-  workflows.push(...served)
-  tasks.push(...servedTasks)
-  programs.push(...[...workflows, ...tasks].map(({ program }) => program))
-  for (const list of [uses, workflows, tasks, programs]) Object.freeze(list)
-
-  return declaration
-}
+type Target = AnyTask | AnyWorkflowContract
 
 /** A task or child workflow as an operation's program names it. */
 const reference = (target: Target) => ({
   ...route(target),
-  definition: target.program.definition,
+  definition: target.definition,
 })
 
-const assertName = (workflow: string, name: unknown) => {
+function assertOperationName(name: unknown) {
   if (typeof name !== 'string' || name === '') {
-    throw new Error(
-      `Durable workflow [${workflow}] has an operation without a name`,
-    )
+    throw new Error('A durable operation needs a name')
   }
   if (name.startsWith(ENGINE)) {
     throw new Error(
-      `Durable workflow [${workflow}] names operation [${name}] with [${ENGINE}], which starts the names of the engine's own nodes`,
+      `Durable operation [${name}] starts with [${ENGINE}], which starts the names of the engine's own nodes`,
     )
   }
 }
 
 /**
- * The failure policy of an operation on a child workflow: a durable child's
+ * The failure policy of an operation on a child workflow: a dynamic child's
  * failure is a decision of its body, which a resume could only contradict,
  * so it fails the operation and may not block it.
  */
 function policyOf(child: Target, declared: OnFailure | undefined) {
-  const durableChild = 'mode' in child && child.mode === 'durable'
-  if (!durableChild) return declared
+  const dynamicChild = 'mode' in child && child.mode === 'durable'
+  if (!dynamicChild) return declared
   if (declared === 'block') {
     throw new Error(
-      `Durable workflow [${child.name}] cannot block an operation on failure: a durable child's failure is final`,
+      `Dynamic workflow [${child.name}] cannot block an operation on failure: a dynamic child's failure is final`,
     )
   }
   return 'fail' as const
@@ -411,145 +405,344 @@ function policyOf(child: Target, declared: OnFailure | undefined) {
 // Inputs are named `@family:key`, so a family holds no colon.
 const familyPattern = /^[a-zA-Z_$][a-zA-Z0-9_$-]*$/
 
-function operationsOf<
-  T extends AnyTask,
-  W extends Closed,
-  I extends InputSchemas,
->(
-  workflow: string,
-  uses: readonly Target[],
-  inputs: object,
+/** One handle: an operation on a task, by default named after its key. */
+function taskCall(
+  key: string,
+  task: AnyTask,
   onFailure: OnFailure,
-): Operations<T, W, I> {
-  const boundaries = inputs as Readonly<Record<string, Boundary<unknown>>>
-  const assertUsed = (target: Target) => {
-    if (uses.includes(target)) return
-    throw new Error(
-      `Durable workflow [${workflow}] starts ${target.kind} [${target.name}], which it does not declare it uses`,
-    )
-  }
-
-  const run = <D extends Target>(
-    name: string,
-    target: D,
-    value: InputOf<D>,
-    policy: OnFailure,
-    fields: (encoded: unknown) => Operation,
-  ) =>
+): Call<unknown, unknown, TaskCallOptions> {
+  return (value, options = {}) =>
     Effect.suspend(() => {
-      assertName(workflow, name)
-      assertUsed(target)
+      const name = options.name ?? key
+      assertOperationName(name)
       return operate(
-        fields(target.input.encode(value)),
-        (output) =>
-          Effect.sync(() => target.output.decode(output) as OutputOf<D>),
-        policy,
+        {
+          name,
+          kind: 'task',
+          task: reference(task),
+          input: task.input.encode(value),
+          ...(options.retry === undefined ? {} : { retry: options.retry }),
+          ...(options.timeout === undefined
+            ? {}
+            : { timeout: options.timeout }),
+        },
+        (output) => Effect.sync(() => task.output.decode(output)),
+        options.onFailure ?? onFailure,
       )
     })
+}
 
-  return {
-    task: (name, task, value, options = {}) =>
-      run(name, task, value, options.onFailure ?? onFailure, (input) => ({
-        name,
-        kind: 'task',
-        task: reference(task),
-        input,
-        ...(options.retry === undefined ? {} : { retry: options.retry }),
-        ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-      })),
-    workflow: (name, child, value, options = {}) =>
-      run(
-        name,
-        child,
-        value,
-        policyOf(child, options.onFailure) ?? onFailure,
-        (input) => ({
+function workflowCall(
+  key: string,
+  child: AnyWorkflowContract,
+  onFailure: OnFailure,
+): Call<unknown, unknown, WorkflowCallOptions> {
+  return (value, options = {}) =>
+    Effect.suspend(() => {
+      const name = options.name ?? key
+      assertOperationName(name)
+      return operate(
+        {
           name,
           kind: 'workflow',
           workflow: reference(child),
-          input,
+          input: child.input.encode(value),
           ...(options.cancellation === undefined
             ? {}
             : { cancellation: options.cancellation }),
-        }),
-      ),
-    sleep: (name, duration) =>
-      Effect.suspend(() => {
-        assertName(workflow, name)
-        const durationMs = parseDurationMs(duration)
-        if (durationMs === undefined) {
-          throw new Error(
-            `Durable sleep [${workflow}.${name}] has an invalid duration [${duration}]`,
-          )
-        }
-        // Nothing a sleep or a time starts can fail.
-        return Effect.orDie(
-          operate({ name, kind: 'sleep', durationMs }, () => Effect.void),
-        )
-      }),
-    now: (name) =>
-      Effect.suspend(() => {
-        assertName(workflow, name)
-        return Effect.orDie(
-          operate({ name, kind: 'now' }, (output) =>
-            Effect.sync(() => {
-              if (typeof output !== 'number') {
-                throw new TypeError(`Invalid stored time [${workflow}.${name}]`)
-              }
-              return output
-            }),
-          ),
-        )
-      }),
-    input: ((
-      family: string,
-      key: string,
-      options?: {
-        readonly timeout: DurationString
-      },
-    ) =>
-      Effect.suspend(() => {
-        const schema = Object.hasOwn(boundaries, family)
-          ? boundaries[family]
-          : undefined
-        if (!schema) {
-          throw new Error(
-            `Durable workflow [${workflow}] waits for input [${family}], which it does not declare`,
-          )
-        }
-        if (typeof key !== 'string') {
-          throw new Error(
-            `Durable input [${workflow}.${family}] needs a string key`,
-          )
-        }
-        const timeoutMs =
-          options === undefined ? undefined : parseDurationMs(options.timeout)
-        if (options !== undefined && timeoutMs === undefined) {
-          throw new Error(
-            `Durable input [${workflow}.${family}] has an invalid timeout [${options.timeout}]`,
-          )
-        }
-        const operation: Operation = {
-          name: inputName(family, key),
-          kind: 'input',
-          family,
-          key,
-          ...(timeoutMs === undefined ? {} : { timeoutMs }),
-        }
-        return Effect.orDie(
-          operate(operation, (output, node) =>
-            Effect.sync(() => {
-              if (node.operation?.timedOut) return { _tag: 'TimedOut' as const }
-              const value = schema.decode(output)
-              return options === undefined
-                ? value
-                : { _tag: 'Received' as const, value }
-            }),
-          ),
-        )
-      })) as Operations<T, W, I>['input'],
-  }
+        },
+        (output) => Effect.sync(() => child.output.decode(output)),
+        policyOf(child, options.onFailure) ?? onFailure,
+      )
+    })
 }
+
+function inputWait(
+  workflow: string,
+  boundaries: Readonly<Record<string, Boundary<unknown>>>,
+): InputWait<InputSchemas> {
+  return ((
+    family: string,
+    key: string,
+    options?: { readonly timeout: DurationString },
+  ) =>
+    Effect.suspend(() => {
+      const schema = Object.hasOwn(boundaries, family)
+        ? boundaries[family]
+        : undefined
+      if (!schema) {
+        throw new Error(
+          `Dynamic workflow [${workflow}] waits for input [${family}], which it does not declare`,
+        )
+      }
+      if (typeof key !== 'string') {
+        throw new Error(
+          `Durable input [${workflow}.${family}] needs a string key`,
+        )
+      }
+      const timeoutMs =
+        options === undefined ? undefined : parseDurationMs(options.timeout)
+      if (options !== undefined && timeoutMs === undefined) {
+        throw new Error(
+          `Durable input [${workflow}.${family}] has an invalid timeout [${options.timeout}]`,
+        )
+      }
+      const operation: Operation = {
+        name: inputName(family, key),
+        kind: 'input',
+        family,
+        key,
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      }
+      return Effect.orDie(
+        operate(operation, (output, node) =>
+          Effect.sync(() => {
+            if (node.operation?.timedOut) return { _tag: 'TimedOut' as const }
+            const value = schema.decode(output)
+            return options === undefined
+              ? value
+              : { _tag: 'Received' as const, value }
+          }),
+        ),
+      )
+    })) as InputWait<InputSchemas>
+}
+
+/**
+ * The task an activity of a dynamic workflow runs as: named after both,
+ * with a separator no declared task may use, and pinned with the workflow.
+ */
+function activityTask(
+  workflow: {
+    readonly name: string
+    readonly revision: string
+    readonly pool: string
+  },
+  key: string,
+  activity: AnyActivity,
+): AnyTask {
+  const { input, output, retry, timeout, title, description } = activity
+  return taskContract(`${workflow.name}${ACTIVITY_SEPARATOR}${key}`, {
+    revision: workflow.revision,
+    pool: workflow.pool,
+    input,
+    output,
+    ...(retry === undefined ? {} : { retry }),
+    ...(timeout === undefined ? {} : { timeout }),
+    ...(title === undefined ? {} : { title }),
+    ...(description === undefined ? {} : { description }),
+  })
+}
+
+function make<
+  const Name extends string,
+  Input,
+  Output,
+  const A extends Activities = {},
+  const U extends Uses = {},
+  const I extends InputSchemas = {},
+  const Pool extends string = string,
+  const Revision extends string = string,
+>(
+  name: Name,
+  options: DynamicOptions<Input, Output, A, U, I, Pool, Revision>,
+): DynamicWorkflow<Name, Input, Output, A, U, I, Pool, Revision> {
+  assertName('workflow', name)
+  assertRevision('workflow', { name, revision: options.revision })
+  const { revision } = options
+  if (revision === undefined) {
+    throw new Error(`Dynamic workflow [${name}] needs a revision`)
+  }
+  const {
+    input: from,
+    output: to,
+    activities = {} as A,
+    uses: targets = {} as U,
+    inputs: schemas = {} as I,
+    ...declared
+  } = options
+  assertKeys(
+    name,
+    [...Object.keys(activities), ...Object.keys(targets)],
+    RESERVED,
+  )
+
+  const used = Object.values(targets) as Target[]
+  const named = new Set<string>()
+  for (const target of used) {
+    if (target.revision === undefined) {
+      throw new Error(
+        `Dynamic workflow [${name}@${revision}] uses unversioned ${target.kind} [${target.name}]: everything a dynamic workflow starts must declare a revision`,
+      )
+    }
+    // Its graph names what it uses by kind and name, as a step names its
+    // target: two revisions of one would be one target there.
+    const key = `${target.kind}:${target.name}`
+    if (named.has(key)) {
+      throw new Error(
+        `Dynamic workflow [${name}@${revision}] uses ${target.kind} [${target.name}] more than once: one revision of each, under one key`,
+      )
+    }
+    named.add(key)
+  }
+
+  const identity = { name, revision, pool: options.pool }
+  const activityTasks: Record<string, AnyTask> = Object.create(null)
+  for (const key of Object.keys(activities)) {
+    activityTasks[key] = activityTask(identity, key, activities[key]!)
+  }
+  const uses: readonly Target[] = Object.freeze([
+    ...used,
+    ...Object.values(activityTasks),
+  ])
+
+  const input = boundary(from, `workflow input [${name}]`)
+  const output = boundary(to, `workflow output [${name}]`)
+  // Null prototype, so no family is mistaken for an inherited member.
+  const inputs: Record<string, Boundary<unknown>> = Object.create(null)
+  for (const family of Object.keys(schemas)) {
+    if (!familyPattern.test(family)) {
+      throw new Error(
+        `Dynamic workflow [${name}] has an invalid input family [${family}]`,
+      )
+    }
+    inputs[family] = boundary(schemas[family]!, `input [${name}.${family}]`)
+  }
+  Object.freeze(inputs)
+
+  const onFailure = options.onFailure ?? 'block'
+  const handles: Record<string, unknown> = Object.create(null)
+  for (const [key, task] of Object.entries(activityTasks)) {
+    handles[key] = taskCall(key, task, onFailure)
+  }
+  for (const [key, target] of Object.entries(targets) as [string, Target][]) {
+    handles[key] =
+      target.kind === 'task'
+        ? taskCall(key, target, onFailure)
+        : workflowCall(key, target, onFailure)
+  }
+  handles.input = inputWait(name, inputs)
+  Object.freeze(handles)
+
+  type Self = DynamicWorkflow<Name, Input, Output, A, U, I, Pool, Revision>
+
+  const program = (body: Body<Input, Output, Handles<A, U, I>>) => {
+    if (typeof body !== 'function') {
+      throw new Error(`Missing dynamic workflow body [${name}]`)
+    }
+    const durable: DurableProgram = Object.freeze({
+      kind: 'workflow',
+      mode: 'durable',
+      ...route(contract),
+      replay: replay(name, (stored) =>
+        body(input.decode(stored), handles as Handles<A, U, I>).pipe(
+          Effect.map((value) => output.encode(value)),
+        ),
+      ),
+      timeout: contract.timeout,
+      references: uses.map(reference),
+      definition: contract.definition,
+    })
+    return durable
+  }
+
+  // The lists hold the contract itself, so they are filled once it exists.
+  const workflows: AnyWorkflowContract[] = []
+  const tasks: AnyTask[] = []
+  const contract = Object.freeze({
+    ...declared,
+    name,
+    revision,
+    kind: 'workflow' as const,
+    mode: 'durable' as const,
+    input,
+    output,
+    activities,
+    targets,
+    steps: [] as const,
+    uses,
+    inputs: inputs as Self['inputs'],
+    definition: describe({
+      ...declared,
+      name,
+      revision,
+      kind: 'workflow',
+      steps: [],
+      mode: 'durable',
+      uses,
+      inputs,
+    }),
+    workflows,
+    tasks,
+    ...contractMethods<Input, Output>(() => contract),
+    send: (to, family, key, value) =>
+      Client.send(
+        contract as unknown as AnyDynamicWorkflow,
+        to,
+        family as never,
+        key,
+        value as never,
+      ),
+    body: (generator) => (input, handles) =>
+      Effect.gen(() => generator(input, handles)),
+    of: (handlers) => handlers,
+    toLayer: ((
+      ...args:
+        | [ActivityHandlers<A>, Body<Input, Output, Handles<A, U, I>>]
+        | [Body<Input, Output, Handles<A, U, I>>]
+    ) => {
+      const [handlers, body] =
+        args.length === 1 ? [{} as ActivityHandlers<A>, args[0]] : args
+      const programs: Program[] = [program(body)]
+      for (const key of Object.keys(activityTasks)) {
+        const handler = (handlers as Record<string, Handler<any, any, any>>)[
+          key
+        ]
+        if (typeof handler !== 'function') {
+          throw new Error(`Missing activity handler [${name}.${key}]`)
+        }
+        programs.push(taskProgram(activityTasks[key]!, handler))
+      }
+      for (const key of Object.keys(handlers)) {
+        if (!(key in activityTasks)) {
+          throw new Error(
+            `Dynamic workflow [${name}] has a handler for [${key}], which is no activity of it`,
+          )
+        }
+      }
+      return implementationLayer({ contract, programs })
+    }) as Self['toLayer'],
+  }) as unknown as Self
+
+  // Generic here, so it is widened by hand to what lists hold.
+  const served = new Set<AnyWorkflowContract>([
+    contract as unknown as AnyWorkflowContract,
+  ])
+  const servedTasks = new Set<AnyTask>()
+  for (const target of uses) {
+    if (target.kind === 'task') {
+      servedTasks.add(target)
+      continue
+    }
+    // A workflow's own list holds it, and every child of it.
+    for (const child of target.workflows) served.add(child)
+    for (const task of target.tasks) servedTasks.add(task)
+  }
+  workflows.push(...served)
+  tasks.push(...servedTasks)
+  Object.freeze(workflows)
+  Object.freeze(tasks)
+
+  return contract
+}
+
+/**
+ * Declares a dynamic workflow: one whose steps are decided as a run goes,
+ * by a body the coordinator replays from the start against what the run has
+ * stored. The body is the implementation's, with the activities' handlers;
+ * it must be pure and synchronous, requiring nothing but `Durable`.
+ */
+export const DynamicWorkflow = Object.freeze({ make })
 
 /**
  * Reaches an operation in a replay: what its node holds when it is done, a
@@ -663,7 +856,7 @@ function replay(
         _tag: 'Failed',
         error: storedError(
           new Error(
-            `Durable workflow [${workflow}] waited on something other than its operations: its body is replayed by the coordinator and cannot wait, asynchronous work belongs in a task`,
+            `Dynamic workflow [${workflow}] waited on something other than its operations: its body is replayed by the coordinator and cannot wait, asynchronous work belongs in an activity`,
             { cause: failure },
           ),
         ),

@@ -4,7 +4,7 @@ import { describe, expect } from 'vitest'
 
 import type { StoreSpec } from './fixtures/store.ts'
 import type { WorkerConfig } from './fixtures/worker.ts'
-import { EverySecond, Tick } from './fixtures/app.ts'
+import { EverySecond, Tick, TickLive } from './fixtures/app.ts'
 import {
   ended,
   requireServices,
@@ -59,6 +59,7 @@ for (const target of targets) {
           )
           const coordinator = Worker.coordinator({
             workflows: [Tick],
+            implementations: [TickLive],
             pollMs: 25,
             schedules: [EverySecond],
             scheduling: { everyMs: 100 },

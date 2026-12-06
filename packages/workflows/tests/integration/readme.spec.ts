@@ -23,15 +23,16 @@ import type {
 } from '../../src/index.ts'
 import type { RunInspection } from '../../src/inspector.ts'
 import {
+  Activity,
   Client,
-  decodeRun,
-  durable,
+  Durable,
+  DynamicWorkflow,
   InMemory,
   Instrumentation,
   schedule,
-  task,
+  StaticWorkflow,
+  Task,
   Worker,
-  workflow,
 } from '../../src/index.ts'
 import {
   durableView,
@@ -42,62 +43,55 @@ import {
 } from '../../src/inspector.ts'
 import * as Postgres from '../../src/postgres/index.ts'
 import * as PostgresPglite from '../../src/postgres/pglite.ts'
-import {
-  Billing,
-  ChargeCard,
-  CreateInvoice,
-  ManualBilling,
-  Payments,
-  RecordPayment,
-  RequestApproval,
-} from '../fixtures/billing.ts'
+import { Billing, BillingLive, Payments } from '../fixtures/billing.ts'
 import { deployment, serve } from '../typed-support.ts'
 
 // #region quickstart
-const Greet = task({
-  name: 'greet',
+const Greet = Task.make('greet', {
   pool: 'default',
   input: Schema.String,
   output: Schema.String,
-  handler: (name) => Effect.succeed(`Hello, ${name}`),
 })
 
-const Welcome = workflow(
+const Welcome = StaticWorkflow.make(
+  'welcome',
   {
-    name: 'welcome',
     pool: 'default',
     input: Schema.Struct({ name: Schema.String }),
     output: Schema.Struct({ greeting: Schema.String, length: Schema.Number }),
+    // What its steps start, and the steps of its own, by key.
+    uses: { greet: Greet },
+    activities: {
+      measure: Activity.make({ input: Schema.String, output: Schema.Number }),
+    },
   },
   function* (w) {
     // A step that starts a run of the task.
-    const greeting = yield* w.task('greet', Greet, {
+    const greeting = yield* w.greet({
       input: Effect.map(w.input, ({ name }) => name),
     })
-    // A step declared in place, run on the workflow's pool.
-    const length = yield* w.activity('measure', {
-      input: Schema.String,
-      output: Schema.Number,
-      from: greeting,
-      handler: (text) => Effect.succeed(text.length),
-    })
+    // A step of the workflow's own, run on its pool.
+    const length = yield* w.measure({ input: greeting })
     return Effect.all({ greeting, length })
   },
 )
 
+// The handlers, apart from the contracts: only workers import these.
+const GreetLive = Greet.toLayer((name) => Effect.succeed(`Hello, ${name}`))
+const WelcomeLive = Welcome.toLayer({
+  measure: (text) => Effect.succeed(text.length),
+})
+
 const quickstart = Effect.gen(function* () {
-  // Workers run until they are interrupted: here, when the scope closes.
-  yield* Effect.forkScoped(Worker.coordinator({ workflows: Welcome.workflows }))
+  // Both workers, until interrupted: here, when the scope closes.
   yield* Effect.forkScoped(
-    Worker.execution({ workflows: Welcome.workflows, tasks: Welcome.tasks }),
+    Worker.serve({
+      workflows: [Welcome],
+      implementations: [WelcomeLive, GreetLive],
+    }),
   )
-
-  const run = yield* Client.start(Welcome, { name: 'Ada' })
-  // The stream ends with the status the run ends in.
-  yield* Stream.runDrain(Client.watch(run.id))
-
-  const records = yield* Client.get(run.id)
-  return decodeRun(Welcome, records!.run).output
+  // Starts a run and waits for its output.
+  return yield* Welcome.run({ name: 'Ada' })
 }).pipe(Effect.scoped, Effect.provide(InMemory.layer()))
 // #endregion
 
@@ -121,8 +115,7 @@ class Gateway extends Context.Service<
   }
 >()('readme/Gateway') {}
 
-const Charge = task({
-  name: 'charge',
+const Charge = Task.make('charge', {
   pool: 'payments',
   input: Order,
   output: Receipt,
@@ -135,18 +128,17 @@ const Charge = task({
     scope: 'active',
     behavior: 'reject',
   },
-  handler: (order, attempt) =>
-    Effect.gen(function* () {
-      const gateway = yield* Gateway
-      // The same key for every attempt of this work, so the gateway charges
-      // once however often the handler runs.
-      const reference = yield* gateway.charge(
-        attempt.idempotencyKey,
-        order.cents,
-      )
-      return { id: order.id, reference }
-    }),
 })
+
+const ChargeLive = Charge.toLayer((order, attempt) =>
+  Effect.gen(function* () {
+    const gateway = yield* Gateway
+    // The same key for every attempt of this work, so the gateway charges
+    // once however often the handler runs.
+    const reference = yield* gateway.charge(attempt.idempotencyKey, order.cents)
+    return { id: order.id, reference }
+  }),
+)
 // #endregion
 
 // #region stop-reason
@@ -162,33 +154,34 @@ class Replies extends Context.Service<
   }
 >()('readme/Replies') {}
 
-const Reply = task({
-  name: 'reply',
+const Reply = Task.make('reply', {
   pool: 'chat',
   input: Schema.String,
   output: Schema.String,
   timeout: '2m',
-  handler: (prompt, attempt) =>
-    Effect.flatMap(Replies, (replies) =>
-      replies.write(attempt.idempotencyKey, prompt).pipe(
-        Effect.onInterrupt(() =>
-          Effect.gen(function* () {
-            const reason = yield* attempt.stopReason
-            // Otherwise left open for the delivery that takes the work over.
-            if (reason === 'cancelled' || reason === 'timedOut') {
-              yield* replies.end(attempt.idempotencyKey, reason)
-            }
-          }),
-        ),
+})
+
+const ReplyLive = Reply.toLayer((prompt, attempt) =>
+  Effect.flatMap(Replies, (replies) =>
+    replies.write(attempt.idempotencyKey, prompt).pipe(
+      Effect.onInterrupt(() =>
+        Effect.gen(function* () {
+          const reason = yield* attempt.stopReason
+          // Otherwise left open for the delivery that takes the work over.
+          if (reason === 'cancelled' || reason === 'timedOut') {
+            yield* replies.end(attempt.idempotencyKey, reason)
+          }
+        }),
       ),
     ),
-})
+  ),
+)
 // #endregion
 
 // #region start
 /** Starts the charge of an order, or names the run its tenant is busy with. */
 const admit = (order: typeof Order.Type) =>
-  Client.start(Charge, order).pipe(
+  Charge.start(order).pipe(
     Effect.map((run) => ({ started: run.id })),
     Effect.catchTag('RunConflict', ({ runId }) =>
       Effect.succeed({ busyWith: runId }),
@@ -205,14 +198,11 @@ const reopen = (runId: string, version: number) =>
   Client.retry(runId, { expectedVersion: version })
 
 /**
- * A new run from the stored input. The declaration's idempotency builder
+ * A new run from the stored input. The contract's idempotency builder
  * would name the first run again, so the key is replaced.
  */
 const chargeAgain = (runId: string) =>
-  Client.restart(runId, {
-    definitions: [Charge],
-    idempotencyKey: ['charge', runId, 'again'],
-  })
+  Charge.restart(runId, { idempotencyKey: ['charge', runId, 'again'] })
 // #endregion
 
 // #region inspector
@@ -238,11 +228,6 @@ const draw = ({ detail, definition }: RunInspection) => ({
 // #endregion
 
 // #region workers
-const served = {
-  workflows: [Billing, ManualBilling],
-  tasks: [CreateInvoice, ChargeCard, RequestApproval, RecordPayment],
-}
-
 const NightlyBilling = schedule({
   name: 'billing.nightly',
   runnable: Billing,
@@ -251,14 +236,21 @@ const NightlyBilling = schedule({
   timeZone: 'Europe/Berlin',
 })
 
-// Throws unless everything a served workflow can start is served too, once,
-// and every pool a declaration names is one of these.
-Worker.verify({ ...served, pools: ['billing', 'payments'] })
+// The roots, and an implementation of everything they can start.
+const served = { workflows: [Billing], implementations: BillingLive }
+
+// Throws unless every contract a root can start has an implementation, once,
+// and every pool a contract names is one of these.
+Worker.verify({
+  ...served,
+  schedules: [NightlyBilling],
+  pools: ['billing', 'payments'],
+})
 
 const workers = Effect.all(
   [
     Worker.coordinator({
-      workflows: served.workflows,
+      ...served,
       concurrency: 4,
       schedules: [NightlyBilling],
       retention: { olderThan: '30d', statuses: ['completed'] },
@@ -288,7 +280,7 @@ const placeOrder = (order: typeof Order.Type) =>
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`INSERT INTO orders (id) VALUES (${order.id})`
-        return yield* Client.start(Charge, order)
+        return yield* Charge.start(order)
       }),
     )
   })
@@ -304,91 +296,92 @@ const ended = (runId: string) =>
 // #region durable
 const Section = Schema.Struct({ id: Schema.String, hard: Schema.Boolean })
 
-const DraftSection = task({
-  name: 'docs.draft',
+const DraftSection = Task.make('docs.draft', {
   revision: 'v1',
   pool: 'docs',
   input: Section,
   output: Schema.Struct({ text: Schema.String, ok: Schema.Boolean }),
-  handler: ({ id, hard }) => Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 })
 
-const Document = durable(
-  {
-    name: 'docs.document',
-    revision: 'v1',
-    pool: 'docs',
-    input: Schema.Struct({ sections: Schema.Array(Section) }),
-    output: Schema.Array(Schema.String),
-    // Everything the body may start, each with a revision of its own.
-    tasks: [DraftSection],
-  },
-  ({ sections }, d) =>
-    Effect.gen(function* () {
-      const drafts: string[] = []
-      // Steps from the run's input, one operation name per occurrence.
-      for (const section of sections) {
-        const draft = yield* d.task(
-          `draft:${section.id}`,
-          DraftSection,
-          section,
-        )
-        drafts.push(draft.text)
-        // A decision on a real value: nothing like it is declared beforehand.
-        if (!draft.ok) yield* d.sleep(`cool-off:${section.id}`, '1h')
-      }
-      return drafts
+const Document = DynamicWorkflow.make('docs.document', {
+  revision: 'v1',
+  pool: 'docs',
+  input: Schema.Struct({ sections: Schema.Array(Section) }),
+  output: Schema.String,
+  // Everything the body may start, by key, each with a revision of its own.
+  uses: { draft: DraftSection },
+  // Steps of its own, run as tasks pinned with it.
+  activities: {
+    assemble: Activity.make({
+      input: Schema.Array(Schema.String),
+      output: Schema.String,
     }),
+  },
+})
+
+const DocumentLive = Document.toLayer(
+  { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
+  Document.body(function* ({ sections }, d) {
+    const drafts: string[] = []
+    // Steps from the run's input, one operation name per occurrence.
+    for (const section of sections) {
+      const draft = yield* d.draft(section, { name: `draft:${section.id}` })
+      drafts.push(draft.text)
+      // A decision on a real value: nothing like it is declared beforehand.
+      if (!draft.ok) yield* Durable.sleep(`cool-off:${section.id}`, '1h')
+    }
+    // Called once, so named after its key: `assemble`.
+    return yield* d.assemble(drafts)
+  }),
+)
+
+const DraftSectionLive = DraftSection.toLayer(({ id, hard }) =>
+  Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 )
 // #endregion
 
 // #region inputs
-const Publish = task({
-  name: 'docs.publish',
+const Publish = Task.make('docs.publish', {
   revision: 'v1',
   pool: 'docs',
   input: Schema.String,
   output: Schema.Void,
-  handler: () => Effect.void,
 })
 
-const Review = durable(
-  {
-    name: 'docs.review',
-    revision: 'v1',
-    pool: 'docs',
-    input: Schema.Struct({
-      id: Schema.String,
-      sections: Schema.Array(Schema.String),
+const Review = DynamicWorkflow.make('docs.review', {
+  revision: 'v1',
+  pool: 'docs',
+  input: Schema.Struct({
+    id: Schema.String,
+    sections: Schema.Array(Schema.String),
+  }),
+  output: Schema.Array(Schema.String),
+  uses: { publish: Publish },
+  inputs: { verdict: Schema.Struct({ approved: Schema.Boolean }) },
+  unique: { key: ({ id }) => ['review', id], behavior: 'join' },
+})
+
+const ReviewLive = Review.toLayer(({ sections }, d) =>
+  Effect.forEach(sections, (section) =>
+    Effect.gen(function* () {
+      // Opened together: a verdict sent as soon as the section is out
+      // finds the wait there, and one sent earlier is kept for it.
+      const [, verdict] = yield* Effect.all(
+        [
+          d.publish(section, { name: `publish:${section}` }),
+          d.input('verdict', section, { timeout: '7d' }),
+        ],
+        { concurrency: 'unbounded' },
+      )
+      if (verdict._tag === 'TimedOut') return `${section}: expired`
+      return `${section}: ${verdict.value.approved ? 'approved' : 'rejected'}`
     }),
-    output: Schema.Array(Schema.String),
-    tasks: [Publish],
-    inputs: { verdict: Schema.Struct({ approved: Schema.Boolean }) },
-    unique: { key: ({ id }) => ['review', id], behavior: 'join' },
-  },
-  ({ sections }, d) =>
-    Effect.forEach(sections, (section) =>
-      Effect.gen(function* () {
-        // Opened together: a verdict sent as soon as the section is out
-        // finds the wait there, and one sent earlier is kept for it.
-        const [, verdict] = yield* Effect.all(
-          [
-            d.task(`publish:${section}`, Publish, section),
-            d.input('verdict', section, { timeout: '7d' }),
-          ],
-          { concurrency: 'unbounded' },
-        )
-        if (verdict._tag === 'TimedOut') return `${section}: expired`
-        return `${section}: ${verdict.value.approved ? 'approved' : 'rejected'}`
-      }),
-    ),
+  ),
 )
 
 /** Sent with the reviewer's own writes, or not at all. */
 const decide = (id: string, section: string, approved: boolean) =>
-  Client.send(Review, { unique: ['review', id] }, 'verdict', section, {
-    approved,
-  })
+  Review.send({ unique: ['review', id] }, 'verdict', section, { approved })
 // #endregion
 
 // #region resume
@@ -486,43 +479,49 @@ describe('the durable workflow example', () => {
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
-        const run = yield* Client.start(Document, {
+        const run = yield* Document.start({
           sections: [
             { id: 'intro', hard: true },
             { id: 'body', hard: false },
           ],
         })
+        const served = {
+          workflows: [Document],
+          implementations: [DocumentLive, DraftSectionLive],
+        }
         // The hard section sleeps an hour before the next is drafted.
-        yield* serve(Document, 30 * 60_000)
-        expect((yield* Client.get(run.id))!.run.status).toBe('waiting')
-        yield* serve(Document, 40 * 60_000)
-        const done = (yield* Client.get(run.id))!.run
-        expect(decodeRun(Document, done).output).toEqual([
-          'draft intro',
-          'draft body',
-        ])
+        yield* serve(served, 30 * 60_000)
+        expect((yield* Document.get(run.id))!.status).toBe('waiting')
+        yield* serve(served, 40 * 60_000)
+        expect((yield* Document.get(run.id))!.output).toBe(
+          'draft intro\ndraft body',
+        )
       }),
     )
   })
 })
+
+const reviewed = {
+  workflows: [Review],
+  implementations: [ReviewLive, Publish.toLayer(() => Effect.void)],
+}
 
 describe('the durable inputs example', () => {
   it.effect('waits for verdicts sent by key, and for their deadline', () => {
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
-        const run = yield* Client.start(Review, {
+        const run = yield* Review.start({
           id: 'r-1',
           sections: ['intro', 'body'],
         })
         // Sent before the run has published anything: kept for it.
         yield* decide('r-1', 'intro', true)
-        yield* serve(Review)
+        yield* serve(reviewed)
         // Nobody decides on the body: its week passes at once.
         yield* TestClock.adjust('8 days')
-        yield* serve(Review)
-        const done = (yield* Client.get(run.id))!.run
-        expect(decodeRun(Review, done).output).toEqual([
+        yield* serve(reviewed)
+        expect((yield* Review.get(run.id))!.output).toEqual([
           'intro: approved',
           'body: expired',
         ])
@@ -536,7 +535,7 @@ describe('the resume example', () => {
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
-        const run = yield* Client.start(Review, { id: 'r-2', sections: [] })
+        const run = yield* Review.start({ id: 'r-2', sections: [] })
         const refused = yield* Effect.flip(unblock(run.id, run.version))
         expect(refused._tag).toBe('RunNotBlocked')
       }),
@@ -549,11 +548,8 @@ describe('the durable view example', () => {
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
-        const run = yield* Client.start(Review, {
-          id: 'r-3',
-          sections: ['intro'],
-        })
-        yield* serve(Review)
+        const run = yield* Review.start({ id: 'r-3', sections: ['intro'] })
+        yield* serve(reviewed)
         const inspection = yield* durableInspection(run.id)
         expect(show(inspection!)).toEqual({
           waitingFor: ['verdict intro'],
@@ -578,12 +574,13 @@ describe('the stop reason example', () => {
 
       return provide(
         Effect.gen(function* () {
-          const run = yield* Client.start(Reply, 'hello')
+          const run = yield* Reply.start('hello')
+          const served = { tasks: [Reply], implementations: [ReplyLive] }
           // The workers stop under it: the reply is another delivery's.
-          yield* serve({ tasks: [Reply] }, 10_000)
+          yield* serve(served, 10_000)
           expect(ended).toStrictEqual([])
 
-          yield* serve({ tasks: [Reply] }, 150_000)
+          yield* serve(served, 150_000)
           expect(ended).toStrictEqual(['timedOut'])
           expect((yield* Client.get(run.id))!.attempts).toMatchObject([
             { status: 'timedOut' },
@@ -597,19 +594,19 @@ describe('the stop reason example', () => {
 describe('the instrumentation example', () => {
   it.effect('traces attempts under the request that started their run', () => {
     const seen: Tracer.AnySpan[] = []
-    const Traced = task({
-      name: 'traced',
+    const Traced = Task.make('traced', {
       pool: 'default',
       input: Schema.String,
       output: Schema.String,
-      handler: (input) =>
-        Effect.as(
-          Effect.flatMap(Effect.currentSpan, (span) =>
-            Effect.sync(() => seen.push(span)),
-          ),
-          input,
-        ),
     })
+    const TracedLive = Traced.toLayer((input) =>
+      Effect.as(
+        Effect.flatMap(Effect.currentSpan, (span) =>
+          Effect.sync(() => seen.push(span)),
+        ),
+        input,
+      ),
+    )
     const { provide } = deployment()
 
     return provide(
@@ -617,11 +614,11 @@ describe('the instrumentation example', () => {
         const { request, run } = yield* Effect.withSpan(
           Effect.all({
             request: Effect.currentSpan,
-            run: Client.start(Traced, 'a'),
+            run: Traced.start('a'),
           }),
           'request',
         )
-        yield* serve({ tasks: [Traced] })
+        yield* serve({ tasks: [Traced], implementations: [TracedLive] })
 
         expect((yield* Client.get(run.id))!.run.status).toBe('completed')
         const [handled] = seen as [Tracer.Span]
@@ -635,6 +632,8 @@ describe('the instrumentation example', () => {
   })
 })
 
+const charged = { tasks: [Charge], implementations: [ChargeLive] }
+
 describe('the client examples', () => {
   const order = (id: string) => ({ id, tenant: 'acme', cents: 1200 })
 
@@ -643,7 +642,7 @@ describe('the client examples', () => {
 
     return provide(
       Effect.gen(function* () {
-        const first = yield* Client.start(Charge, order('o-1'))
+        const first = yield* Charge.start(order('o-1'))
         expectTypeOf(first.input.cents).toEqualTypeOf<number>()
         expect(first).toMatchObject({
           kind: 'task',
@@ -659,7 +658,7 @@ describe('the client examples', () => {
         })
 
         // The same request again is answered with its run.
-        expect((yield* Client.start(Charge, order('o-1'))).id).toBe(first.id)
+        expect((yield* Charge.start(order('o-1'))).id).toBe(first.id)
         expect(yield* admit(order('o-1'))).toStrictEqual({ started: first.id })
         // Another order of the tenant is refused while that run is active.
         expect(yield* admit(order('o-2'))).toStrictEqual({
@@ -667,7 +666,7 @@ describe('the client examples', () => {
         })
         // The key under another input is a caller's mistake.
         const mistaken = yield* Effect.flip(
-          Client.start(Charge, { ...order('o-1'), cents: 1 }),
+          Charge.start({ ...order('o-1'), cents: 1 }),
         )
         expect(mistaken).toMatchObject({
           _tag: 'IdempotencyConflict',
@@ -707,8 +706,8 @@ describe('the client examples', () => {
     return provide(
       gateway(
         Effect.gen(function* () {
-          const run = yield* Client.start(Charge, order('o-1'))
-          yield* serve({ tasks: [Charge] })
+          const run = yield* Charge.start(order('o-1'))
+          yield* serve(charged)
           const failed = (yield* Client.get(run.id))!
           expect(failed.run).toMatchObject({
             status: 'failed',
@@ -724,7 +723,7 @@ describe('the client examples', () => {
           down = false
           const reopened = yield* reopen(run.id, failed.run.version)
           expect(reopened).toMatchObject({ id: run.id, status: 'queued' })
-          yield* serve({ tasks: [Charge] })
+          yield* serve(charged)
           const recovered = (yield* Client.get(run.id))!
           expect(recovered.run).toMatchObject({
             status: 'completed',
@@ -749,9 +748,7 @@ describe('the client examples', () => {
           })
           // Without a key of its own, the builder's key answers with the run
           // that holds it.
-          const replayed = yield* Client.restart(run.id, {
-            definitions: [Charge],
-          })
+          const replayed = yield* Charge.restart(run.id)
           expect(replayed.id).toBe(run.id)
         }),
       ),
@@ -774,12 +771,12 @@ describe('the worker example', () => {
     Effect.gen(function* () {
       yield* Effect.forkScoped(workers)
 
-      const manual = yield* Client.start(Billing, {
+      const manual = yield* Billing.start({
         id: 'o-1',
         mode: 'manual',
         cents: 1250,
       })
-      const automatic = yield* Client.start(Billing, {
+      const automatic = yield* Billing.start({
         id: 'o-2',
         mode: 'automatic',
         cents: 1250,

@@ -1,4 +1,10 @@
-import { Client, task, Worker, workflow } from '@nmtjs/workflows'
+import {
+  Activity,
+  Client,
+  StaticWorkflow,
+  Task,
+  Worker,
+} from '@nmtjs/workflows'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
@@ -35,53 +41,65 @@ for (const target of targets) {
           let broken = true
           const calls: string[] = []
           const call = (name: string) => Effect.sync(() => calls.push(name))
-          const Item = task({
+          const Item = Task.make('ops.item', {
             ...text,
-            name: 'ops.item',
             pool: 'p',
             retry: { attempts: 2 },
-            handler: (item) =>
-              Effect.gen(function* () {
-                yield* call(`item ${item}`)
-                if (broken && item === 'b') {
-                  return yield* Effect.fail(new Error(`cannot ${item}`))
-                }
-                return item.toUpperCase()
-              }),
           })
-          const Flow = workflow(
+          const ItemLive = Item.toLayer((item) =>
+            Effect.gen(function* () {
+              yield* call(`item ${item}`)
+              if (broken && item === 'b') {
+                return yield* Effect.fail(new Error(`cannot ${item}`))
+              }
+              return item.toUpperCase()
+            }),
+          )
+          const Flow = StaticWorkflow.make(
+            'ops.flow',
             {
-              name: 'ops.flow',
               pool: 'p',
               input: Schema.Array(Schema.String),
               output: Schema.String,
+              activities: {
+                prepare: Activity.make({
+                  input: Schema.Array(Schema.String),
+                  output: Schema.Number,
+                }),
+                finish: Activity.make(text),
+              },
+              uses: { items: Item },
             },
             function* (w) {
-              const prepared = yield* w.activity('prepare', {
-                input: Schema.Array(Schema.String),
-                output: Schema.Number,
-                from: w.input,
-                handler: (items) => Effect.as(call('prepare'), items.length),
-              })
-              const mapped = yield* w.mapTask('items', Item, {
+              const prepared = yield* w.prepare({ input: w.input })
+              const mapped = yield* w.items.map({
                 item: Schema.String,
                 items: w.input,
                 input: (item) => Effect.succeed(item),
               })
-              return yield* w.activity('finish', {
-                input: Schema.String,
-                output: Schema.String,
-                from: Effect.gen(function* () {
+              return yield* w.finish({
+                input: Effect.gen(function* () {
                   const { items } = yield* mapped
                   return `${yield* prepared}:${items.map(({ output }) => output).join('')}`
                 }),
-                handler: (summary) => Effect.as(call('finish'), summary),
               })
             },
           )
-          const served = { workflows: [Flow], tasks: [Item] }
+          const FlowLive = Flow.toLayer({
+            prepare: (items) => Effect.as(call('prepare'), items.length),
+            finish: (summary) => Effect.as(call('finish'), summary),
+          })
+          const served = {
+            workflows: [Flow],
+            tasks: [Item],
+            implementations: [FlowLive, ItemLive],
+          }
           yield* serve(
-            Worker.coordinator({ workflows: served.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: served.workflows,
+              implementations: served.implementations,
+              ...fast,
+            }),
             Worker.execution({ ...served, ...fast }),
           )
 
@@ -151,35 +169,37 @@ for (const target of targets) {
       () =>
         Effect.gen(function* () {
           let slow = true
-          const Child = workflow(
-            { ...text, name: 'ops.child', pool: 'p' },
+          const Child = StaticWorkflow.make(
+            'ops.child',
+            { ...text, pool: 'p', activities: { work: Activity.make(text) } },
             function* (w) {
-              return yield* w.activity('work', {
-                ...text,
-                from: w.input,
-                handler: (input) =>
-                  Effect.as(
-                    slow ? Effect.sleep('2 seconds') : Effect.void,
-                    `${input} done`,
-                  ),
-              })
+              return yield* w.work({ input: w.input })
             },
           )
+          const ChildLive = Child.toLayer({
+            work: (input) =>
+              Effect.as(
+                slow ? Effect.sleep('2 seconds') : Effect.void,
+                `${input} done`,
+              ),
+          })
           // It fails when its time is up, and leaves the child it detached
           // to go on.
-          const Limited = workflow(
-            { ...text, name: 'ops.limited', pool: 'p', timeout: '500ms' },
+          const Limited = StaticWorkflow.make(
+            'ops.limited',
+            { ...text, pool: 'p', timeout: '500ms', uses: { child: Child } },
             function* (w) {
-              return yield* w.workflow('child', Child, {
-                input: w.input,
-                cancellation: 'detach',
-              })
+              return yield* w.child({ input: w.input, cancellation: 'detach' })
             },
           )
-          const served = { workflows: [Limited, Child] }
+          const served = {
+            workflows: [Limited, Child],
+            implementations: [ChildLive],
+          }
           yield* serve(
             Worker.coordinator({
               workflows: served.workflows,
+              implementations: served.implementations,
               ...fast,
               runTimeouts: { everyMs: 100 },
             }),
@@ -228,6 +248,7 @@ for (const target of targets) {
           const wrong = yield* Effect.forkScoped(
             Worker.coordinator({
               workflows: drifted.workflows,
+              implementations: drifted.implementations,
               ...fast,
               reaping: false,
             }),
@@ -248,7 +269,11 @@ for (const target of targets) {
 
           // The right code is deployed: a dead command waits all the same.
           yield* serve(
-            Worker.coordinator({ workflows: v1.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: v1.workflows,
+              implementations: v1.implementations,
+              ...fast,
+            }),
             Worker.execution({ ...v1, ...fast }).pipe(
               Effect.provideService(Host, { pool: 'io' }),
             ),

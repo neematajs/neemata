@@ -287,6 +287,7 @@ export async function engine(target: Target): Promise<Engine> {
             Worker.coordinator({
               ...options,
               workflows: served.workflows,
+              implementations: served.implementations,
               concurrency: concurrency.coordinator,
             }),
             Worker.execution({

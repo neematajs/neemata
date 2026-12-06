@@ -13,7 +13,13 @@ import type {
   StorageError,
   Store,
 } from '../../src/index.ts'
-import { Client, describeDefinition, task, workflow } from '../../src/index.ts'
+import {
+  Activity,
+  Client,
+  describeDefinition,
+  StaticWorkflow,
+  Task,
+} from '../../src/index.ts'
 import { deployment, serve } from '../typed-support.ts'
 
 const Order = Schema.Struct({
@@ -53,23 +59,29 @@ function declare(builders: { readonly throwing?: boolean } = {}) {
     },
   } as const
 
-  const Pay = task({ ...io, ...start, name: 'pay', handler: pay })
-  const Checkout = workflow(
-    { ...io, ...start, name: 'checkout' },
+  const Pay = Task.make('pay', { ...io, ...start })
+  const PayLive = Pay.toLayer(pay)
+  const Checkout = StaticWorkflow.make(
+    'checkout',
+    {
+      ...io,
+      ...start,
+      activities: { pay: Activity.make({ input: Order, output: Receipt }) },
+    },
     function* (w) {
-      return yield* w.activity('pay', {
-        input: Order,
-        output: Receipt,
-        from: w.input,
-        handler: pay,
-      })
+      return yield* w.pay({ input: w.input })
     },
   )
-  const Plain = workflow({ ...io, name: 'plain' }, function* (w) {
-    return yield* w.task('pay', Pay, { input: w.input })
-  })
+  const CheckoutLive = Checkout.toLayer({ pay })
+  const Plain = StaticWorkflow.make(
+    'plain',
+    { ...io, uses: { pay: Pay } },
+    function* (w) {
+      return yield* w.pay({ input: w.input })
+    },
+  )
 
-  return { Pay, Checkout, Plain }
+  return { Pay, PayLive, Checkout, CheckoutLive, Plain }
 }
 
 describe('start', () => {
@@ -178,13 +190,16 @@ describe('start', () => {
   it.effect(
     'answers a join with the completed run and its decoded output',
     () => {
-      const { Checkout } = declare()
+      const { Checkout, CheckoutLive } = declare()
       const { provide, inspect } = deployment()
 
       return provide(
         Effect.gen(function* () {
           const first = yield* Client.start(Checkout, order('o-1', 250))
-          yield* serve({ workflows: [Checkout] })
+          yield* serve({
+            workflows: [Checkout],
+            implementations: [CheckoutLive],
+          })
 
           // Another order of the tenant: the declared key joins, whatever the
           // input, and the `all` scope keeps the key after the run ended.
@@ -265,44 +280,37 @@ describe('start', () => {
 describe('errors', () => {
   it.effect('are tagged, and carry what a caller acts on', () => {
     const { Checkout, Pay } = declare()
-    const Reshaped = workflow(
+    const Reshaped = StaticWorkflow.make(
+      'pinned',
       {
-        name: 'pinned',
         revision: 'v1',
         pool: 'test',
         input: Order,
         output: Receipt,
-      },
-      function* (w) {
-        return yield* w.task(
-          'pay',
-          task({
-            name: 'pinned.pay',
+        uses: {
+          pay: Task.make('pinned.pay', {
             revision: 'v1',
             pool: 'test',
             input: Order,
             output: Receipt,
-            handler: (input) => Effect.succeed(input),
           }),
-          { input: w.input },
-        )
+        },
+      },
+      function* (w) {
+        return yield* w.pay({ input: w.input })
       },
     )
-    const Pinned = workflow(
+    const Pinned = StaticWorkflow.make(
+      'pinned',
       {
-        name: 'pinned',
         revision: 'v1',
         pool: 'test',
         input: Order,
         output: Receipt,
+        activities: { pay: Activity.make({ input: Order, output: Receipt }) },
       },
       function* (w) {
-        return yield* w.activity('pay', {
-          input: Order,
-          output: Receipt,
-          from: w.input,
-          handler: (input) => Effect.succeed(input),
-        })
+        return yield* w.pay({ input: w.input })
       },
     )
     const { provide } = deployment()
@@ -380,13 +388,13 @@ describe('reads and cancel', () => {
   })
 
   it.effect('give a run with everything it owns, as stored', () => {
-    const { Plain } = declare()
+    const { Plain, PayLive } = declare()
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Plain, order('o-1', 75))
-        yield* serve({ workflows: [Plain], tasks: Plain.tasks })
+        yield* serve({ workflows: [Plain], implementations: [PayLive] })
 
         const records = (yield* Client.get(run.id))!
         expect(records.run).toMatchObject({

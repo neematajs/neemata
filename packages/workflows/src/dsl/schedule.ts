@@ -1,12 +1,10 @@
 import type { DurationString } from '../model.ts'
 import type { ScheduleEntry } from '../plan/schedule.ts'
-import type { InputOf } from './declaration.ts'
-import type { AnyTask } from './task.ts'
-import type { ServedWorkflow } from './workflow.ts'
+import type { AnyContract, InputOf } from './declaration.ts'
 import { parseDurationMs } from '../model.ts'
 import { parseCron } from '../plan/schedule.ts'
 
-type Runnable = AnyTask | ServedWorkflow
+type Runnable = AnyContract
 
 export type ScheduleOptions<Name extends string, R extends Runnable> = {
   readonly name: Name
@@ -112,7 +110,7 @@ export function scheduleEntry(declared: AnySchedule): ScheduleEntry {
   } catch (error) {
     throw new Error(`Invalid schedule [${name}] input`, { cause: error })
   }
-  const { kind, revision, program } = runnable as Runnable
+  const { kind, revision, definition } = runnable as Runnable
   const timeZone =
     declared.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -123,9 +121,7 @@ export function scheduleEntry(declared: AnySchedule): ScheduleEntry {
       name: runnable.name,
       ...(revision === undefined ? {} : { revision }),
     },
-    ...(program.definition === undefined
-      ? {}
-      : { definition: program.definition }),
+    definition,
     input: stored,
     tags: declared.tags ?? runnable.tags?.(input) ?? {},
     ...(cron === undefined

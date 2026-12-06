@@ -10,17 +10,19 @@ import * as SqlClient from 'effect/sql/SqlClient'
 
 import type { AnySchedule } from '../../src/index.ts'
 import {
+  Activity,
   Client,
   describeDefinition,
   RunBusy,
   schedule,
+  StaticWorkflow,
   Store,
   Worker,
-  workflow,
 } from '../../src/index.ts'
 import { isTerminal } from '../../src/model.ts'
 import {
   Billing,
+  BillingLive,
   ChargeCard,
   CreateInvoice,
   ManualBilling,
@@ -31,11 +33,17 @@ import {
 import {
   Carriers,
   Fulfillment,
+  FulfillmentImplementations,
   Reserve,
   Screen,
   Ship,
 } from '../fixtures/fulfillment.ts'
-import { Approval, Review } from '../fixtures/review.ts'
+import {
+  Approval,
+  ApprovalLive,
+  Review,
+  ReviewImplementations,
+} from '../fixtures/review.ts'
 import {
   pglite,
   postgres,
@@ -66,6 +74,12 @@ const served = {
     RecordPayment,
     Screen,
     Reserve,
+  ],
+  implementations: [
+    ...BillingLive,
+    ...FulfillmentImplementations,
+    ...ReviewImplementations,
+    ApprovalLive,
   ],
 }
 
@@ -106,6 +120,7 @@ const work = (
       yield* Effect.forkScoped(
         Worker.coordinator({
           workflows: served.workflows,
+          implementations: served.implementations,
           pollMs,
           concurrency: 4,
           ...(schedules ? { schedules, scheduling: { everyMs: pollMs } } : {}),
@@ -610,22 +625,25 @@ function engine(real: boolean) {
         )
         const note = (text: string) =>
           sql.unsafe('INSERT INTO caller_notes VALUES ($1)', [text])
+        // Under one revision, another graph: what a deployment that edits a
+        // revision in place starts.
         const pinned = (step: string) =>
-          workflow(
+          StaticWorkflow.make(
+            'pinned',
             {
-              name: 'pinned',
               revision: 'v1',
               pool: 'billing',
               input: Schema.String,
               output: Schema.String,
+              activities: {
+                [step]: Activity.make({
+                  input: Schema.String,
+                  output: Schema.String,
+                }),
+              },
             },
             function* (w) {
-              return yield* w.activity(step, {
-                input: Schema.String,
-                output: Schema.String,
-                from: w.input,
-                handler: (text) => Effect.succeed(text),
-              })
+              return yield* w[step]!({ input: w.input })
             },
           )
         const once = { idempotencyKey: ['order', 1] }
@@ -805,23 +823,30 @@ function engine(real: boolean) {
       "a caller's open transaction holds up no other start, nor any run, of the definitions it started",
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
-        const Pinned = workflow(
+        const Pinned = StaticWorkflow.make(
+          'pinned',
           {
-            name: 'pinned',
             revision: 'v1',
             pool: 'billing',
             input: Schema.String,
             output: Schema.String,
+            activities: {
+              echo: Activity.make({
+                input: Schema.String,
+                output: Schema.String,
+              }),
+            },
           },
           function* (w) {
-            return yield* w.activity('echo', {
-              input: Schema.String,
-              output: Schema.String,
-              from: w.input,
-              handler: (text) => Effect.succeed(text),
-            })
+            return yield* w.echo({ input: w.input })
           },
         )
+        const pinnedServed = {
+          workflows: [Pinned],
+          implementations: [
+            Pinned.toLayer({ echo: (text) => Effect.succeed(text) }),
+          ],
+        }
         // Saved and committed: from now on every start and pass reads them.
         const committed = yield* Client.start(Pinned, 'committed')
         yield* Client.start(Billing, order('o-0'))
@@ -845,10 +870,10 @@ function engine(real: boolean) {
           yield* Client.start(Pinned, 'beside')
           yield* Client.start(Billing, order('o-beside'))
           yield* Effect.forkScoped(
-            Worker.coordinator({ workflows: [Pinned], pollMs: 20 }),
+            Worker.coordinator({ ...pinnedServed, pollMs: 20 }),
           )
           yield* Effect.forkScoped(
-            Worker.execution({ workflows: [Pinned], pollMs: 20 }),
+            Worker.execution({ ...pinnedServed, pollMs: 20 }),
           )
           return yield* ended(committed.id)
         })

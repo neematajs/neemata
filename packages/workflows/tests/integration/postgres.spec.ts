@@ -28,9 +28,12 @@ import { Store } from '../../src/store.ts'
 import {
   Billing,
   CreateInvoice,
+  CreateInvoiceLive,
   ManualBilling,
   RecordPayment,
+  RecordPaymentLive,
   RequestApproval,
+  RequestApprovalLive,
 } from '../fixtures/billing.ts'
 import { GENERATION_4 } from '../postgres-generation-4.ts'
 import {
@@ -2283,6 +2286,12 @@ describe('hints', slow, () => {
   const served = {
     workflows: [Billing, ManualBilling],
     tasks: [CreateInvoice, RequestApproval, RecordPayment],
+    // Not the card charge: the manual orders below never reach it.
+    implementations: [
+      CreateInvoiceLive,
+      RequestApprovalLive,
+      RecordPaymentLive,
+    ],
   }
   const order = { id: 'o-1', mode: 'manual' as const, cents: 500 }
   const ended = (runId: string) =>
