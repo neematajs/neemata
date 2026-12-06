@@ -46,7 +46,8 @@ export type PoolServices<L, Pool extends string> =
     ? [Pool & C['pool']] extends [never]
       ? never
       : Exclude<R, Scope.Scope>
-    : never
+    : // Erased, as `AnyImplementation`: what it requires is not known.
+      unknown
 
 /** The contracts of a deployment, from its roots: each once, roots first. */
 export function closure({

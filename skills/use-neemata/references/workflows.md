@@ -49,9 +49,9 @@ Every task and workflow is declared in two parts:
 
 A module that starts runs therefore never imports the services its handlers
 need, and two contracts may use each other without an import cycle through
-their handlers. An implementation is a `Layer` that requires nothing to
-build; the services its handlers require are carried in its type and
-required by the worker that runs them. A static workflow without activities
+their handlers. An implementation is a plain value, not a `Layer`; the
+services its handlers require are carried in its type and required by the
+worker that runs them, which is where you provide them. A static workflow without activities
 has nothing to implement.
 
 ## Schemas and handlers

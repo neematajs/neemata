@@ -1,10 +1,13 @@
-import type * as Layer from 'effect/Layer'
 import { describe, expect, expectTypeOf, it } from '@effect/vitest'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import type { Implementation, Store } from '../../src/index.ts'
+import type {
+  AnyImplementation,
+  Implementation,
+  Store,
+} from '../../src/index.ts'
 import {
   Activity,
   Client,
@@ -162,8 +165,13 @@ describe('contracts', () => {
     expectTypeOf<Requires<typeof billing>>().toEqualTypeOf<Store>()
 
     // @ts-expect-error: an annotation may not drop a handler's service.
-    const dropped: Layer.Layer<Implementation<typeof Greet, never>> = GreetLive
+    const dropped: Implementation<typeof Greet, never> = GreetLive
     void dropped
+    // Nor by way of the type that erases them.
+    const erased: AnyImplementation = GreetLive
+    // @ts-expect-error: what is erased is not known to be nothing.
+    const none: Implementation<typeof Greet, never> = erased
+    void none
   })
 
   it('refuses a deployment without an implementation', () => {

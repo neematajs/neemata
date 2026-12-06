@@ -17,7 +17,9 @@ export interface Implementation<
   out C extends AnyContract,
   in out R,
 > extends ImplementationShape<C> {
-  readonly [services]?: (r: R) => R
+  // Required, though no value holds it: optional, a value of any services
+  // would be one of none, by way of `AnyImplementation`.
+  readonly [services]: (r: R) => R
 }
 
 /** What every implementation is, whatever its handlers require. */
@@ -26,7 +28,10 @@ interface ImplementationShape<out C extends AnyContract> {
   readonly programs: readonly Program[]
 }
 
-/** An implementation of any contract, whatever its handlers require. */
+/**
+ * An implementation of any contract, with what its handlers require erased:
+ * a worker given one by this type requires `unknown`.
+ */
 export type AnyImplementation = ImplementationShape<any>
 
 /** The services the handlers of these implementations require. */
@@ -42,10 +47,11 @@ export type ImplementedContracts<I> =
 const made = new WeakSet<object>()
 
 export function implementation<C extends AnyContract, R>(
-  value: Implementation<C, R>,
+  value: ImplementationShape<C>,
 ): Implementation<C, R> {
   made.add(Object.freeze(value))
-  return value
+  // `R` is the caller's to state: the type of its handlers.
+  return value as Implementation<C, R>
 }
 
 /** An implementation `.implement` made. Throws for anything else. */
