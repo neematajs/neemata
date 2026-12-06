@@ -133,9 +133,14 @@ async function getFreePort(): Promise<number> {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', () => {
       const address = server.address()
-      server.close()
-      if (address && typeof address === 'object') resolvePort(address.port)
-      else reject(new Error('Failed to allocate a local TCP port'))
+      if (!address || typeof address !== 'object') {
+        server.close()
+        reject(new Error('Failed to allocate a local TCP port'))
+        return
+      }
+      server.close((error) =>
+        error ? reject(error) : resolvePort(address.port),
+      )
     })
   })
 }

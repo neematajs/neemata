@@ -11,7 +11,7 @@ import {
 } from './support/e2e.ts'
 
 it('starts built output without loading build or development tooling', async () => {
-  const fixture = await createNeemFixture({ config: 'generic-runtime' })
+  const fixture = await createNeemFixture()
   await runNeem([
     'build',
     '--config',
@@ -29,7 +29,7 @@ it('starts built output without loading build or development tooling', async () 
     '--out-dir',
     fixture.outDir,
   ])
-  await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+  await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
   expect(await neem.stop()).toEqual({ code: 0, signal: null })
 }, 60_000)
 

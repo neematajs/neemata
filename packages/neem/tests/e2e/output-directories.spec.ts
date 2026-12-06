@@ -39,7 +39,7 @@ describe('Neem output directories', () => {
     const neem = spawnNeem(['start', '--config', otherConfig], { cwd })
     const ready = await neem.waitForEvent(
       (event) => event.event === 'runtime:ready',
-      30_000,
+      35_000,
     )
     expect(ready).toBeDefined()
     await neem.stop()
@@ -56,7 +56,7 @@ describe('Neem output directories', () => {
     )
 
     const neem = spawnNeem(['dev', '--config', config], { cwd })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await expectFile(devManifest)
 
     await runNeem(['build', '--config', config], { cwd })

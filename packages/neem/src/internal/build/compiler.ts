@@ -428,6 +428,15 @@ function onWatchBuildFinished(): void {
 // is most of a worker patch's latency; it still coalesces an editor's save.
 const DEFAULT_DEBOUNCE_DELAY_MS = 10
 
+// Exclude pnpm's virtual store from file watching. Under pnpm on Linux,
+// Rolldown places direct file-level inotify watches on hard-linked store files
+// inside `node_modules/.pnpm`, so any concurrent `pnpm install` or cleanup
+// linking/unlinking the same store inodes emits IN_ATTRIB and triggers spurious
+// rebuilds. Scoping to `node_modules/.pnpm` keeps workspace packages under
+// `resolve.symlinks: false` and editable bare package entries watchable, while
+// matching absolute POSIX and Windows paths.
+const DEFAULT_WATCH_EXCLUDE = /(?:^|[/\\])node_modules[/\\]\.pnpm(?:[/\\]|$)/
+
 function createWatchOptions(
   config: NeemBuildWatchConfig | undefined,
 ): NonNullable<rolldown.BuildOptions['watch']> {
@@ -436,6 +445,7 @@ function createWatchOptions(
       ? { buildDelay: config.buildDelay }
       : {}),
     clearScreen: false,
+    exclude: DEFAULT_WATCH_EXCLUDE,
     watcher: {
       debounceDelay: config?.debounceDelay ?? DEFAULT_DEBOUNCE_DELAY_MS,
       useDebounce: true,
@@ -510,6 +520,7 @@ async function watchWorkerTarget(
     rebuildStrategy: 'never',
     watch: {
       skipWrite: false,
+      exclude: DEFAULT_WATCH_EXCLUDE,
       watcher: {
         useDebounce: true,
         debounceDelay: watchConfig?.debounceDelay ?? DEFAULT_DEBOUNCE_DELAY_MS,

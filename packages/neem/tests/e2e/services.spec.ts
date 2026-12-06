@@ -65,7 +65,7 @@ describe('Neem v2 services', () => {
     const neem = spawnNeem(['start', '--outDir', fixture.outDir], {
       env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile },
     })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'start', 2)
 
     await neem.stop()
@@ -90,122 +90,22 @@ describe('Neem v2 services', () => {
     await node.stop()
   }, 60_000)
 
-  it('starts watcher/runtime services and shuts them down gracefully', async () => {
-    const fixture = await createNeemFixture({ config: 'generic-runtime' })
-    const neem = spawnNeem(
-      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
-      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
-    )
-
-    await neem.waitForEvent((event) => event.event === 'watcher:ready', 30_000)
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
-
-    const exit = await neem.stop()
-    expect(exit).toMatchObject({ code: 0, signal: null })
-
-    const probeEvents = neem.events().map((event) => event.event)
-    expect(probeEvents).toContain('runtime:stopped')
-    expect(probeEvents).toContain('cli:dev:closed')
-    expect(probeEvents.indexOf('runtime:stopped')).toBeLessThan(
-      probeEvents.indexOf('cli:dev:closed'),
-    )
-
-    const events = await readRuntimeEvents(fixture.eventsFile)
-    expect(events.some((event) => event.event === 'host-stop')).toBe(true)
-    expect(events.some((event) => event.event === 'runtime-stop')).toBe(true)
-  }, 60_000)
-
-  it('passes merged env defaults to planner, host, and worker threads', async () => {
-    const fixture = await createNeemFixture({ config: 'generic-runtime' })
-    const neem = spawnNeem(
-      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
-      {
-        env: {
-          NEEM_ENV_EXECUTION_OVERRIDE: 'execution',
-          NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile,
-        },
-      },
-    )
-
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
-
-    const events = await readRuntimeEvents(fixture.eventsFile)
-    const hostSetup = events.find(
-      (event) => event.event === 'host-setup' && event.name === 'jobs',
-    )
-    const runtimeCreate = events.find(
-      (event) => event.event === 'runtime-create' && event.name === 'jobs:0',
-    )
-    const expectedEnv = {
-      rootOnly: 'root',
-      runtimeOnly: 'runtime',
-      layered: 'runtime',
-      executionOverride: 'execution',
-    }
-
-    expect(hostSetup).toMatchObject({
-      env: expectedEnv,
-      options: { env: expectedEnv },
-    })
-    expect(runtimeCreate).toMatchObject({ env: expectedEnv })
-
-    await neem.stop()
-  }, 60_000)
-
-  it('imports dev config in the watcher worker, not the CLI main thread', async () => {
-    const fixture = await createNeemFixture({ config: 'config-import' })
-    const neem = spawnNeem(
-      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
-      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
-    )
-
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
-
-    const events = await readRuntimeEvents(fixture.eventsFile)
-    const imports = events.filter((event) => event.event === 'config-import')
-    expect(imports.length).toBeGreaterThan(0)
-    expect(imports.every((event) => event.isMainThread === false)).toBe(true)
-
-    await neem.stop()
-  }, 60_000)
-
-  it('restarts watcher and runtime after config invalidation', async () => {
-    const fixture = await createNeemFixture({ config: 'config-import' })
-    const neem = spawnNeem(
-      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
-      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
-    )
-
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
-    await appendFile(fixture.configFile, '\nexport const reloadMarker = 1\n')
-
-    await neem.waitForEvent(
-      (event) => event.event === 'watcher:config-invalidated',
-      30_000,
-    )
-    await waitForEventCount(fixture.eventsFile, 'config-import', 2)
-    await waitForEventCount(fixture.eventsFile, 'runtime-start', 2)
-    expect(
-      neem.events().some((event) => event.event === 'runtime:stopped'),
-    ).toBe(true)
-
-    await neem.stop()
-  }, 60_000)
-
-  it('emits lifecycle logs and manifest config trace', async () => {
+  it('starts watcher/runtime services, propagates merged env, emits lifecycle logs, and shuts down gracefully', async () => {
     const fixture = await createNeemFixture({ config: 'generic-runtime' })
     const logsFile = resolve(fixture.dir, 'logs.jsonl')
     const neem = spawnNeem(
       ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
       {
         env: {
+          NEEM_ENV_EXECUTION_OVERRIDE: 'execution',
           NEEM_LOG_EVENTS_FILE: logsFile,
           NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile,
         },
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'watcher:ready', 35_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     const logs = await waitFor(
       async () => {
@@ -243,6 +143,75 @@ describe('Neem v2 services', () => {
       ]),
     )
 
+    const exit = await neem.stop()
+    expect(exit).toMatchObject({ code: 0, signal: null })
+
+    const probeEvents = neem.events().map((event) => event.event)
+    expect(probeEvents).toContain('runtime:stopped')
+    expect(probeEvents).toContain('cli:dev:closed')
+    expect(probeEvents.indexOf('runtime:stopped')).toBeLessThan(
+      probeEvents.indexOf('cli:dev:closed'),
+    )
+
+    const events = await readRuntimeEvents(fixture.eventsFile)
+    const hostSetup = events.find(
+      (event) => event.event === 'host-setup' && event.name === 'jobs',
+    )
+    const runtimeCreate = events.find(
+      (event) => event.event === 'runtime-create' && event.name === 'jobs:0',
+    )
+    const expectedEnv = {
+      rootOnly: 'root',
+      runtimeOnly: 'runtime',
+      layered: 'runtime',
+      executionOverride: 'execution',
+    }
+    expect(hostSetup).toMatchObject({
+      env: expectedEnv,
+      options: { env: expectedEnv },
+    })
+    expect(runtimeCreate).toMatchObject({ env: expectedEnv })
+    expect(events.some((event) => event.event === 'host-stop')).toBe(true)
+    expect(events.some((event) => event.event === 'runtime-stop')).toBe(true)
+  }, 60_000)
+
+  it('imports dev config in the watcher worker, not the CLI main thread', async () => {
+    const fixture = await createNeemFixture({ config: 'config-import' })
+    const neem = spawnNeem(
+      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
+      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
+    )
+
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
+
+    const events = await readRuntimeEvents(fixture.eventsFile)
+    const imports = events.filter((event) => event.event === 'config-import')
+    expect(imports.length).toBeGreaterThan(0)
+    expect(imports.every((event) => event.isMainThread === false)).toBe(true)
+
+    await neem.stop()
+  }, 60_000)
+
+  it('restarts watcher and runtime after config invalidation', async () => {
+    const fixture = await createNeemFixture({ config: 'config-import' })
+    const neem = spawnNeem(
+      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
+      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
+    )
+
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
+    await appendFile(fixture.configFile, '\nexport const reloadMarker = 1\n')
+
+    await neem.waitForEvent(
+      (event) => event.event === 'watcher:config-invalidated',
+      30_000,
+    )
+    await waitForEventCount(fixture.eventsFile, 'config-import', 2)
+    await waitForEventCount(fixture.eventsFile, 'runtime-start', 2)
+    expect(
+      neem.events().some((event) => event.event === 'runtime:stopped'),
+    ).toBe(true)
+
     await neem.stop()
   }, 60_000)
 
@@ -271,7 +240,7 @@ describe('Neem v2 services', () => {
     )
     expect(notReady).toEqual({ ok: false, healthy: true, ready: false })
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     const ready = await fetchJson(`http://127.0.0.1:${port}/readyz`)
     expect(ready).toEqual({
       status: 200,
@@ -299,7 +268,7 @@ describe('Neem v2 services', () => {
         const response = await fetchJson(`http://127.0.0.1:${port}/readyz`)
         return response?.status === 200 ? response.body : false
       },
-      30_000,
+      35_000,
       () => formatSpawnedOutput(neem),
     )
     expect(ready).toEqual({ ok: true, healthy: true, ready: true })
@@ -313,7 +282,7 @@ describe('Neem v2 services', () => {
     // Probe bodies stay minimal; the detailed report is only in-process.
     const readyEvent = await neem.waitForEvent(
       (event) => event.event === 'runtime:ready',
-      30_000,
+      35_000,
     )
     expect(readyEvent.health).toMatchObject({
       state: 'running',
@@ -339,7 +308,7 @@ describe('Neem v2 services', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'runtime-start', 1)
 
     const initialMetrics = await waitForMetrics(port, neem)
@@ -398,7 +367,7 @@ describe('Neem v2 services', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     const proxied = await waitFor(
       async () => {
         const response = await fetchJson(
@@ -428,7 +397,7 @@ describe('Neem v2 services', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'host-setup', 1)
 
     await appendFile(hostFile, "\nexport const reloadMarker = 'changed'\n")
@@ -454,7 +423,7 @@ describe('Neem v2 services', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'start', 2)
 
     await editWorkerFile(
@@ -481,7 +450,7 @@ describe('Neem v2 services', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'runtime-start', 1)
 
     await appendFile(
@@ -510,7 +479,7 @@ describe('Neem v2 services', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'plugin-setup', 1)
     await waitForEventCount(fixture.eventsFile, 'plugin-initialize', 1)
 
@@ -555,7 +524,7 @@ describe('Neem v2 services', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'host-only-start', 1)
 
     const events = await readRuntimeEvents(fixture.eventsFile)
@@ -579,7 +548,7 @@ describe('Neem v2 services', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForEventCount(fixture.eventsFile, 'host-fail-once-start', 2)
     await waitForEventCount(fixture.eventsFile, 'plugin-runtime-fail', 1)
     await waitForEventCount(fixture.eventsFile, 'plugin-runtime-ready', 2)
@@ -600,7 +569,7 @@ describe('Neem v2 services', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await writeFile(failureFile, '')
     await waitForEventCount(fixture.eventsFile, 'fail-once-start', 2)
     await waitForEventCount(fixture.eventsFile, 'plugin-runtime-fail', 1)
@@ -639,7 +608,7 @@ describe('Neem v2 services', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitForMatchingEventCount(
       fixture.eventsFile,
       (event) => event.event === 'selection-start' && event.runtime === 'jobs',

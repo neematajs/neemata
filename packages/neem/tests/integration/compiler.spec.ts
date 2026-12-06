@@ -1,5 +1,13 @@
 import { EventEmitter } from 'node:events'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import {
+  link,
+  mkdir,
+  readFile,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -436,11 +444,27 @@ describe('Neem compiler', () => {
     await watchGraph(graph)
 
     for (const [options] of rolldownMock.watch.mock.calls) {
-      expect((options as BuildOptions).watch).toMatchObject({
+      const watch = (options as BuildOptions).watch
+      if (!watch) throw new Error('watch options missing')
+      expect(watch).toMatchObject({
         buildDelay: 125,
         clearScreen: false,
         watcher: { debounceDelay: 25, useDebounce: true },
       })
+      const exclude = watch.exclude
+      expect(exclude).toBeInstanceOf(RegExp)
+      expect(
+        (exclude as RegExp).test('/app/node_modules/.pnpm/pkg/index.js'),
+      ).toBe(true)
+      expect(
+        (exclude as RegExp).test('C:\\app\\node_modules\\.pnpm\\pkg\\index.js'),
+      ).toBe(true)
+      expect((exclude as RegExp).test('/app/node_modules/pkg/index.js')).toBe(
+        false,
+      )
+      expect((exclude as RegExp).test('/app/src/node_modules_helper.ts')).toBe(
+        false,
+      )
     }
   })
 
@@ -472,6 +496,90 @@ describe('Neem compiler', () => {
       })
     }
   })
+
+  it(
+    'ignores pnpm virtual-store hardlink updates while still patching worker sources',
+    async () => {
+      const root = await createTempDir('neem-compiler-')
+      const valueFile = resolve(root, 'api/value.ts')
+      const storeFile = resolve(root, 'pnpm-store-dep.js')
+      const storePkgDir = resolve(
+        root,
+        'node_modules/.pnpm/dep/node_modules/dep',
+      )
+      const depFile = resolve(storePkgDir, 'index.js')
+      const linkCopy = resolve(root, 'dep-hardlink.js')
+      await mkdir(resolve(root, 'api'), { recursive: true })
+      await mkdir(storePkgDir, { recursive: true })
+      // Seed nlink >= 2 before watcher startup to mirror a pnpm store file:
+      // on Linux, Rolldown installs a direct file-level inotify watch on
+      // hard-linked files, so creating/removing another hard link emits
+      // IN_ATTRIB even without writing file contents.
+      await writeFile(storeFile, "export const dep = 'v1'\n")
+      await link(storeFile, depFile)
+      await symlink(
+        storePkgDir,
+        resolve(root, 'node_modules/dep'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
+      await writeFile(
+        resolve(root, 'api/worker.ts'),
+        "import { dep } from 'dep'\nimport { value } from './value.ts'\nexport default `${dep}:${value}`\n",
+      )
+      await writeFile(valueFile, "export const value = 'v1'\n")
+      const graph = createCompilerGraph(root)
+      const workerGraph = {
+        ...graph,
+        runtimes: [],
+        buildGroups: graph.buildGroups.filter(
+          (group) =>
+            group.kind === 'target' && group.target.kind === 'runtime-worker',
+        ),
+      }
+      const received: unknown[] = []
+      let settled = createFuture<unknown>()
+      const watcher = await watchGraph(workerGraph, {
+        onUpdates: (_runtimeName, updates) => {
+          received.push(updates)
+          settled.resolve(updates)
+        },
+        onUpdateError: (_runtimeName, error) => {
+          received.push(error)
+          settled.resolve(error)
+        },
+      })
+      try {
+        await watcher.addPatchClient('api', 'client')
+        // Metadata-only hardlink link/unlink reproduces concurrent pnpm
+        // install + cleanup touching the shared store inode.
+        await link(storeFile, linkCopy)
+        await unlink(linkCopy)
+        const spurious = await raceWithTimeout(settled.promise, 150)
+        expect(spurious.timedOut).toBe(true)
+        expect(received).toHaveLength(0)
+
+        settled = createFuture<unknown>()
+        expect(
+          await editUntilReported(
+            valueFile,
+            "export const value = 'v2'\n",
+            () => settled.promise,
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            update: expect.objectContaining({
+              type: 'Patch',
+              changedIds: [expect.stringMatching(/value\.ts$/)],
+            }),
+          }),
+        ])
+        expect(received).toHaveLength(1)
+      } finally {
+        await watcher.close()
+      }
+    },
+    DEV_ENGINE_TEST_TIMEOUT_MS,
+  )
 
   it(
     'polls the worker sources when the watch config asks for it',

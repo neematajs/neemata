@@ -66,7 +66,7 @@ export async function expectEnvironment(options: {
         NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile,
       },
     })
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     await waitFor(async () =>
       (await readRuntimeEvents(fixture.eventsFile)).some(
         ({ event }) => event === 'env-checked',

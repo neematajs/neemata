@@ -102,17 +102,7 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
   it('serves SSR, prerendered, API, and immutable assets through neem start', async () => {
     const neem = spawnWithCapture([neemBin, 'start'], fixtureDir, env)
     processes.push(neem)
-    const html = await waitFor(
-      async () => {
-        const response = await fetch(origin)
-        const body = await response.text()
-        return response.status === 200 && body.includes('neem-web-marker')
-          ? body
-          : false
-      },
-      60_000,
-      () => `stdout:\n${neem.stdout()}\nstderr:\n${neem.stderr()}`,
-    )
+    const html = await waitForPage('/', 'neem-web-marker', 60_000, neem)
 
     expect(html).toContain('hello-from-neem-api')
     await expect((await fetch(`${origin}/api/hello`)).json()).resolves.toEqual({
@@ -135,8 +125,13 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
     expect(webAssetResponse.status).toBe(200)
     expect(webAssetResponse.headers.get('cache-control')).toContain('immutable')
 
-    const adminHtml = await (await fetch(`${origin}/admin/`)).text()
-    expect(adminHtml).toContain('neem-admin-marker')
+    // `admin` is a separate runtime whose proxy health check can settle after `web`.
+    const adminHtml = await waitForPage(
+      '/admin/',
+      'neem-admin-marker',
+      30_000,
+      neem,
+    )
     const adminAsset = adminHtml.match(
       /(?:src|href)="([^"]*\/admin\/_nuxt\/[^"]+\.js[^"]*)"/,
     )?.[1]
@@ -155,23 +150,17 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
     const devBuildWritten = (await stat(devBuildFile)).mtimeMs
     const neem = spawnWithCapture([neemBin, 'preview'], fixtureDir, env)
     processes.push(neem)
-    const html = await waitFor(
-      async () => {
-        const response = await fetch(origin)
-        const body = await response.text()
-        return response.status === 200 && body.includes('neem-web-marker')
-          ? body
-          : false
-      },
-      180_000,
-      () => `stdout:\n${neem.stdout()}\nstderr:\n${neem.stderr()}`,
-    )
+    const html = await waitForPage('/', 'neem-web-marker', 180_000, neem)
 
     await expect((await fetch(`${origin}/api/hello`)).json()).resolves.toEqual({
       message: 'hello-from-neem-api',
     })
-    const adminHtml = await (await fetch(`${origin}/admin/`)).text()
-    expect(adminHtml).toContain('neem-admin-marker')
+    const adminHtml = await waitForPage(
+      '/admin/',
+      'neem-admin-marker',
+      30_000,
+      neem,
+    )
     // The web app sets no maps, so preview links both sides; the admin app's
     // deployment settings (hidden browser maps, no Nitro maps) still apply.
     for (const [page, assets, linked] of [
@@ -219,21 +208,8 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
   it('proxies both apps and the Vite HMR handshake through neem dev', async () => {
     const neem = spawnWithCapture([neemBin, 'dev'], fixtureDir, env)
     processes.push(neem)
-    await waitFor(
-      async () => {
-        const response = await fetch(origin)
-        return response.status === 200 &&
-          (await response.text()).includes('neem-web-marker')
-          ? true
-          : false
-      },
-      90_000,
-      () => `stdout:\n${neem.stdout()}\nstderr:\n${neem.stderr()}`,
-    )
-
-    expect(await (await fetch(`${origin}/admin/`)).text()).toContain(
-      'neem-admin-marker',
-    )
+    await waitForPage('/', 'neem-web-marker', 90_000, neem)
+    await waitForPage('/admin/', 'neem-admin-marker', 30_000, neem)
     const messages: Array<{ type: unknown }> = []
     const socket = new WebSocket(
       `${origin.replace('http:', 'ws:')}/_nuxt/`,
@@ -254,6 +230,23 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
     socket.close()
   }, 120_000)
 })
+
+async function waitForPage(
+  path: string,
+  marker: string,
+  timeoutMs: number,
+  neem: SpawnedProcess,
+): Promise<string> {
+  return await waitFor(
+    async () => {
+      const response = await fetch(`${origin}${path}`)
+      const body = await response.text()
+      return response.status === 200 && body.includes(marker) ? body : false
+    },
+    timeoutMs,
+    () => `stdout:\n${neem.stdout()}\nstderr:\n${neem.stderr()}`,
+  )
+}
 
 async function listFiles(dir: string): Promise<string[]> {
   return await readdir(dir, { recursive: true })

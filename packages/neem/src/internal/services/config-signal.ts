@@ -33,7 +33,11 @@ export async function watchConfigSignal({
     watch: {
       clearScreen: false,
       skipWrite: true,
-      exclude: 'node_modules/**',
+      // Exclude pnpm's virtual store on absolute POSIX and Windows paths (see
+      // the compiler); a relative `'node_modules/**'` glob did not match
+      // resolved paths, and a blanket `node_modules` exclude would hide
+      // editable packages under `node_modules` or `resolve.symlinks: false`.
+      exclude: /(?:^|[/\\])node_modules[/\\]\.pnpm(?:[/\\]|$)/,
       // The bundle watchers' default; see the compiler.
       watcher: { debounceDelay: 10, useDebounce: true },
     },

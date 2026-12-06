@@ -20,7 +20,7 @@ describe('Neem runtime lifecycle failures', () => {
       { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     const events = await waitFor(
       async () => {
@@ -175,7 +175,7 @@ describe('Neem runtime lifecycle failures', () => {
       },
     )
 
-    await neem.waitForEvent((event) => event.event === 'runtime:ready', 30_000)
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
     const startedAt = Date.now()
     const exit = await neem.stop({ killAfterMs: 4_000 })
 

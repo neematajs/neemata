@@ -117,46 +117,34 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
     const receiveLifetime = lifetime.fork()
     const installed = Deferred.makeUnsafe<void>()
     let transportError: Error | undefined
+    let exitCode: number | undefined
+    let earlyError: Error | undefined
+    let stopBudget: number | undefined
+    let listened = false
+    // Node's Worker starts emitting `message`, `error`, and `exit` events as
+    // soon as it is constructed, without buffering for listeners attached
+    // later. Wire native listeners synchronously beside construction and buffer
+    // early frames/errors/exits until Effect's WorkerPlatform calls `listen`.
+    const earlyFrames: unknown[] = []
+    let dispatchMessage: ((frame: unknown) => void) | undefined
     const platform = Worker.makePlatform<NodeWorker>()({
       setup: ({ worker }) =>
-        Effect.acquireRelease(
-          Effect.sync(() => {
-            options.registry.add(worker)
-            // Fatal reports stay synchronous and outside response-handler fibers:
-            // Node delivers them before exit, even when the worker exits at once.
-            worker.on('message', (frame: unknown) => {
-              if (isFrame(frame, FATAL_FRAME))
-                fail(options.describeFatal(frame[1] as WorkerFatal))
-            })
-            worker.on('error', fail)
-            worker.on('messageerror', fail)
-            worker.on('exit', (code) => {
-              Deferred.doneUnsafe(exited, Effect.succeed(code))
-              options.onExit?.(code)
-              if (!releasing)
-                fail(new Error(`${options.label} exited with code [${code}]`))
-            })
-            return worker
+        Effect.acquireRelease(Effect.succeed(worker), (worker) =>
+          Effect.gen(function* () {
+            const deadline = lifetime.deadline()
+            const budget = stopBudget ?? deadline.remaining()
+            const exit = yield* within(Deferred.await(exited), deadline)
+            if (Option.isNone(exit)) {
+              yield* Effect.promise(() => worker.terminate().catch(() => 0))
+              return yield* Effect.die(
+                new Error(
+                  `${options.label} did not stop within ${Math.round(budget)}ms and was terminated`,
+                ),
+              )
+            }
+            if (stopError) return yield* Effect.die(stopError)
           }),
-          (worker) =>
-            Effect.gen(function* () {
-              const deadline = lifetime.deadline()
-              const budget = deadline.remaining()
-              const exit = yield* within(Deferred.await(exited), deadline)
-              if (Option.isNone(exit)) {
-                yield* Effect.promise(() => worker.terminate().catch(() => 0))
-                return yield* Effect.die(
-                  new Error(
-                    `${options.label} did not stop within ${Math.round(budget)}ms and was terminated`,
-                  ),
-                )
-              }
-              if (stopError) return yield* Effect.die(stopError)
-            }),
-        ).pipe(
-          Scope.provide(lifetime.scope),
-          Effect.tap(() => Deferred.succeed(installed, undefined)),
-        ),
+        ).pipe(Scope.provide(lifetime.scope)),
       listen: ({ port, emit, deferred, scope }) => {
         const onMessage = (frame: unknown) => {
           // Frame 2 is Neem's synchronous fatal report, not an Effect response.
@@ -178,16 +166,21 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
         const onExit = (code: number) =>
           onError(new Error(`${options.label} exited with code [${code}]`))
         return Effect.sync(() => {
-          port.on('message', onMessage)
+          listened = true
+          dispatchMessage = onMessage
+          for (const frame of earlyFrames.splice(0)) onMessage(frame)
           port.on('error', onError)
           port.on('messageerror', onError)
           port.on('exit', onExit)
+          if (earlyError !== undefined) onError(earlyError)
+          else if (exitCode !== undefined) onExit(exitCode)
         }).pipe(
+          Effect.andThen(Deferred.succeed(installed, undefined)),
           Effect.andThen(
             Scope.addFinalizer(
               scope,
               Effect.sync(() => {
-                port.off('message', onMessage)
+                if (dispatchMessage === onMessage) dispatchMessage = undefined
                 port.off('error', onError)
                 port.off('messageerror', onError)
                 port.off('exit', onExit)
@@ -200,34 +193,82 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
     const backing = yield* platform
       .spawn<FromServerEncoded, FromClientEncoded>(0)
       .pipe(
-        Effect.provideService(
-          Worker.Spawner,
-          () =>
-            new NodeWorker(options.entry, {
-              workerData: options.workerData,
-              transferList: options.transferList as
-                | TransferListItem[]
-                | undefined,
-              env: options.env,
-            }),
-        ),
+        Effect.provideService(Worker.Spawner, () => {
+          const worker = new NodeWorker(options.entry, {
+            workerData: options.workerData,
+            transferList: options.transferList as
+              | TransferListItem[]
+              | undefined,
+            env: options.env,
+          })
+          options.registry.add(worker)
+          // Fatal reports stay synchronous and outside response-handler fibers:
+          // Node delivers them before exit, even when the worker exits at once.
+          worker.on('message', (frame: unknown) => {
+            if (isFrame(frame, FATAL_FRAME)) {
+              fail(options.describeFatal(frame[1] as WorkerFatal))
+              return
+            }
+            if (dispatchMessage) dispatchMessage(frame)
+            else if (!listened) earlyFrames.push(frame)
+          })
+          const onNativeError = (error: Error) => {
+            if (!listened) earlyError ??= error
+            fail(error)
+          }
+          worker.on('error', onNativeError)
+          worker.on('messageerror', onNativeError)
+          worker.on('exit', (code) => {
+            exitCode = code
+            Deferred.doneUnsafe(exited, Effect.succeed(code))
+            options.onExit?.(code)
+            if (!releasing)
+              fail(new Error(`${options.label} exited with code [${code}]`))
+          })
+          return worker
+        }),
         Effect.orDie,
       )
     const protocol = yield* RpcClient.Protocol.make(
       Effect.fnUntraced(function* (writeResponse, clientIds) {
-        const broadcast = (response: Parameters<typeof writeResponse>[1]) =>
-          Effect.forEach(clientIds, (id) => writeResponse(id, response), {
+        // RpcClient.make forks protocol.run(clientId) asynchronously, so
+        // `clientIds` can still be empty when an early response or protocol
+        // error arrives. Tracking request owners and known clients lets
+        // writeResponse buffer in Effect's withRunClient instead of dropping.
+        const pending = new Map<string, number>()
+        const knownClients = new Set<number>()
+        const broadcast = (response: Parameters<typeof writeResponse>[1]) => {
+          const targets = new Set<number>(clientIds)
+          for (const id of knownClients) targets.add(id)
+          return Effect.forEach(targets, (id) => writeResponse(id, response), {
             discard: true,
           })
+        }
+        const deliver = (response: Parameters<typeof writeResponse>[1]) => {
+          if ('requestId' in response) {
+            const key = String(response.requestId)
+            const clientId = pending.get(key)
+            if (response._tag === 'Exit') pending.delete(key)
+            if (clientId !== undefined) return writeResponse(clientId, response)
+          }
+          if (
+            response._tag === 'Defect' ||
+            response._tag === 'ClientProtocolError'
+          ) {
+            pending.clear()
+          }
+          return broadcast(response)
+        }
         const failure = (message: string, cause: unknown) =>
           new RpcClientError({
             reason: new RpcClientDefect({ message, cause }),
           })
-        yield* backing.run(broadcast).pipe(
+        yield* backing.run(deliver).pipe(
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.void
             transportError = normalizeError(Cause.squash(cause))
             if (!releasing) fail(transportError)
+            pending.clear()
             return broadcast({
               _tag: 'ClientProtocolError',
               error: failure(
@@ -243,8 +284,9 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
         )
         yield* Deferred.await(installed)
         return {
-          send: (_clientId, request, transfers) =>
+          send: (clientId, request, transfers) =>
             Effect.suspend(() => {
+              knownClients.add(clientId)
               if (Deferred.isDoneUnsafe(exited) || transportError) {
                 return Effect.fail(
                   failure(
@@ -253,13 +295,23 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
                   ),
                 )
               }
-              return backing
-                .send(request, transfers)
-                .pipe(
-                  Effect.mapError((cause) =>
-                    failure(`Failed to send to ${options.label}`, cause),
-                  ),
-                )
+              const requestKey =
+                request._tag === 'Request' ? String(request.id) : undefined
+              if (requestKey !== undefined) {
+                pending.set(requestKey, clientId)
+              } else if (request._tag === 'Interrupt') {
+                pending.delete(String(request.requestId))
+              }
+              return backing.send(request, transfers).pipe(
+                Effect.tapError(() =>
+                  Effect.sync(() => {
+                    if (requestKey !== undefined) pending.delete(requestKey)
+                  }),
+                ),
+                Effect.mapError((cause) =>
+                  failure(`Failed to send to ${options.label}`, cause),
+                ),
+              )
             }),
           supportsAck: true,
           supportsTransferables: true,
@@ -275,14 +327,21 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
     )
 
     // Registered last, so it runs first: the request goes out before the
-    // client shuts down and fails whatever is still waiting.
+    // client shuts down and fails whatever is still waiting. Bounded by the
+    // stop deadline so an unresponsive worker cannot stall before termination
+    // (Effect 4.1+ waits for an acknowledgement even on `discard: true`).
     yield* Scope.addFinalizer(
       lifetime.scope,
       Effect.suspend(() => {
         releasing = true
         if (Deferred.isDoneUnsafe(exited)) return Effect.void
-        const exitBy = exitDeadline(lifetime.deadline().remaining())
-        return options.requestExit(client, exitBy).pipe(Effect.ignore)
+        const deadline = lifetime.deadline()
+        stopBudget = deadline.remaining()
+        const exitBy = exitDeadline(stopBudget)
+        return within(
+          options.requestExit(client, exitBy).pipe(Effect.ignore),
+          deadline,
+        ).pipe(Effect.asVoid)
       }),
     )
 

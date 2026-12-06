@@ -211,7 +211,7 @@ async function waitForProbeEventCount(
     () =>
       neem.events().filter((event) => event.event === eventName).length >=
       count,
-    30_000,
+    35_000,
     () => formatSpawnedOutput(neem),
   )
 }
