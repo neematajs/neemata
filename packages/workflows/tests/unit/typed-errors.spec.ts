@@ -6,6 +6,7 @@ import * as TestClock from 'effect/testing/TestClock'
 import type {
   OperationFailed,
   RunCancelled,
+  Store,
   RunFailed,
   RunNotFound,
   StorageError,
@@ -331,6 +332,25 @@ it('types a call of an inline contract that declares no failure', () => {
     >()
     return yield* d.count(input)
   })
+  // Its own methods too, not only the body's handles.
+  expectTypeOf(Effect.flip(Inline.targets.count.wait('id'))).toEqualTypeOf<
+    Effect.Effect<
+      RunFailed | RunCancelled | RunNotFound | WrongRun | StorageError,
+      number,
+      Store
+    >
+  >()
+  // An error declared as `any` stays declared: any failure may be one.
+  const Loose = Task.make('errors.loose', {
+    revision: 'v1',
+    pool: 'default',
+    input: Schema.String,
+    output: Schema.Number,
+    error: Schema.Any,
+  })
+  expectTypeOf(Effect.flip(Loose.wait('id'))).toEqualTypeOf<
+    Effect.Effect<any, number, Store>
+  >()
 })
 
 describe('child run tags', () => {
