@@ -64,7 +64,7 @@ function author() {
     input: Schema.String,
     output: Risk,
   })
-  const ScreenLive = Screen.implement(
+  const ScreenImplementation = Screen.implement(
     logged('screen', (_order: string) => 'low' as const),
   )
   const Reserve = Task.make('stock.reserve', {
@@ -72,7 +72,7 @@ function author() {
     input: Line,
     output: Reserved,
   })
-  const ReserveLive = Reserve.implement(
+  const ReserveImplementation = Reserve.implement(
     logged('reserve', ({ sku, quantity }: typeof Line.Type) => ({
       sku,
       bin: `bin-${quantity}`,
@@ -93,7 +93,7 @@ function author() {
       return yield* w.label({ input: w.input })
     },
   )
-  const ShipLive = Ship.implement({
+  const ShipImplementation = Ship.implement({
     label: logged('label', ({ order, sku }: typeof Parcel.Type) => ({
       sku,
       tracking: `${order}/${sku}`,
@@ -206,7 +206,7 @@ function author() {
       })
     },
   )
-  const RootLive = Root.implement({
+  const RootImplementation = Root.implement({
     units: logged('units', (lines: typeof Lines.Type) =>
       lines.reduce((sum, line) => sum + line.quantity, 0),
     ),
@@ -220,11 +220,16 @@ function author() {
   return {
     log,
     Root,
-    RootLive,
+    RootImplementation,
     Ship,
     served: {
       workflows: [Root],
-      implementations: [RootLive, ShipLive, ScreenLive, ReserveLive],
+      implementations: [
+        RootImplementation,
+        ShipImplementation,
+        ScreenImplementation,
+        ReserveImplementation,
+      ],
     },
   }
 }
@@ -259,9 +264,9 @@ describe('activities, parallel and maps', () => {
   })
 
   it('builds the program the engine runs, and the graph a frontend receives', () => {
-    const { RootLive, Root } = author()
+    const { RootImplementation, Root } = author()
 
-    expect(shape(programOf(RootLive))).toEqual({
+    expect(shape(programOf(RootImplementation))).toEqual({
       kind: 'workflow',
       name: 'fulfillment',
       steps: [
@@ -609,7 +614,7 @@ describe('parallel settlement', () => {
     const calls = { card: 0, stock: 0, audit: 0, after: 0 }
 
     const Stock = Task.make('stock', text)
-    const StockLive = Stock.implement((input) =>
+    const StockImplementation = Stock.implement((input) =>
       Effect.sync(() => {
         calls.stock++
         return `stock:${input}`
@@ -630,7 +635,7 @@ describe('parallel settlement', () => {
         return yield* w.record({ input: w.input })
       },
     )
-    const AuditLive = Audit.implement({
+    const AuditImplementation = Audit.implement({
       record: (input) =>
         Effect.sync(() => {
           calls.audit++
@@ -638,7 +643,7 @@ describe('parallel settlement', () => {
         }),
     })
     const After = Task.make('after', text)
-    const AfterLive = After.implement((input) =>
+    const AfterImplementation = After.implement((input) =>
       Effect.sync(() => {
         calls.after++
         return input
@@ -674,7 +679,7 @@ describe('parallel settlement', () => {
           })
         },
       )
-      const FlowLive = Flow.implement({
+      const FlowImplementation = Flow.implement({
         card: (input) =>
           Effect.suspend(() => {
             calls.card++
@@ -685,7 +690,12 @@ describe('parallel settlement', () => {
       })
       const engine = serve({
         workflows: [Flow],
-        implementations: [FlowLive, StockLive, AuditLive, AfterLive],
+        implementations: [
+          FlowImplementation,
+          StockImplementation,
+          AuditImplementation,
+          AfterImplementation,
+        ],
       })
       return { Flow, engine }
     }
@@ -752,7 +762,7 @@ describe('parallel settlement', () => {
           return yield* w.step({ input: w.input, retry: { attempts: 2 } })
         },
       )
-      const FlowLive = Flow.implement({
+      const FlowImplementation = Flow.implement({
         step: (input) =>
           Effect.suspend(() =>
             ++attempts.count === 1
@@ -763,7 +773,7 @@ describe('parallel settlement', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [FlowLive],
+        implementations: [FlowImplementation],
       }).run(Flow, 'paid')
 
       expect(records.run).toMatchObject({ status: 'completed', output: 'PAID' })
@@ -793,7 +803,7 @@ describe('maps', () => {
       input: Schema.NumberFromString,
       output: Schema.Number,
     })
-    const DoubleLive = Double.implement((value) =>
+    const DoubleImplementation = Double.implement((value) =>
       Effect.suspend(() => {
         calls.push(value)
         if (!flaky.includes(value) || failed.has(value)) {
@@ -841,12 +851,12 @@ describe('maps', () => {
         })
       },
     )
-    const FlowLive = Flow.implement({
+    const FlowImplementation = Flow.implement({
       collect: (values) => Effect.succeed({ values, runs: values.length }),
     })
     const engine = serve({
       workflows: [Flow],
-      implementations: [FlowLive, DoubleLive],
+      implementations: [FlowImplementation, DoubleImplementation],
     })
 
     return { calls, computed, Flow, engine }
@@ -966,7 +976,7 @@ describe('maps', () => {
           return yield* w.upper({ input: w.input })
         },
       )
-      const ShoutLive = Shout.implement({
+      const ShoutImplementation = Shout.implement({
         upper: (input) => Effect.succeed(input.toUpperCase()),
       })
       const Flow = StaticWorkflow.make(
@@ -994,7 +1004,10 @@ describe('maps', () => {
           )
         },
       )
-      const served = { workflows: [Flow], implementations: [ShoutLive] }
+      const served = {
+        workflows: [Flow],
+        implementations: [ShoutImplementation],
+      }
       const engine = serve(served)
 
       const records = yield* engine.run(Flow, ['a', 'b'])
@@ -1004,7 +1017,7 @@ describe('maps', () => {
       expect(registry.tasks).toEqual([])
       expect(
         registry.workflows.map((route) => registry.workflow(route)),
-      ).toEqual([programOf(Flow), programOf(ShoutLive)])
+      ).toEqual([programOf(Flow), programOf(ShoutImplementation)])
       expect(records.run.output).toBe('1/2 A, 2/2 B')
       expect(
         engine.inspect
@@ -1021,7 +1034,7 @@ describe('maps', () => {
 
 describe('node misuse', () => {
   const Echo = Task.make('echo', text)
-  const EchoLive = Echo.implement((input) => Effect.succeed(input))
+  const EchoImplementation = Echo.implement((input) => Effect.succeed(input))
   const echoing = { ...text, uses: { echo: Echo } }
   const echo = { input: Schema.String, output: Schema.String }
   const handler = (input: string) => Effect.succeed(input)
@@ -1261,7 +1274,10 @@ describe('node misuse', () => {
         )
         return serve({
           workflows: [Flow],
-          implementations: [Flow.implement({ one: handler }), EchoLive],
+          implementations: [
+            Flow.implement({ one: handler }),
+            EchoImplementation,
+          ],
         }).run(Flow, 'x')
       },
     },
@@ -1283,7 +1299,7 @@ describe('node misuse', () => {
         })
         return serve({
           workflows: [Flow],
-          implementations: [EchoLive],
+          implementations: [EchoImplementation],
         }).run(Flow, 'x')
       },
     },

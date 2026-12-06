@@ -78,11 +78,11 @@ for (const target of targets) {
         Effect.gen(function* () {
           const release = yield* Deferred.make<void>()
           const Stamp = Task.make('keep.stamp', { ...text, ...versioned })
-          const StampLive = Stamp.implement((input) =>
+          const StampImplementation = Stamp.implement((input) =>
             Effect.succeed(`${input}!`),
           )
           const Broken = Task.make('keep.broken', { ...text, ...versioned })
-          const BrokenLive = Broken.implement((input) =>
+          const BrokenImplementation = Broken.implement((input) =>
             Effect.fail(new Error(`no ${input}`)),
           )
           const Child = StaticWorkflow.make(
@@ -105,7 +105,7 @@ for (const target of targets) {
               return yield* w.child({ input: first })
             },
           )
-          const QuickLive = Quick.implement({
+          const QuickImplementation = Quick.implement({
             first: (input) => Effect.succeed(input),
           })
           const Lingering = StaticWorkflow.make(
@@ -119,7 +119,7 @@ for (const target of targets) {
               return yield* w.wait({ input: w.input })
             },
           )
-          const LingeringLive = Lingering.implement({
+          const LingeringImplementation = Lingering.implement({
             wait: (input) => Effect.as(Deferred.await(release), input),
           })
           const Detaching = StaticWorkflow.make(
@@ -132,7 +132,12 @@ for (const target of targets) {
           const served = {
             workflows: [Quick, Child, Lingering, Detaching],
             tasks: [Stamp, Broken],
-            implementations: [StampLive, BrokenLive, QuickLive, LingeringLive],
+            implementations: [
+              StampImplementation,
+              BrokenImplementation,
+              QuickImplementation,
+              LingeringImplementation,
+            ],
           }
           yield* serve(
             Worker.coordinator({

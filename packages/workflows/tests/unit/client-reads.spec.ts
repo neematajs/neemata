@@ -50,7 +50,7 @@ function declare(revision?: string) {
     ...io,
     tags: (input) => ({ order: input.id }),
   })
-  const PayLive = Pay.implement((input) =>
+  const PayImplementation = Pay.implement((input) =>
     Effect.succeed(`${input.cents} by ${revision}`),
   )
   const Checkout = StaticWorkflow.make(
@@ -67,9 +67,9 @@ function declare(revision?: string) {
   )
   return {
     Pay,
-    PayLive,
+    PayImplementation,
     Checkout,
-    all: { workflows: [Checkout], implementations: [PayLive] },
+    all: { workflows: [Checkout], implementations: [PayImplementation] },
   }
 }
 
@@ -190,7 +190,7 @@ describe('restart', () => {
         expect(again).toMatchObject({ kind: 'task', revision: 'v1' })
         yield* serve({
           tasks: [v1.Pay, v2.Pay],
-          implementations: [v1.PayLive, v2.PayLive],
+          implementations: [v1.PayImplementation, v2.PayImplementation],
         })
         expect((yield* Client.get(again.id))!.run.output).toBe('5 by v1')
 

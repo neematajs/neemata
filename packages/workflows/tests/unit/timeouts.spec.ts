@@ -404,7 +404,7 @@ describe('a run whose code no worker holds', () => {
             return w.input
           },
         )
-        const live = Pinned.implement(
+        const implementation = Pinned.implement(
           Object.fromEntries(
             steps.map((step) => [
               step,
@@ -412,7 +412,7 @@ describe('a run whose code no worker holds', () => {
             ]),
           ),
         )
-        return { Pinned, programs: implementationOf(live).programs }
+        return { Pinned, programs: implementationOf(implementation).programs }
       }
       const original = declare(['one'])
       const edited = declare(['one', 'two'])

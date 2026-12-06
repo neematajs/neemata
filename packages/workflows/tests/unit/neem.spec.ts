@@ -24,16 +24,19 @@ import { defineWorkflowsPlanner } from '../../src/neem/index.ts'
 import { defineWorkflowsWorker } from '../../src/neem/worker.ts'
 import {
   Billing,
-  BillingLive,
+  BillingImplementations,
   CreateInvoice,
   ManualBilling,
   Payments,
-  RecordPaymentLive,
-  RequestApprovalLive,
+  RecordPaymentImplementation,
+  RequestApprovalImplementation,
 } from '../fixtures/billing.ts'
 
 // A root: every child workflow and task it can start is served with it.
-const billing = { workflows: [Billing], implementations: BillingLive }
+const billing = {
+  workflows: [Billing],
+  implementations: BillingImplementations,
+}
 const payments = Layer.succeed(Payments, {
   charge: (invoice, cents) => Effect.succeed(`card for ${invoice}: ${cents}`),
 })
@@ -329,10 +332,12 @@ describe('a workflows worker', () => {
   it('reconciles and fires the schedules it is given, in its coordinator', async () => {
     const { store, run } = shared()
     const Tick = Task.make('neem.tick', io)
-    const TickLive = Tick.implement((text) => Effect.succeed(`${text}!`))
+    const TickImplementation = Tick.implement((text) =>
+      Effect.succeed(`${text}!`),
+    )
     const worker = defineWorkflowsWorker({
       tasks: [Tick],
-      implementations: [TickLive],
+      implementations: [TickImplementation],
       schedules: [
         schedule({
           name: 'tick',
@@ -385,7 +390,10 @@ describe('a workflows worker', () => {
     const { store, acquired } = shared()
     const worker = defineWorkflowsWorker({
       workflows: [ManualBilling],
-      implementations: [RequestApprovalLive, RecordPaymentLive],
+      implementations: [
+        RequestApprovalImplementation,
+        RecordPaymentImplementation,
+      ],
       schedules: [
         schedule({
           name: 'invoices',
@@ -412,7 +420,7 @@ describe('a workflows worker', () => {
     const { store, acquired } = shared()
     const worker = defineWorkflowsWorker({
       workflows: [ManualBilling],
-      implementations: [RequestApprovalLive],
+      implementations: [RequestApprovalImplementation],
       store,
     })
 
@@ -430,14 +438,17 @@ describe('a workflows worker', () => {
     const { store } = shared()
     const echo = () => {
       const Echo = Task.make('neem.echo', io)
-      return { Echo, EchoLive: Echo.implement((text) => Effect.succeed(text)) }
+      return {
+        Echo,
+        EchoImplementation: Echo.implement((text) => Effect.succeed(text)),
+      }
     }
-    const { Echo, EchoLive } = echo()
+    const { Echo, EchoImplementation } = echo()
 
     const listedTwice = await thread(
       defineWorkflowsWorker({
         tasks: [Echo, Echo],
-        implementations: [EchoLive, EchoLive],
+        implementations: [EchoImplementation, EchoImplementation],
         store,
       }),
       execution,
@@ -447,7 +458,7 @@ describe('a workflows worker', () => {
     const copied = await thread(
       defineWorkflowsWorker({
         tasks: [Echo, echo().Echo],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
         store,
       }),
       execution,
@@ -502,7 +513,7 @@ describe('a workflows worker', () => {
     const { store, released, run, inspect } = shared()
     const events: string[] = []
     const Wait = Task.make('neem.wait', io)
-    const WaitLive = Wait.implement(() =>
+    const WaitImplementation = Wait.implement(() =>
       Effect.sync(() => events.push('started')).pipe(
         Effect.andThen(Effect.never),
         Effect.onInterrupt(() => Effect.sync(() => events.push('interrupted'))),
@@ -512,7 +523,7 @@ describe('a workflows worker', () => {
     const runtime = await thread(
       defineWorkflowsWorker({
         tasks: [Wait],
-        implementations: [WaitLive],
+        implementations: [WaitImplementation],
         store,
       }),
       execution,
@@ -538,13 +549,13 @@ describe('a workflows worker', () => {
     const { store, released, run } = shared()
     const withdrawn = vi.fn()
     const Stuck = Task.make('neem.stuck', { ...io, timeout: '20ms' })
-    const StuckLive = Stuck.implement(() =>
+    const StuckImplementation = Stuck.implement(() =>
       Effect.uninterruptible(Effect.never),
     )
     const runtime = await thread(
       defineWorkflowsWorker({
         tasks: [Stuck],
-        implementations: [StuckLive],
+        implementations: [StuckImplementation],
         store,
         layer: () =>
           Layer.effectDiscard(
@@ -569,7 +580,7 @@ describe('a workflows worker', () => {
     const withdrawn = vi.fn()
     let started = false
     const Stuck = Task.make('neem.stuck', io)
-    const StuckLive = Stuck.implement(() =>
+    const StuckImplementation = Stuck.implement(() =>
       Effect.uninterruptible(
         Effect.andThen(
           Effect.sync(() => (started = true)),
@@ -580,7 +591,7 @@ describe('a workflows worker', () => {
     const runtime = await thread(
       defineWorkflowsWorker({
         tasks: [Stuck],
-        implementations: [StuckLive],
+        implementations: [StuckImplementation],
         store,
         layer: () =>
           Layer.effectDiscard(
@@ -652,7 +663,7 @@ describe('a workflows worker', () => {
     const { calls, logger: log } = logger()
     const failure = new Error('disk full')
     const Report = Task.make('neem.report', io)
-    const ReportLive = Report.implement((text) =>
+    const ReportImplementation = Report.implement((text) =>
       Effect.gen(function* () {
         yield* Effect.logWarning('low', { free: 3 }).pipe(
           Effect.annotateLogs({ volume: text }),
@@ -665,7 +676,7 @@ describe('a workflows worker', () => {
     const runtime = await thread(
       defineWorkflowsWorker({
         tasks: [Report],
-        implementations: [ReportLive],
+        implementations: [ReportImplementation],
         store,
       }),
       execution,
@@ -698,10 +709,10 @@ describe('what a worker definition must provide', () => {
   const store = () => InMemory.layer()
 
   const Plain = Task.make('neem.plain', io)
-  const PlainLive = Plain.implement((text) => Effect.succeed(text))
+  const PlainImplementation = Plain.implement((text) => Effect.succeed(text))
   // Starting a run from a handler takes the store the worker already has.
   const Chained = Task.make('neem.chained', io)
-  const ChainedLive = Chained.implement((text) =>
+  const ChainedImplementation = Chained.implement((text) =>
     Effect.as(Client.start(Plain, text), text),
   )
   const Mailed = StaticWorkflow.make(
@@ -717,19 +728,19 @@ describe('what a worker definition must provide', () => {
       return yield* w.send({ input: w.input })
     },
   )
-  const MailedLive = Mailed.implement({
+  const MailedImplementation = Mailed.implement({
     send: (to) => Effect.flatMap(Mailer, (mailer) => mailer.send(to)),
   })
   const billingAndMail = {
     workflows: [...billing.workflows, Mailed],
-    implementations: [...billing.implementations, MailedLive],
+    implementations: [...billing.implementations, MailedImplementation],
   }
-  const mail = { workflows: [Mailed], implementations: [MailedLive] }
+  const mail = { workflows: [Mailed], implementations: [MailedImplementation] }
 
   it('is the services of every handler it serves, an activity`s among them', () => {
     defineWorkflowsWorker({
       tasks: [Plain, Chained],
-      implementations: [PlainLive, ChainedLive],
+      implementations: [PlainImplementation, ChainedImplementation],
       store,
     })
     defineWorkflowsWorker({ ...billing, store, layer: () => payments })
@@ -778,17 +789,20 @@ describe('what a worker definition must provide', () => {
       layer: () => billed,
     })
     // @ts-expect-error A worker is nothing without a store.
-    defineWorkflowsWorker({ tasks: [Plain], implementations: [PlainLive] })
+    defineWorkflowsWorker({
+      tasks: [Plain],
+      implementations: [PlainImplementation],
+    })
 
     // A handler's scope is its attempt's, which the worker gives it: a
     // handler that acquires a resource asks no layer for one.
     const Scoped = Task.make('neem.scoped', io)
-    const ScopedLive = Scoped.implement((text) =>
+    const ScopedImplementation = Scoped.implement((text) =>
       Effect.acquireRelease(Effect.succeed(text), () => Effect.void),
     )
     defineWorkflowsWorker({
       tasks: [Scoped],
-      implementations: [ScopedLive],
+      implementations: [ScopedImplementation],
       store,
     })
   })

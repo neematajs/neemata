@@ -12,7 +12,7 @@ import {
   Pack,
   record,
   recovery,
-  recoveryLive,
+  recoveryImplementations,
   revisionPools,
   Stamp,
 } from '../app.ts'
@@ -21,7 +21,7 @@ import { storeLayer } from '../store.ts'
 /** Every implementation a deployment may serve: `layer` provides theirs. */
 type Deployed =
   | (typeof OrderImplementations)[number]
-  | (typeof recoveryLive)[number]
+  | (typeof recoveryImplementations)[number]
   | ReturnType<typeof generation>['implementations'][number]
 
 /**
@@ -44,7 +44,11 @@ const sets = process.env.WORKFLOWS_DEPLOYED!.split(',').map(
       }
     }
     if (name === 'recovery') {
-      return { workflows: [], tasks: recovery, implementations: recoveryLive }
+      return {
+        workflows: [],
+        tasks: recovery,
+        implementations: recoveryImplementations,
+      }
     }
     return generation(name, revisionPools[name]!)
   },

@@ -15,7 +15,7 @@ const Publish = Task.make('visibility.publish', {
   retry: { attempts: 2 },
 })
 
-const PublishLive = Publish.implement((step) =>
+const PublishImplementation = Publish.implement((step) =>
   Effect.succeed(`published ${step}`),
 )
 
@@ -30,7 +30,7 @@ const Review = DynamicWorkflow.make('visibility.review', {
   inputs: { verdict: Verdict },
 })
 
-const ReviewLive = Review.implement((_, d) =>
+const ReviewImplementation = Review.implement((_, d) =>
   Effect.gen(function* () {
     yield* d.publish('a', { name: 'publish:a' })
     yield* d.input('verdict', 'a')
@@ -41,7 +41,7 @@ const ReviewLive = Review.implement((_, d) =>
 
 const reviews = {
   workflows: [Review],
-  implementations: [ReviewLive, PublishLive],
+  implementations: [ReviewImplementation, PublishImplementation],
 }
 
 /**
@@ -55,7 +55,7 @@ function blocking(prefix: string) {
     input: Schema.Void,
     output: Schema.Void,
   })
-  const FailingLive = Failing.implement(() =>
+  const FailingImplementation = Failing.implement(() =>
     Effect.fail(new Error('provider down')),
   )
   const Child = DynamicWorkflow.make(`${prefix}.child`, {
@@ -65,7 +65,7 @@ function blocking(prefix: string) {
     output: Schema.Void,
     uses: { call: Failing },
   })
-  const ChildLive = Child.implement((_, d) => d.call(undefined))
+  const ChildImplementation = Child.implement((_, d) => d.call(undefined))
   const Parent = DynamicWorkflow.make(`${prefix}.parent`, {
     revision: 'v1',
     pool: 'default',
@@ -73,7 +73,7 @@ function blocking(prefix: string) {
     output: Schema.Void,
     uses: { call: Failing, child: Child },
   })
-  const ParentLive = Parent.implement((_, d) =>
+  const ParentImplementation = Parent.implement((_, d) =>
     Effect.asVoid(
       Effect.all([d.call(undefined), d.child(undefined)], {
         concurrency: 'unbounded',
@@ -84,7 +84,11 @@ function blocking(prefix: string) {
     Parent,
     served: {
       workflows: [Parent],
-      implementations: [ParentLive, ChildLive, FailingLive],
+      implementations: [
+        ParentImplementation,
+        ChildImplementation,
+        FailingImplementation,
+      ],
     },
   }
 }
@@ -197,7 +201,7 @@ describe('a view of a durable run', () => {
         yield* coordinate({ workflows: [Mismatch], implementations: [Before] })
         yield* serve({
           workflows: [Mismatch],
-          implementations: [After, PublishLive],
+          implementations: [After, PublishImplementation],
         })
         const { blockers } = (yield* view(run.id))!
         expect(blockers).toMatchObject([

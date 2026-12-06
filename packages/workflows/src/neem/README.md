@@ -37,7 +37,7 @@ export default defineWorkflowsWorker({
   // The roots; every child workflow and task they start is served with them.
   workflows: [Billing],
   // What their contracts' `.implement` returned.
-  implementations: BillingLive,
+  implementations: BillingImplementations,
   schedules: [NightlyBilling],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
   layer: (ctx) => Layer.succeed(Payments, payments(ctx.logger)),

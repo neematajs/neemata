@@ -90,7 +90,7 @@ export const recovery = (['timed', 'sibling'] as const).map((name) =>
   }),
 )
 
-export const recoveryLive = recovery.map((task) => {
+export const recoveryImplementations = recovery.map((task) => {
   const name = task.name.slice('it.recovery.'.length)
   return task.implement((input) =>
     Effect.gen(function* () {
@@ -121,7 +121,7 @@ export const Stamp = Task.make('it.stamp', {
   output: Schema.String,
 })
 
-export const StampLive = Stamp.implement(({ key, hold }, attempt) =>
+export const StampImplementation = Stamp.implement(({ key, hold }, attempt) =>
   Effect.gen(function* () {
     if (hold) yield* gate(`${key}.task`)
     yield* record('ran', { step: key, work: attempt.idempotencyKey })
@@ -147,7 +147,7 @@ export const Pack = StaticWorkflow.make(
   },
 )
 
-export const PackLive = Pack.implement({
+export const PackImplementation = Pack.implement({
   box: ({ order, item }, attempt) =>
     Effect.as(
       record('ran', {
@@ -257,7 +257,7 @@ export const Order = StaticWorkflow.make(
   },
 )
 
-export const OrderLive = Order.implement({
+export const OrderImplementation = Order.implement({
   prepare: ({ id, items, hold }, attempt) =>
     Effect.gen(function* () {
       if (hold === 'activity') yield* gate(`${id}.activity`)
@@ -280,7 +280,11 @@ export const OrderLive = Order.implement({
 })
 
 /** Every implementation a deployment of `Order` needs. */
-export const OrderImplementations = [OrderLive, PackLive, StampLive] as const
+export const OrderImplementations = [
+  OrderImplementation,
+  PackImplementation,
+  StampImplementation,
+] as const
 
 /** What a run of `Order` ends with. */
 export const orderOutput = ({ id, items, express }: OrderInput) => ({
@@ -324,7 +328,7 @@ export const Tick = StaticWorkflow.make(
   },
 )
 
-export const TickLive = Tick.implement({
+export const TickImplementation = Tick.implement({
   tick: (text, attempt) =>
     Effect.as(record('ticked', { runId: attempt.runId }), text),
 })
@@ -381,7 +385,7 @@ export function generation(
     input: text,
     output: text,
   })
-  const WorkLive = Work.implement((input) => stamp('task', input))
+  const WorkImplementation = Work.implement((input) => stamp('task', input))
 
   const Child = StaticWorkflow.make(
     'it.rev.child',
@@ -396,7 +400,9 @@ export function generation(
       return yield* w.step({ input: w.input })
     },
   )
-  const ChildLive = Child.implement({ step: (input) => stamp('child', input) })
+  const ChildImplementation = Child.implement({
+    step: (input) => stamp('child', input),
+  })
 
   // Reshaped, the first step is another one: the graph changes, not the code.
   const first = reshaped ? 'renamed' : 'first'
@@ -417,7 +423,7 @@ export function generation(
       return Effect.all([one, work, sub])
     },
   )
-  const ParentLive = Parent.implement({
+  const ParentImplementation = Parent.implement({
     [first]: (input: string) =>
       Effect.gen(function* () {
         if (input.startsWith('hang')) yield* gate(`${input}.${revision}`)
@@ -431,12 +437,16 @@ export function generation(
     Parent,
     Child,
     Work,
-    ParentLive,
-    ChildLive,
-    WorkLive,
+    ParentImplementation,
+    ChildImplementation,
+    WorkImplementation,
     workflows: [Parent, Child],
     tasks: [Work],
-    implementations: [ParentLive, ChildLive, WorkLive],
+    implementations: [
+      ParentImplementation,
+      ChildImplementation,
+      WorkImplementation,
+    ],
   }
 }
 

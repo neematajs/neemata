@@ -80,8 +80,10 @@ const Welcome = StaticWorkflow.make(
 )
 
 // The handlers, apart from the contracts: only workers import these.
-const GreetLive = Greet.implement((name) => Effect.succeed(`Hello, ${name}`))
-const WelcomeLive = Welcome.implement({
+const GreetImplementation = Greet.implement((name) =>
+  Effect.succeed(`Hello, ${name}`),
+)
+const WelcomeImplementation = Welcome.implement({
   measure: (text) => Effect.succeed(text.length),
 })
 
@@ -90,7 +92,7 @@ const quickstart = Effect.gen(function* () {
   yield* Effect.forkScoped(
     Worker.serve({
       workflows: [Welcome],
-      implementations: [WelcomeLive, GreetLive],
+      implementations: [WelcomeImplementation, GreetImplementation],
     }),
   )
   // Starts a run and waits for its output.
@@ -163,7 +165,7 @@ const Charge = Task.make('charge', {
   },
 })
 
-const ChargeLive = Charge.implement((order, attempt) =>
+const ChargeImplementation = Charge.implement((order, attempt) =>
   Effect.gen(function* () {
     const gateway = yield* Gateway
     // The same key for every attempt of this work, so the gateway charges
@@ -315,14 +317,14 @@ export const Billing = StaticWorkflow.make(
 )
 
 // Billing has no activities: its tasks are what has handlers.
-export const ChargeCardLive = ChargeCard.implement((invoice) =>
+export const ChargeCardImplementation = ChargeCard.implement((invoice) =>
   Effect.gen(function* () {
     const payments = yield* Payments
     const paidBy = yield* payments.charge(invoice.id, invoice.cents)
     return { id: invoice.id, paidBy }
   }),
 )
-// ...CreateInvoiceLive, RequestApprovalLive and RecordPaymentLive alike.
+// ...CreateInvoiceImplementation, RequestApprovalImplementation and RecordPaymentImplementation alike.
 ```
 
 This is [`tests/fixtures/billing.ts`](./tests/fixtures/billing.ts);
@@ -434,7 +436,7 @@ export const Fulfillment = StaticWorkflow.make(
   },
 )
 
-export const FulfillmentLive = Fulfillment.implement({
+export const FulfillmentImplementation = Fulfillment.implement({
   units: (lines) =>
     Effect.succeed(lines.reduce((sum, line) => sum + line.quantity, 0)),
   gift: (order) => Effect.succeed(`gift receipt for ${order}`),
@@ -571,7 +573,7 @@ const Document = DynamicWorkflow.make('docs.document', {
   },
 })
 
-const DocumentLive = Document.implement(
+const DocumentImplementation = Document.implement(
   { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
   Document.body(function* ({ sections }, d) {
     const drafts: string[] = []
@@ -587,7 +589,7 @@ const DocumentLive = Document.implement(
   }),
 )
 
-const DraftSectionLive = DraftSection.implement(({ id, hard }) =>
+const DraftSectionImplementation = DraftSection.implement(({ id, hard }) =>
   Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 )
 ```
@@ -678,7 +680,7 @@ const Review = DynamicWorkflow.make('docs.review', {
   unique: { key: ({ id }) => ['review', id], behavior: 'join' },
 })
 
-const ReviewLive = Review.implement(({ sections }, d) =>
+const ReviewImplementation = Review.implement(({ sections }, d) =>
   Effect.forEach(sections, (section) =>
     Effect.gen(function* () {
       // Opened together: a verdict sent as soon as the section is out
@@ -869,7 +871,7 @@ const Reply = Task.make('reply', {
   timeout: '2m',
 })
 
-const ReplyLive = Reply.implement((prompt, attempt) =>
+const ReplyImplementation = Reply.implement((prompt, attempt) =>
   Effect.flatMap(Replies, (replies) =>
     replies.write(attempt.idempotencyKey, prompt).pipe(
       Effect.onInterrupt(() =>
@@ -1298,7 +1300,7 @@ const NightlyBilling = schedule({
 })
 
 // The roots, and an implementation of everything they can start.
-const served = { workflows: [Billing], implementations: BillingLive }
+const served = { workflows: [Billing], implementations: BillingImplementations }
 
 // Throws unless every contract a root can start has an implementation, once,
 // and every pool a contract names is one of these.
@@ -1333,7 +1335,7 @@ const workers = Effect.all(
 )
 ```
 
-`BillingLive` is the list of the four tasks' implementations, as
+`BillingImplementations` is the list of the four tasks' implementations, as
 [`tests/fixtures/billing.ts`](./tests/fixtures/billing.ts) exports it.
 `workers` is an `Effect<void, CleanupTimeout | DefinitionConflict |
 StorageError, Store>`: provide a store layer and run it. Each worker can as
@@ -1953,7 +1955,7 @@ import { defineWorkflowsWorker } from '@nmtjs/workflows/neem/worker'
 
 export default defineWorkflowsWorker({
   workflows: [Billing],
-  implementations: BillingLive,
+  implementations: BillingImplementations,
   schedules: [NightlyBilling],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
   layer: (ctx) => Layer.succeed(Payments, payments(ctx.logger)),

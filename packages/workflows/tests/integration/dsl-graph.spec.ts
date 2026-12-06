@@ -86,8 +86,8 @@ function declare(revision?: string, labels: Labels = {}) {
     task: embed,
     child,
     parent,
-    taskLive: embed.implement(handler),
-    parentLive: parent.implement({ load: handler, inline: handler }),
+    taskImplementation: embed.implement(handler),
+    parentImplementation: parent.implement({ load: handler, inline: handler }),
   }
 }
 
@@ -513,7 +513,7 @@ describe('revisions', () => {
       name: 'graph.parent',
       revision: 'v1',
     })
-    expect(programOf(pinned.parentLive)).toMatchObject({
+    expect(programOf(pinned.parentImplementation)).toMatchObject({
       name: 'graph.parent',
       revision: 'v1',
       steps: [
@@ -529,13 +529,13 @@ describe('revisions', () => {
         { target: { workflow: { name: 'graph.child', revision: 'v1' } } },
       ],
     })
-    expect(programOf(pinned.taskLive)).toMatchObject({
+    expect(programOf(pinned.taskImplementation)).toMatchObject({
       kind: 'task',
       revision: 'v1',
     })
     // Unversioned is a lane of its own: nothing names a revision there.
-    expect(programOf(loose.parentLive)).not.toHaveProperty('revision')
-    expect(programOf(loose.taskLive)).not.toHaveProperty('revision')
+    expect(programOf(loose.parentImplementation)).not.toHaveProperty('revision')
+    expect(programOf(loose.taskImplementation)).not.toHaveProperty('revision')
   })
 
   it('refuse a versioned workflow that references an unversioned target', () => {

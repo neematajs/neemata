@@ -22,7 +22,7 @@ export const Shout = Task.make('neem.shout', {
   output: Step,
 })
 
-export const ShoutLive = Shout.implement((text) =>
+export const ShoutImplementation = Shout.implement((text) =>
   Effect.as(Effect.logInfo(`shouting ${text}`), {
     text: text.toUpperCase(),
     thread: threadId,
@@ -52,7 +52,7 @@ export const Greeting = StaticWorkflow.make(
   },
 )
 
-export const GreetingLive = Greeting.implement({
+export const GreetingImplementation = Greeting.implement({
   greet: (name) =>
     Effect.gen(function* () {
       const greeter = yield* Greeter
@@ -66,7 +66,9 @@ export const Unplanned = Task.make('neem.unplanned', {
   pool: 'unplanned',
 })
 
-export const UnplannedLive = Unplanned.implement((text) => Effect.succeed(text))
+export const UnplannedImplementation = Unplanned.implement((text) =>
+  Effect.succeed(text),
+)
 
 /** Implemented nowhere. */
 const Unregistered = Task.make('neem.unregistered', { ...text, pool: 'io' })

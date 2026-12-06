@@ -46,7 +46,7 @@ for (const target of targets) {
             pool: 'p',
             retry: { attempts: 2 },
           })
-          const ItemLive = Item.implement((item) =>
+          const ItemImplementation = Item.implement((item) =>
             Effect.gen(function* () {
               yield* call(`item ${item}`)
               if (broken && item === 'b') {
@@ -85,14 +85,14 @@ for (const target of targets) {
               })
             },
           )
-          const FlowLive = Flow.implement({
+          const FlowImplementation = Flow.implement({
             prepare: (items) => Effect.as(call('prepare'), items.length),
             finish: (summary) => Effect.as(call('finish'), summary),
           })
           const served = {
             workflows: [Flow],
             tasks: [Item],
-            implementations: [FlowLive, ItemLive],
+            implementations: [FlowImplementation, ItemImplementation],
           }
           yield* serve(
             Worker.coordinator({
@@ -176,7 +176,7 @@ for (const target of targets) {
               return yield* w.work({ input: w.input })
             },
           )
-          const ChildLive = Child.implement({
+          const ChildImplementation = Child.implement({
             work: (input) =>
               Effect.as(
                 slow ? Effect.sleep('2 seconds') : Effect.void,
@@ -194,7 +194,7 @@ for (const target of targets) {
           )
           const served = {
             workflows: [Limited, Child],
-            implementations: [ChildLive],
+            implementations: [ChildImplementation],
           }
           yield* serve(
             Worker.coordinator({

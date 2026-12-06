@@ -33,7 +33,7 @@ const Greet = Task.make('contracts.greet', {
   idempotency: (name) => ['greet', name],
 })
 
-const GreetLive = Greet.implement((name) =>
+const GreetImplementation = Greet.implement((name) =>
   Effect.map(Greeter, (greeter) => greeter.greet(name)),
 )
 
@@ -69,7 +69,7 @@ Welcome.body(function* () {
   return []
 })
 
-const WelcomeLive = Welcome.implement(
+const WelcomeImplementation = Welcome.implement(
   Welcome.of({ measure: (text) => Effect.succeed(text.length) }),
   welcomeBody,
 )
@@ -111,7 +111,7 @@ const Fanout = StaticWorkflow.make(
   },
 )
 
-const FanoutLive = Fanout.implement({
+const FanoutImplementation = Fanout.implement({
   pick: (names) => Effect.succeed(names[0] ?? ''),
 })
 
@@ -152,23 +152,23 @@ describe('contracts', () => {
   it('carries what handlers require to the worker that runs them', () => {
     const served = Worker.serve({
       workflows: [Welcome],
-      implementations: [WelcomeLive, GreetLive],
+      implementations: [WelcomeImplementation, GreetImplementation],
     })
     expectTypeOf<Requires<typeof served>>().toEqualTypeOf<Store | Greeter>()
 
     const billing = Worker.execution({
       tasks: [Greet],
-      implementations: [GreetLive],
+      implementations: [GreetImplementation],
       pool: 'other',
     })
     // A pool none of its contracts names runs none of their handlers.
     expectTypeOf<Requires<typeof billing>>().toEqualTypeOf<Store>()
 
     // @ts-expect-error: an annotation may not drop a handler's service.
-    const dropped: Implementation<typeof Greet, never> = GreetLive
+    const dropped: Implementation<typeof Greet, never> = GreetImplementation
     void dropped
     // Nor by way of the type that erases them.
-    const erased: AnyImplementation = GreetLive
+    const erased: AnyImplementation = GreetImplementation
     // @ts-expect-error: what is erased is not known to be nothing.
     const none: Implementation<typeof Greet, never> = erased
     void none
@@ -176,17 +176,28 @@ describe('contracts', () => {
 
   it('refuses a deployment without an implementation', () => {
     expect(() =>
-      Worker.verify({ workflows: [Welcome], implementations: [WelcomeLive] }),
+      Worker.verify({
+        workflows: [Welcome],
+        implementations: [WelcomeImplementation],
+      }),
     ).toThrow(/contracts\.greet@v1\]\] have no implementation/)
     expect(() =>
       Worker.verify({
         workflows: [Welcome],
-        implementations: [WelcomeLive, GreetLive, GreetLive],
+        implementations: [
+          WelcomeImplementation,
+          GreetImplementation,
+          GreetImplementation,
+        ],
       }),
     ).toThrow(/more than once/)
     Worker.verify({
       workflows: [Welcome, Fanout],
-      implementations: [WelcomeLive, GreetLive, FanoutLive],
+      implementations: [
+        WelcomeImplementation,
+        GreetImplementation,
+        FanoutImplementation,
+      ],
     })
   })
 
@@ -208,7 +219,7 @@ describe('contracts', () => {
         yield* Welcome.send(run.id, 'go', 'now', true)
         yield* serve({
           workflows: [Welcome],
-          implementations: [WelcomeLive, GreetLive],
+          implementations: [WelcomeImplementation, GreetImplementation],
         })
         const done = yield* Welcome.get(run.id)
         expect(done?.status).toBe('completed')
@@ -229,7 +240,7 @@ describe('contracts', () => {
         const run = yield* Fanout.start({ names: ['Ada', 'Bob'] })
         yield* serve({
           workflows: [Fanout],
-          implementations: [FanoutLive, GreetLive],
+          implementations: [FanoutImplementation, GreetImplementation],
         })
         const done = yield* Fanout.get(run.id)
         expect(done?.output).toEqual({

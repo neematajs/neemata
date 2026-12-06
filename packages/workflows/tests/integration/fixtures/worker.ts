@@ -18,7 +18,7 @@ import {
   revisionPools,
   Stamp,
   Tick,
-  TickLive,
+  TickImplementation,
 } from './app.ts'
 import { storeLayer } from './store.ts'
 
@@ -76,7 +76,11 @@ const sets = config.served.map((name): Served => {
     }
   }
   if (name === 'tick') {
-    return { workflows: [Tick], tasks: [], implementations: [TickLive] }
+    return {
+      workflows: [Tick],
+      tasks: [],
+      implementations: [TickImplementation],
+    }
   }
   const [revision, shape] = name.split(':') as [string, string | undefined]
   return generation(revision, revisionPools[revision]!, {

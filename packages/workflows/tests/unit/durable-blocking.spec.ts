@@ -25,7 +25,7 @@ function provider() {
     input: Schema.String,
     output: Schema.String,
   })
-  const CallLive = Call.implement((subject, attempt) =>
+  const CallImplementation = Call.implement((subject, attempt) =>
     Effect.suspend(() => {
       state.keys.push(attempt.idempotencyKey)
       return state.healthy
@@ -33,7 +33,7 @@ function provider() {
         : Effect.fail(new Error('provider down'))
     }),
   )
-  return { state, Call, CallLive }
+  return { state, Call, CallImplementation }
 }
 
 const Echo = Task.make('blocking.echo', {
@@ -43,11 +43,11 @@ const Echo = Task.make('blocking.echo', {
   output: Schema.String,
 })
 
-const EchoLive = Echo.implement((text) => Effect.succeed(text))
+const EchoImplementation = Echo.implement((text) => Effect.succeed(text))
 
 describe('blocking durable runs', () => {
   it.effect('blocks on failed work, goes on elsewhere, and resumes it', () => {
-    const { state, Call, CallLive } = provider()
+    const { state, Call, CallImplementation } = provider()
     const Flow = DynamicWorkflow.make('blocking.flow', {
       revision: 'v1',
       pool: 'default',
@@ -55,7 +55,7 @@ describe('blocking durable runs', () => {
       output: Schema.Array(Schema.String),
       uses: { call: Call, echo: Echo },
     })
-    const FlowLive = Flow.implement((_, d) =>
+    const FlowImplementation = Flow.implement((_, d) =>
       Effect.all(
         [
           // The default `block`: the catch below never sees the failure.
@@ -73,7 +73,11 @@ describe('blocking durable runs', () => {
     )
     const served = {
       workflows: [Flow],
-      implementations: [FlowLive, CallLive, EchoLive],
+      implementations: [
+        FlowImplementation,
+        CallImplementation,
+        EchoImplementation,
+      ],
     }
     const { provide } = deployment()
     return provide(
@@ -113,7 +117,7 @@ describe('blocking durable runs', () => {
   })
 
   it.effect('gives the failure to a body that handles it', () => {
-    const { Call, CallLive } = provider()
+    const { Call, CallImplementation } = provider()
     const Handled = DynamicWorkflow.make('blocking.handled', {
       revision: 'v1',
       pool: 'default',
@@ -121,7 +125,7 @@ describe('blocking durable runs', () => {
       output: Schema.String,
       uses: { call: Call },
     })
-    const HandledLive = Handled.implement((_, d) =>
+    const HandledImplementation = Handled.implement((_, d) =>
       d
         .call('a', { onFailure: 'fail' })
         .pipe(
@@ -136,7 +140,7 @@ describe('blocking durable runs', () => {
       uses: { call: Call },
       onFailure: 'fail',
     })
-    const FailingLive = Failing.implement((_, d) => d.call('a'))
+    const FailingImplementation = Failing.implement((_, d) => d.call('a'))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -144,7 +148,11 @@ describe('blocking durable runs', () => {
         const failing = yield* Client.start(Failing, undefined)
         yield* serve({
           workflows: [Handled, Failing],
-          implementations: [HandledLive, FailingLive, CallLive],
+          implementations: [
+            HandledImplementation,
+            FailingImplementation,
+            CallImplementation,
+          ],
         })
         expect((yield* records(handled.id)).run.output).toBe('caught')
         expect((yield* records(failing.id)).run.status).toBe('failed')
@@ -161,7 +169,7 @@ describe('blocking durable runs', () => {
         input: Schema.Void,
         output: Schema.Void,
       })
-      const ChildLive = Child.implement(() =>
+      const ChildImplementation = Child.implement(() =>
         Effect.fail(new Error('child decided')),
       )
       const Parent = DynamicWorkflow.make('blocking.parent', {
@@ -171,7 +179,7 @@ describe('blocking durable runs', () => {
         output: Schema.String,
         uses: { child: Child },
       })
-      const ParentLive = Parent.implement((_, d) =>
+      const ParentImplementation = Parent.implement((_, d) =>
         Effect.gen(function* () {
           // Its default: the failure reaches the body.
           const caught = yield* d.child(undefined).pipe(
@@ -188,7 +196,7 @@ describe('blocking durable runs', () => {
           const run = yield* Client.start(Parent, undefined)
           yield* serve({
             workflows: [Parent],
-            implementations: [ParentLive, ChildLive],
+            implementations: [ParentImplementation, ChildImplementation],
           })
           const { run: done } = yield* records(run.id)
           expect(done.status).toBe('failed')
@@ -201,7 +209,7 @@ describe('blocking durable runs', () => {
   )
 
   it.effect('resumes a failed static child workflow as itself', () => {
-    const { state, Call, CallLive } = provider()
+    const { state, Call, CallImplementation } = provider()
     const Static = StaticWorkflow.make(
       'blocking.static',
       {
@@ -222,10 +230,10 @@ describe('blocking durable runs', () => {
       output: Schema.String,
       uses: { child: Static },
     })
-    const ParentLive = Parent.implement((_, d) => d.child('x'))
+    const ParentImplementation = Parent.implement((_, d) => d.child('x'))
     const served = {
       workflows: [Parent],
-      implementations: [ParentLive, CallLive],
+      implementations: [ParentImplementation, CallImplementation],
     }
     const { provide } = deployment()
     return provide(
@@ -242,7 +250,7 @@ describe('blocking durable runs', () => {
   })
 
   it.effect('refuses a resume decided on another view of the run', () => {
-    const { state, Call, CallLive } = provider()
+    const { state, Call, CallImplementation } = provider()
     const Two = DynamicWorkflow.make('blocking.two', {
       revision: 'v1',
       pool: 'default',
@@ -250,14 +258,17 @@ describe('blocking durable runs', () => {
       output: Schema.Void,
       uses: { call: Call },
     })
-    const TwoLive = Two.implement((_, d) =>
+    const TwoImplementation = Two.implement((_, d) =>
       Effect.asVoid(
         Effect.all([d.call('a', { name: 'a' }), d.call('b', { name: 'b' })], {
           concurrency: 'unbounded',
         }),
       ),
     )
-    const served = { workflows: [Two], implementations: [TwoLive, CallLive] }
+    const served = {
+      workflows: [Two],
+      implementations: [TwoImplementation, CallImplementation],
+    }
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -307,7 +318,7 @@ describe('blocking durable runs', () => {
       const Broken = Mismatch.implement((_, d) => d.echo('new'))
       const deployed = (body: typeof Before) => ({
         workflows: [Mismatch],
-        implementations: [body, EchoLive],
+        implementations: [body, EchoImplementation],
       })
       const { provide } = deployment()
       return provide(
@@ -341,7 +352,7 @@ describe('blocking durable runs', () => {
   )
 
   it.effect('is cancelled while blocked', () => {
-    const { Call, CallLive } = provider()
+    const { Call, CallImplementation } = provider()
     const Stuck = DynamicWorkflow.make('blocking.cancel', {
       revision: 'v1',
       pool: 'default',
@@ -349,10 +360,10 @@ describe('blocking durable runs', () => {
       output: Schema.String,
       uses: { call: Call },
     })
-    const StuckLive = Stuck.implement((_, d) => d.call('a'))
+    const StuckImplementation = Stuck.implement((_, d) => d.call('a'))
     const served = {
       workflows: [Stuck],
-      implementations: [StuckLive, CallLive],
+      implementations: [StuckImplementation, CallImplementation],
     }
     const { provide } = deployment()
     return provide(
@@ -368,7 +379,7 @@ describe('blocking durable runs', () => {
   })
 
   it.effect('times out a blocked run', () => {
-    const { Call, CallLive } = provider()
+    const { Call, CallImplementation } = provider()
     const Deadline = DynamicWorkflow.make('blocking.deadline', {
       revision: 'v1',
       pool: 'default',
@@ -377,10 +388,10 @@ describe('blocking durable runs', () => {
       uses: { call: Call },
       timeout: '2m',
     })
-    const DeadlineLive = Deadline.implement((_, d) => d.call('a'))
+    const DeadlineImplementation = Deadline.implement((_, d) => d.call('a'))
     const served = {
       workflows: [Deadline],
-      implementations: [DeadlineLive, CallLive],
+      implementations: [DeadlineImplementation, CallImplementation],
     }
     const { provide } = deployment()
     return provide(
@@ -397,7 +408,7 @@ describe('blocking durable runs', () => {
   })
 
   it.effect('lets go of a block the body no longer waits on', () => {
-    const { Call, CallLive } = provider()
+    const { Call, CallImplementation } = provider()
     const Fallback = DynamicWorkflow.make('blocking.fallback', {
       revision: 'v1',
       pool: 'default',
@@ -406,7 +417,7 @@ describe('blocking durable runs', () => {
       uses: { call: Call },
       inputs: { override: Schema.String, next: Schema.String },
     })
-    const FallbackLive = Fallback.implement((_, d) =>
+    const FallbackImplementation = Fallback.implement((_, d) =>
       Effect.gen(function* () {
         // Whichever comes first: the work, or an answer given by hand.
         const first = yield* Effect.raceFirst(
@@ -419,7 +430,7 @@ describe('blocking durable runs', () => {
     )
     const served = {
       workflows: [Fallback],
-      implementations: [FallbackLive, CallLive],
+      implementations: [FallbackImplementation, CallImplementation],
     }
     const { provide } = deployment()
     return provide(
@@ -461,7 +472,7 @@ describe('blocking durable runs', () => {
         return yield* w.hang({ input: w.input })
       },
     )
-    const StuckLive = Stuck.implement({
+    const StuckImplementation = Stuck.implement({
       // Slow to stop: its cleanup outlasts the run it was for.
       hang: () =>
         Effect.onInterrupt(Effect.never, () =>
@@ -475,7 +486,7 @@ describe('blocking durable runs', () => {
       output: Schema.Void,
       uses: { child: Stuck },
     })
-    const ParentLive = Parent.implement((_, d) => d.child(undefined))
+    const ParentImplementation = Parent.implement((_, d) => d.child(undefined))
     const { provide } = deployment()
     return provide(
       Effect.scoped(
@@ -483,7 +494,7 @@ describe('blocking durable runs', () => {
           const started = yield* Client.start(Parent, undefined)
           const served = {
             workflows: [Parent],
-            implementations: [ParentLive, StuckLive],
+            implementations: [ParentImplementation, StuckImplementation],
           }
           yield* Effect.forkScoped(
             Worker.coordinator({ ...served, pollMs: 1_000 }),

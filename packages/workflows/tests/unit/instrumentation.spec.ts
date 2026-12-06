@@ -60,7 +60,7 @@ describe('headers', () => {
 
   it.effect('are given to the runs a run starts', () => {
     const Echo = Task.make('echo', io)
-    const EchoLive = Echo.implement(Effect.succeed)
+    const EchoImplementation = Echo.implement(Effect.succeed)
     const Flow = StaticWorkflow.make(
       'flow',
       { ...io, uses: { echo: Echo } },
@@ -73,7 +73,10 @@ describe('headers', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Flow, 'a', { headers: TRACE })
-        yield* serve({ workflows: [Flow], implementations: [EchoLive] })
+        yield* serve({
+          workflows: [Flow],
+          implementations: [EchoImplementation],
+        })
 
         const records = yield* Client.get(run.id)
         expect(records!.run.status).toBe('completed')
@@ -116,13 +119,13 @@ describe('headers', () => {
 describe('instrumentation', () => {
   it.effect('gives a restarted run the headers of its own start', () => {
     const Echo = Task.make('echo', io)
-    const EchoLive = Echo.implement(Effect.succeed)
+    const EchoImplementation = Echo.implement(Effect.succeed)
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Echo, 'a', { headers: TRACE })
-        yield* serve({ tasks: [Echo], implementations: [EchoLive] })
+        yield* serve({ tasks: [Echo], implementations: [EchoImplementation] })
         const restarted = yield* Client.restart(run.id, { definitions: [Echo] })
 
         expect((yield* Client.get(restarted.id))!.run.headers).toStrictEqual({
@@ -188,7 +191,7 @@ describe('instrumentation', () => {
     () => {
       const seen: { attempt: AttemptInfo; span: string }[] = []
       const Echo = Task.make('echo', io)
-      const EchoLive = Echo.implement((input, attempt) =>
+      const EchoImplementation = Echo.implement((input, attempt) =>
         Effect.gen(function* () {
           const span = yield* Effect.currentSpan
           seen.push({ attempt, span: span.name })
@@ -203,7 +206,7 @@ describe('instrumentation', () => {
             headers: TRACE,
             startAt: 5_000,
           })
-          yield* serve({ tasks: [Echo], implementations: [EchoLive] })
+          yield* serve({ tasks: [Echo], implementations: [EchoImplementation] })
 
           expect((yield* Client.get(run.id))!.run.status).toBe('completed')
           const [{ attempt, span }] = seen as [(typeof seen)[0]]
@@ -231,13 +234,13 @@ describe('instrumentation', () => {
 
   it.effect('fails the attempt when the handler hook throws', () => {
     const Echo = Task.make('echo', io)
-    const EchoLive = Echo.implement(Effect.succeed)
+    const EchoImplementation = Echo.implement(Effect.succeed)
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Echo, 'a')
-        yield* serve({ tasks: [Echo], implementations: [EchoLive] })
+        yield* serve({ tasks: [Echo], implementations: [EchoImplementation] })
 
         expect((yield* Client.get(run.id))!.run).toMatchObject({
           status: 'failed',
@@ -255,15 +258,17 @@ describe('instrumentation', () => {
 
   it.effect('is told how every attempt that began ended', () => {
     const Flaky = Task.make('flaky', { ...io, retry: { attempts: 2 } })
-    const FlakyLive = Flaky.implement((input, { attemptNumber }) =>
+    const FlakyImplementation = Flaky.implement((input, { attemptNumber }) =>
       attemptNumber === 1
         ? Effect.fail(new Error('once'))
         : Effect.succeed(input),
     )
     const Broken = Task.make('broken', io)
-    const BrokenLive = Broken.implement(() => Effect.fail(new Error('always')))
+    const BrokenImplementation = Broken.implement(() =>
+      Effect.fail(new Error('always')),
+    )
     const Slow = Task.make('slow', { ...io, timeout: '1s' })
-    const SlowLive = Slow.implement(() => Effect.never)
+    const SlowImplementation = Slow.implement(() => Effect.never)
     const { provide } = deployment()
     const ended: [string, number, AttemptResult][] = []
 
@@ -274,7 +279,11 @@ describe('instrumentation', () => {
         yield* Client.start(Slow, 'c')
         yield* serve({
           tasks: [Flaky, Broken, Slow],
-          implementations: [FlakyLive, BrokenLive, SlowLive],
+          implementations: [
+            FlakyImplementation,
+            BrokenImplementation,
+            SlowImplementation,
+          ],
         })
 
         const of = (name: string) =>
@@ -340,9 +349,9 @@ describe('instrumentation', () => {
       // outcome it would have settled.
       let failNext = false
       const Endless = Task.make('endless', io)
-      const EndlessLive = Endless.implement(() => Effect.never)
+      const EndlessImplementation = Endless.implement(() => Effect.never)
       const Echo = Task.make('echo', io)
-      const EchoLive = Echo.implement((input, { deliveries }) =>
+      const EchoImplementation = Echo.implement((input, { deliveries }) =>
         Effect.sync(() => {
           if (deliveries === 1) failNext = true
           return input
@@ -368,7 +377,7 @@ describe('instrumentation', () => {
           yield* execute(
             {
               tasks: [Endless, Echo],
-              implementations: [EndlessLive, EchoLive],
+              implementations: [EndlessImplementation, EchoImplementation],
             },
             5_000,
           )
@@ -393,9 +402,9 @@ describe('instrumentation', () => {
     'is told of an attempt its run stopped wanting, and changes nothing when it fails',
     () => {
       const Endless = Task.make('endless', io)
-      const EndlessLive = Endless.implement(() => Effect.never)
+      const EndlessImplementation = Endless.implement(() => Effect.never)
       const Echo = Task.make('echo', io)
-      const EchoLive = Echo.implement(Effect.succeed)
+      const EchoImplementation = Echo.implement(Effect.succeed)
       const { provide } = deployment()
       const ended: AttemptResult[] = []
 
@@ -408,7 +417,7 @@ describe('instrumentation', () => {
           )
           yield* serve({
             tasks: [Endless, Echo],
-            implementations: [EndlessLive, EchoLive],
+            implementations: [EndlessImplementation, EchoImplementation],
           })
 
           expect(ended).toStrictEqual([

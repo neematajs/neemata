@@ -9,7 +9,7 @@ import { Client, Store, Worker } from '../../src/index.ts'
 import { isTerminal } from '../../src/model.ts'
 import {
   Billing,
-  BillingLive,
+  BillingImplementations,
   ChargeCard,
   CreateInvoice,
   ManualBilling,
@@ -27,7 +27,7 @@ import {
 } from '../fixtures/fulfillment.ts'
 import {
   Approval,
-  ApprovalLive,
+  ApprovalImplementation,
   Review,
   ReviewImplementations,
 } from '../fixtures/review.ts'
@@ -58,10 +58,10 @@ const served = {
     Reserve,
   ],
   implementations: [
-    ...BillingLive,
+    ...BillingImplementations,
     ...FulfillmentImplementations,
     ...ReviewImplementations,
-    ApprovalLive,
+    ApprovalImplementation,
   ],
 }
 

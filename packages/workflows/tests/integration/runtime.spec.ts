@@ -193,7 +193,7 @@ for (const target of targets) {
                 return item.toUpperCase()
               })
             const Item = Task.make('map.item', { ...text, pool: 'p' })
-            const ItemLive = Item.implement(hold)
+            const ItemImplementation = Item.implement(hold)
             const Child = StaticWorkflow.make(
               'map.child',
               { ...text, pool: 'p', activities: { work: Activity.make(text) } },
@@ -201,7 +201,7 @@ for (const target of targets) {
                 return yield* w.work({ input: w.input })
               },
             )
-            const ChildLive = Child.implement({ work: hold })
+            const ChildImplementation = Child.implement({ work: hold })
             const options = {
               item: Schema.String,
               items: Effect.map(Effect.succeed(total), (count) =>
@@ -240,7 +240,7 @@ for (const target of targets) {
             const served = {
               workflows: [Mapped, Child],
               tasks: [Item],
-              implementations: [ChildLive, ItemLive],
+              implementations: [ChildImplementation, ItemImplementation],
             }
             // More room on the workers than the map may use.
             yield* serve(
@@ -305,7 +305,7 @@ for (const target of targets) {
             pool: 'p',
             retry: { attempts: 4, backoff: 'exponential', delay: '200ms' },
           })
-          const FlakyLive = Flaky.implement(failing(4))
+          const FlakyImplementation = Flaky.implement(failing(4))
           const Retried = StaticWorkflow.make(
             'retry.flow',
             {
@@ -324,19 +324,25 @@ for (const target of targets) {
               return yield* w.flaky({ input: steady })
             },
           )
-          const RetriedLive = Retried.implement({ steady: failing(3) })
+          const RetriedImplementation = Retried.implement({
+            steady: failing(3),
+          })
           const Hopeless = Task.make('retry.hopeless', {
             ...text,
             pool: 'p',
             retry: { attempts: 2, delay: '100ms' },
           })
-          const HopelessLive = Hopeless.implement(
+          const HopelessImplementation = Hopeless.implement(
             failing(Number.POSITIVE_INFINITY),
           )
           const served = {
             workflows: [Retried],
             tasks: [Flaky, Hopeless],
-            implementations: [RetriedLive, FlakyLive, HopelessLive],
+            implementations: [
+              RetriedImplementation,
+              FlakyImplementation,
+              HopelessImplementation,
+            ],
           }
           yield* serve(
             Worker.coordinator({
@@ -426,7 +432,7 @@ for (const target of targets) {
               return yield* w.slow({ input: w.input })
             },
           )
-          const SlowLive = Slow.implement({
+          const SlowImplementation = Slow.implement({
             slow: (input, attempt) =>
               Effect.gen(function* () {
                 // The scope of an attempt ends with it, however it ends.
@@ -442,7 +448,10 @@ for (const target of targets) {
                 )
               }),
           })
-          const slow = { workflows: [Slow], implementations: [SlowLive] }
+          const slow = {
+            workflows: [Slow],
+            implementations: [SlowImplementation],
+          }
           yield* serve(
             Worker.coordinator({ ...slow, ...fast }),
             Worker.execution({ ...slow, ...fast }),
@@ -490,7 +499,7 @@ for (const target of targets) {
               return yield* w.endless({ input: w.input })
             },
           )
-          const LimitedLive = Limited.implement({
+          const LimitedImplementation = Limited.implement({
             endless: () =>
               Effect.onInterrupt(Effect.never, () =>
                 Deferred.succeed(interrupted, undefined),
@@ -498,7 +507,7 @@ for (const target of targets) {
           })
           const limited = {
             workflows: [Limited],
-            implementations: [LimitedLive],
+            implementations: [LimitedImplementation],
           }
           yield* serve(
             Worker.coordinator({
@@ -540,7 +549,7 @@ for (const target of targets) {
             pool: 'p',
             retry: { attempts: 3 },
           })
-          const EndlessLive = Endless.implement(() => endless('task'))
+          const EndlessImplementation = Endless.implement(() => endless('task'))
           const Child = StaticWorkflow.make(
             'cancel.child',
             {
@@ -556,7 +565,9 @@ for (const target of targets) {
               return yield* w.never({ input: slow })
             },
           )
-          const ChildLive = Child.implement({ slow: () => endless('activity') })
+          const ChildImplementation = Child.implement({
+            slow: () => endless('activity'),
+          })
           const Detached = StaticWorkflow.make(
             'cancel.detached',
             { ...text, pool: 'p', activities: { work: Activity.make(text) } },
@@ -564,7 +575,7 @@ for (const target of targets) {
               return yield* w.work({ input: w.input })
             },
           )
-          const DetachedLive = Detached.implement({
+          const DetachedImplementation = Detached.implement({
             work: (input) =>
               Effect.suspend(() => {
                 started.detached += 1
@@ -596,7 +607,11 @@ for (const target of targets) {
           const served = {
             workflows: [Parent, Child, Detached],
             tasks: [Endless],
-            implementations: [ChildLive, DetachedLive, EndlessLive],
+            implementations: [
+              ChildImplementation,
+              DetachedImplementation,
+              EndlessImplementation,
+            ],
           }
           yield* serve(
             Worker.coordinator({
@@ -680,13 +695,16 @@ for (const target of targets) {
               return yield* w.block({ input: w.input })
             },
           )
-          const LeafLive = Leaf.implement({
+          const LeafImplementation = Leaf.implement({
             block: () =>
               Deferred.succeed(running, undefined).pipe(
                 Effect.andThen(Effect.never),
               ),
           })
-          const leafServed = { workflows: [Leaf], implementations: [LeafLive] }
+          const leafServed = {
+            workflows: [Leaf],
+            implementations: [LeafImplementation],
+          }
           const Mid = StaticWorkflow.make(
             'nest.mid',
             { ...text, pool: 'p', uses: { leaf: Leaf } },
@@ -762,7 +780,7 @@ for (const target of targets) {
               return yield* w.stubborn({ input: w.input })
             },
           )
-          const LateLive = Late.implement({
+          const LateImplementation = Late.implement({
             // It does not yield to interruption, and ends when it will.
             stubborn: (input) =>
               Effect.uninterruptible(
@@ -772,7 +790,10 @@ for (const target of targets) {
                 ),
               ),
           })
-          const late = { workflows: [Late], implementations: [LateLive] }
+          const late = {
+            workflows: [Late],
+            implementations: [LateImplementation],
+          }
           yield* serve(
             Worker.coordinator({ ...late, ...fast }),
             Worker.execution({
@@ -815,7 +836,7 @@ for (const target of targets) {
               return yield* w.hold({ input: w.input })
             },
           )
-          const HeldLive = Held.implement({
+          const HeldImplementation = Held.implement({
             hold: () =>
               Deferred.succeed(running, undefined).pipe(
                 Effect.andThen(Effect.never),
@@ -824,7 +845,10 @@ for (const target of targets) {
                 ),
               ),
           })
-          const held = { workflows: [Held], implementations: [HeldLive] }
+          const held = {
+            workflows: [Held],
+            implementations: [HeldImplementation],
+          }
           // A renewal every 100 seconds: only a hint explains a prompt stop.
           const leaseMs = 300_000
           yield* serve(
@@ -858,7 +882,7 @@ for (const target of targets) {
               return yield* w.long({ input: w.input })
             },
           )
-          const LongLive = Long.implement({
+          const LongImplementation = Long.implement({
             long: (input) =>
               Effect.suspend(() => {
                 calls += 1
@@ -866,7 +890,10 @@ for (const target of targets) {
                 return Effect.as(Effect.sleep(leaseMs * 3), `${input} done`)
               }),
           })
-          const long = { workflows: [Long], implementations: [LongLive] }
+          const long = {
+            workflows: [Long],
+            implementations: [LongImplementation],
+          }
           const worker = Worker.execution({ ...long, pollMs: 25, leaseMs })
           yield* serve(
             Worker.coordinator({ ...long, ...fast }),
@@ -901,12 +928,12 @@ for (const target of targets) {
               return yield* w.work({ input: w.input })
             },
           )
-          const OnceLive = Once.implement({
+          const OnceImplementation = Once.implement({
             work: (input) => Effect.sync(() => `${input} ${++calls}`),
           })
           const worker = {
             workflows: [Once],
-            implementations: [OnceLive],
+            implementations: [OnceImplementation],
             pollMs: 25,
             concurrency: 2,
           }
@@ -944,7 +971,7 @@ for (const target of targets) {
         Effect.gen(function* () {
           let ranAt: number | undefined
           const Delayed = Task.make('delayed.task', { ...text, pool: 'p' })
-          const DelayedLive = Delayed.implement((input) =>
+          const DelayedImplementation = Delayed.implement((input) =>
             Effect.sync(() => {
               ranAt = Date.now()
               return input
@@ -953,7 +980,7 @@ for (const target of targets) {
           yield* serve(
             Worker.execution({
               tasks: [Delayed],
-              implementations: [DelayedLive],
+              implementations: [DelayedImplementation],
               ...fast,
             }),
           )

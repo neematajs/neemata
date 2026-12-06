@@ -60,7 +60,7 @@ function declare(builders: { readonly throwing?: boolean } = {}) {
   } as const
 
   const Pay = Task.make('pay', { ...io, ...start })
-  const PayLive = Pay.implement(pay)
+  const PayImplementation = Pay.implement(pay)
   const Checkout = StaticWorkflow.make(
     'checkout',
     {
@@ -72,7 +72,7 @@ function declare(builders: { readonly throwing?: boolean } = {}) {
       return yield* w.pay({ input: w.input })
     },
   )
-  const CheckoutLive = Checkout.implement({ pay })
+  const CheckoutImplementation = Checkout.implement({ pay })
   const Plain = StaticWorkflow.make(
     'plain',
     { ...io, uses: { pay: Pay } },
@@ -81,7 +81,7 @@ function declare(builders: { readonly throwing?: boolean } = {}) {
     },
   )
 
-  return { Pay, PayLive, Checkout, CheckoutLive, Plain }
+  return { Pay, PayImplementation, Checkout, CheckoutImplementation, Plain }
 }
 
 describe('start', () => {
@@ -190,7 +190,7 @@ describe('start', () => {
   it.effect(
     'answers a join with the completed run and its decoded output',
     () => {
-      const { Checkout, CheckoutLive } = declare()
+      const { Checkout, CheckoutImplementation } = declare()
       const { provide, inspect } = deployment()
 
       return provide(
@@ -198,7 +198,7 @@ describe('start', () => {
           const first = yield* Client.start(Checkout, order('o-1', 250))
           yield* serve({
             workflows: [Checkout],
-            implementations: [CheckoutLive],
+            implementations: [CheckoutImplementation],
           })
 
           // Another order of the tenant: the declared key joins, whatever the
@@ -388,13 +388,16 @@ describe('reads and cancel', () => {
   })
 
   it.effect('give a run with everything it owns, as stored', () => {
-    const { Plain, PayLive } = declare()
+    const { Plain, PayImplementation } = declare()
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Plain, order('o-1', 75))
-        yield* serve({ workflows: [Plain], implementations: [PayLive] })
+        yield* serve({
+          workflows: [Plain],
+          implementations: [PayImplementation],
+        })
 
         const records = (yield* Client.get(run.id))!
         expect(records.run).toMatchObject({

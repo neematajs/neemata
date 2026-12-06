@@ -14,7 +14,7 @@ const Prompt = Task.make('inputs.prompt', {
   output: Schema.String,
 })
 
-const PromptLive = Prompt.implement((step) =>
+const PromptImplementation = Prompt.implement((step) =>
   Effect.succeed(`question ${step}`),
 )
 
@@ -38,7 +38,7 @@ const Session = DynamicWorkflow.make('inputs.session', {
   unique: { key: ({ id }) => ['session', id], behavior: 'join' },
 })
 
-const SessionLive = Session.implement(({ steps }, d) =>
+const SessionImplementation = Session.implement(({ steps }, d) =>
   Effect.forEach(steps, (step) =>
     Effect.all(
       [d.prompt(step, { name: `prompt:${step}` }), d.input('answer', step)],
@@ -55,7 +55,7 @@ const Deadline = DynamicWorkflow.make('inputs.deadline', {
   inputs: { approval: Schema.Boolean },
 })
 
-const DeadlineLive = Deadline.implement((_, d) =>
+const DeadlineImplementation = Deadline.implement((_, d) =>
   Effect.map(d.input('approval', 'only', { timeout: '1h' }), (outcome) =>
     outcome._tag === 'TimedOut'
       ? 'expired'
@@ -67,9 +67,12 @@ const DeadlineLive = Deadline.implement((_, d) =>
 
 const sessions = {
   workflows: [Session],
-  implementations: [SessionLive, PromptLive],
+  implementations: [SessionImplementation, PromptImplementation],
 }
-const deadlines = { workflows: [Deadline], implementations: [DeadlineLive] }
+const deadlines = {
+  workflows: [Deadline],
+  implementations: [DeadlineImplementation],
+}
 
 const records = (runId: string) =>
   Effect.map(Client.get(runId), (found) => found!)
@@ -255,7 +258,7 @@ describe('inputs of durable workflows', () => {
       uses: { prompt: Prompt },
       inputs: { note: Answer },
     })
-    const NotedLive = Noted.implement((_, d) =>
+    const NotedImplementation = Noted.implement((_, d) =>
       Effect.gen(function* () {
         // The same text as the input's family and key, and another node.
         const prompt = yield* d.prompt('a', { name: 'note:a' })
@@ -270,7 +273,7 @@ describe('inputs of durable workflows', () => {
         yield* Client.send(Noted, run.id, 'note', 'a', { text: 'kept' })
         yield* serve({
           workflows: [Noted],
-          implementations: [NotedLive, PromptLive],
+          implementations: [NotedImplementation, PromptImplementation],
         })
         expect((yield* records(run.id)).run.output).toBe('question a: kept')
       }),
@@ -330,13 +333,13 @@ describe('inputs of durable workflows', () => {
       revision: 'v1',
       inputs: { score: Schema.NumberFromString },
     })
-    const V1Live = V1.implement((_, d) => d.input('score', 'only'))
+    const V1Implementation = V1.implement((_, d) => d.input('score', 'only'))
     const V2 = DynamicWorkflow.make(name, {
       ...options,
       revision: 'v2',
       inputs: { score: Schema.Number, note: Schema.String },
     })
-    const V2Live = V2.implement((_, d) => d.input('score', 'only'))
+    const V2Implementation = V2.implement((_, d) => d.input('score', 'only'))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -353,7 +356,7 @@ describe('inputs of durable workflows', () => {
         yield* Client.send([V1, V2], old.id, 'score', 'only', 5)
         yield* serve({
           workflows: [V1, V2],
-          implementations: [V1Live, V2Live],
+          implementations: [V1Implementation, V2Implementation],
         })
         const { run, nodes } = yield* records(old.id)
         expect(run.output).toBe(5)

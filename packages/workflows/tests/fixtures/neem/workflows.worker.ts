@@ -9,12 +9,12 @@ import * as Layer from 'effect/Layer'
 import {
   Greeter,
   Greeting,
-  GreetingLive,
+  GreetingImplementation,
   Orphaned,
   Shout,
-  ShoutLive,
+  ShoutImplementation,
   Unplanned,
-  UnplannedLive,
+  UnplannedImplementation,
 } from './app.ts'
 import { store } from './store.ts'
 
@@ -55,9 +55,9 @@ export default defineWorkflowsWorker({
   // Shout is a root too: a thread starts runs of it on its own.
   tasks: [Shout, ...(invalid === 'undeclared-pool' ? [Unplanned] : [])],
   implementations: [
-    GreetingLive,
-    ShoutLive,
-    ...(invalid === 'undeclared-pool' ? [UnplannedLive] : []),
+    GreetingImplementation,
+    ShoutImplementation,
+    ...(invalid === 'undeclared-pool' ? [UnplannedImplementation] : []),
   ],
   // Every thread records the life of its store, the coordinators' too.
   store: ({ name, data }) =>

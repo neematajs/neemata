@@ -8,7 +8,11 @@ import { Activity, StaticWorkflow, Task } from '../../src/dsl/index.ts'
 import { serializeWorkflowGraph } from '../../src/graph/index.ts'
 import { serving } from '../../src/worker/serve.ts'
 import { programOf, serve, shape } from '../dsl-support.ts'
-import { Billing, BillingLive, Payments } from '../fixtures/billing.ts'
+import {
+  Billing,
+  BillingImplementations,
+  Payments,
+} from '../fixtures/billing.ts'
 
 const Order = Schema.Struct({
   id: Schema.String,
@@ -41,7 +45,7 @@ function author() {
     input: Order,
     output: Invoice,
   })
-  const CreateInvoiceLive = CreateInvoice.implement(
+  const CreateInvoiceImplementation = CreateInvoice.implement(
     logged<InputOf<typeof CreateInvoice>, OutputOf<typeof CreateInvoice>>(
       'invoice',
       ({ id, cents }) => ({ id: `inv-${id}`, cents }),
@@ -54,7 +58,7 @@ function author() {
     retry: { attempts: 3 },
     timeout: '30s',
   })
-  const ChargeCardLive = ChargeCard.implement(
+  const ChargeCardImplementation = ChargeCard.implement(
     logged<InputOf<typeof ChargeCard>, OutputOf<typeof ChargeCard>>(
       'charge',
       ({ id }) => ({ id, paidBy: 'card' }),
@@ -65,7 +69,7 @@ function author() {
     input: Invoice,
     output: Approval,
   })
-  const RequestApprovalLive = RequestApproval.implement(
+  const RequestApprovalImplementation = RequestApproval.implement(
     logged<InputOf<typeof RequestApproval>, OutputOf<typeof RequestApproval>>(
       'approval',
       ({ id }) => ({ id, approver: 'finance' }),
@@ -76,7 +80,7 @@ function author() {
     input: Approval,
     output: Receipt,
   })
-  const RecordPaymentLive = RecordPayment.implement(
+  const RecordPaymentImplementation = RecordPayment.implement(
     logged<InputOf<typeof RecordPayment>, OutputOf<typeof RecordPayment>>(
       'record',
       ({ id, approver }) => ({ id, paidBy: approver }),
@@ -87,7 +91,7 @@ function author() {
     input: Notice,
     output: Schema.String,
   })
-  const NotifyLive = Notify.implement(
+  const NotifyImplementation = Notify.implement(
     logged<InputOf<typeof Notify>, OutputOf<typeof Notify>>(
       'notify',
       ({ to, paidBy }) => `${to}:${paidBy}`,
@@ -170,14 +174,14 @@ function author() {
     Root,
     Manual,
     ChargeCard,
-    ChargeCardLive,
+    ChargeCardImplementation,
     // In the order `Root.tasks` lists their contracts.
     tasks: [
-      CreateInvoiceLive,
-      RequestApprovalLive,
-      RecordPaymentLive,
-      ChargeCardLive,
-      NotifyLive,
+      CreateInvoiceImplementation,
+      RequestApprovalImplementation,
+      RecordPaymentImplementation,
+      ChargeCardImplementation,
+      NotifyImplementation,
     ],
   }
 }
@@ -254,7 +258,7 @@ describe('workflow authoring', () => {
   })
 
   it('builds the program the engine runs, with every policy where the engine reads it', () => {
-    const { Root, Manual, ChargeCard, ChargeCardLive } = author()
+    const { Root, Manual, ChargeCard, ChargeCardImplementation } = author()
 
     expect(shape(programOf(Root))).toEqual({
       kind: 'workflow',
@@ -316,7 +320,7 @@ describe('workflow authoring', () => {
       result: 'function',
     })
     // A task's own limits are its program's; a step's replace them per run.
-    expect(shape(programOf(ChargeCardLive))).toEqual({
+    expect(shape(programOf(ChargeCardImplementation))).toEqual({
       kind: 'task',
       name: 'card.charge',
       retry: { attempts: 3 },
@@ -417,7 +421,7 @@ describe('workflow authoring', () => {
         input: Schema.String,
         output: Schema.String,
       })
-      const ShoutLive = Shout.implement((input) =>
+      const ShoutImplementation = Shout.implement((input) =>
         Effect.succeed(input.toUpperCase()),
       )
       const Join = Task.make('join', {
@@ -425,7 +429,7 @@ describe('workflow authoring', () => {
         input: Pair,
         output: Schema.String,
       })
-      const JoinLive = Join.implement(({ left, right }) =>
+      const JoinImplementation = Join.implement(({ left, right }) =>
         Effect.succeed(`${left}${right}`),
       )
       const Flow = StaticWorkflow.make(
@@ -456,7 +460,7 @@ describe('workflow authoring', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [ShoutLive, JoinLive],
+        implementations: [ShoutImplementation, JoinImplementation],
       }).run(Flow, {
         left: 'a',
         right: 2,
@@ -477,7 +481,7 @@ describe('workflow authoring', () => {
 
       for (const mode of ['manual', 'automatic'] as const) {
         const records = yield* serve(
-          { workflows: [Billing], implementations: BillingLive },
+          { workflows: [Billing], implementations: BillingImplementations },
           context,
         ).run(Billing, {
           id: 'o-1',
@@ -511,7 +515,7 @@ describe('step policies and failures', () => {
     )
 
   function flow(
-    StepLive: ReturnType<typeof flaky>,
+    StepImplementation: ReturnType<typeof flaky>,
     retry?: { attempts: number },
   ) {
     const after = { count: 0 }
@@ -520,7 +524,7 @@ describe('step policies and failures', () => {
       input: Schema.String,
       output: Schema.String,
     })
-    const AfterLive = After.implement((input) =>
+    const AfterImplementation = After.implement((input) =>
       Effect.sync(() => {
         after.count++
         return input
@@ -544,7 +548,7 @@ describe('step policies and failures', () => {
     )
     const engine = serve({
       workflows: [Flow],
-      implementations: [StepLive, AfterLive],
+      implementations: [StepImplementation, AfterImplementation],
     })
     return { Flow, after, engine }
   }
@@ -592,7 +596,9 @@ describe('step policies and failures', () => {
         input: Schema.String,
         output: Schema.String,
       })
-      const EchoLive = Echo.implement((input) => Effect.succeed(`${input}!`))
+      const EchoImplementation = Echo.implement((input) =>
+        Effect.succeed(`${input}!`),
+      )
       const Twice = StaticWorkflow.make(
         'twice',
         {
@@ -610,15 +616,15 @@ describe('step policies and failures', () => {
       expect(Twice.tasks).toEqual([Echo])
       const served = serving({
         workflows: [Twice],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       })
       expect([
         ...served.workflows.map((route) => served.workflow(route)),
         ...served.tasks.map((route) => served.task(route)),
-      ]).toEqual([programOf(Twice), programOf(EchoLive)])
+      ]).toEqual([programOf(Twice), programOf(EchoImplementation)])
       const records = yield* serve({
         workflows: [Twice],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       }).run(Twice, 'hi')
       expect(records.run.output).toBe('hi!!')
     }),
@@ -631,7 +637,7 @@ describe('authoring misuse', () => {
     input: Schema.String,
     output: Schema.String,
   })
-  const EchoLive = Echo.implement((input) => Effect.succeed(input))
+  const EchoImplementation = Echo.implement((input) => Effect.succeed(input))
   const options = {
     pool: 'test',
     input: Schema.String,
@@ -880,7 +886,10 @@ describe('authoring misuse', () => {
     ({ build, message }) =>
       Effect.gen(function* () {
         const Flow = build()
-        const engine = serve({ workflows: [Flow], implementations: [EchoLive] })
+        const engine = serve({
+          workflows: [Flow],
+          implementations: [EchoImplementation],
+        })
 
         const records = yield* engine.run(Flow, 'x')
 
@@ -921,7 +930,7 @@ describe('authoring misuse', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       }).run(Flow, 'x')
 
       expect(records.run).toMatchObject({
@@ -951,7 +960,7 @@ describe('authoring misuse', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       }).run(Flow, 'x')
 
       expect(records.run.status).toBe('failed')

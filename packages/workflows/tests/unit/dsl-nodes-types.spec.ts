@@ -16,7 +16,7 @@ import {
   Carriers,
   Fulfillment,
   FulfillmentImplementations,
-  type ShipLive,
+  type ShipImplementation,
 } from '../fixtures/fulfillment.ts'
 
 type Doubled = { readonly value: number }
@@ -42,7 +42,7 @@ const Label = StaticWorkflow.make(
   },
 )
 
-const LabelLive = Label.implement({
+const LabelImplementation = Label.implement({
   text: (value) => Effect.succeed(String(value)),
 })
 
@@ -347,7 +347,7 @@ it('carries the services of every activity to the worker', () => {
       })
     },
   )
-  const NotifyLive = Notify.implement({ mail: send, record })
+  const NotifyImplementation = Notify.implement({ mail: send, record })
   // A parent with no activity of its own, two levels above one that has some.
   const Parent = StaticWorkflow.make(
     'parent',
@@ -370,16 +370,16 @@ it('carries the services of every activity to the worker', () => {
   )
 
   // A workflow requires what its own activities use, and nothing more.
-  expectTypeOf<ImplementationServices<typeof NotifyLive>>().toEqualTypeOf<
-    Audit | Mailer
-  >()
+  expectTypeOf<
+    ImplementationServices<typeof NotifyImplementation>
+  >().toEqualTypeOf<Audit | Mailer>()
   const parent = Parent.implement({})
   expectTypeOf<ImplementationServices<typeof parent>>().toEqualTypeOf<never>()
   expectTypeOf<
-    ImplementationServices<typeof ShipLive>
+    ImplementationServices<typeof ShipImplementation>
   >().toEqualTypeOf<Carriers>()
   // What a worker serves requires everything its implementations do.
-  const implementations = [NotifyLive, LabelLive]
+  const implementations = [NotifyImplementation, LabelImplementation]
   expectTypeOf<
     PoolServices<(typeof implementations)[number], string>
   >().toEqualTypeOf<Audit | Mailer>()

@@ -58,7 +58,7 @@ for (const target of targets) {
               return yield* w.after({ input: held })
             },
           )
-          const FlowLive = Flow.implement({
+          const FlowImplementation = Flow.implement({
             hold: (input) =>
               Effect.gen(function* () {
                 calls.hold += 1
@@ -72,7 +72,10 @@ for (const target of targets) {
                 return `${input}, then after`
               }),
           })
-          const served = { workflows: [Flow], implementations: [FlowLive] }
+          const served = {
+            workflows: [Flow],
+            implementations: [FlowImplementation],
+          }
           const failures: string[] = []
           // A supervisor as a host has one: a worker that fails is started
           // again after a pause.

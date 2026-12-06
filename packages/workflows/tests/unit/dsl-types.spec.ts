@@ -12,7 +12,11 @@ import type {
 import type { PoolServices } from '../../src/worker/serve.ts'
 import { StaticWorkflow, Task } from '../../src/dsl/index.ts'
 import { serve } from '../dsl-support.ts'
-import { Billing, BillingLive, Payments } from '../fixtures/billing.ts'
+import {
+  Billing,
+  BillingImplementations,
+  Payments,
+} from '../fixtures/billing.ts'
 
 type Doubled = { readonly value: number }
 
@@ -303,16 +307,19 @@ it('requires the worker to provide the services of every reachable task', () => 
   const payments = { charge: () => Effect.succeed('card') }
 
   expectTypeOf<
-    ImplementationServices<(typeof BillingLive)[number]>
+    ImplementationServices<(typeof BillingImplementations)[number]>
   >().toEqualTypeOf<Payments>()
   // No workflow of the example has an activity of its own.
   const billing = Billing.implement({})
   expectTypeOf<ImplementationServices<typeof billing>>().toEqualTypeOf<never>()
   expectTypeOf<
-    PoolServices<(typeof BillingLive)[number], string>
+    PoolServices<(typeof BillingImplementations)[number], string>
   >().toEqualTypeOf<Payments>()
 
-  const served = { workflows: [Billing], implementations: BillingLive }
+  const served = {
+    workflows: [Billing],
+    implementations: BillingImplementations,
+  }
   expect(serve(served, Context.make(Payments, payments))).toBeDefined()
   // @ts-expect-error The context must provide Payments for ChargeCard.
   void (() => serve(served, Context.empty()))

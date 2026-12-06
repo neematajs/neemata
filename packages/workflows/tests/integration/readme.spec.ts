@@ -43,7 +43,11 @@ import {
 } from '../../src/inspector.ts'
 import * as Postgres from '../../src/postgres/index.ts'
 import * as PostgresPglite from '../../src/postgres/pglite.ts'
-import { Billing, BillingLive, Payments } from '../fixtures/billing.ts'
+import {
+  Billing,
+  BillingImplementations,
+  Payments,
+} from '../fixtures/billing.ts'
 import { deployment, serve } from '../typed-support.ts'
 
 // #region quickstart
@@ -77,8 +81,10 @@ const Welcome = StaticWorkflow.make(
 )
 
 // The handlers, apart from the contracts: only workers import these.
-const GreetLive = Greet.implement((name) => Effect.succeed(`Hello, ${name}`))
-const WelcomeLive = Welcome.implement({
+const GreetImplementation = Greet.implement((name) =>
+  Effect.succeed(`Hello, ${name}`),
+)
+const WelcomeImplementation = Welcome.implement({
   measure: (text) => Effect.succeed(text.length),
 })
 
@@ -87,7 +93,7 @@ const quickstart = Effect.gen(function* () {
   yield* Effect.forkScoped(
     Worker.serve({
       workflows: [Welcome],
-      implementations: [WelcomeLive, GreetLive],
+      implementations: [WelcomeImplementation, GreetImplementation],
     }),
   )
   // Starts a run and waits for its output.
@@ -130,7 +136,7 @@ const Charge = Task.make('charge', {
   },
 })
 
-const ChargeLive = Charge.implement((order, attempt) =>
+const ChargeImplementation = Charge.implement((order, attempt) =>
   Effect.gen(function* () {
     const gateway = yield* Gateway
     // The same key for every attempt of this work, so the gateway charges
@@ -161,7 +167,7 @@ const Reply = Task.make('reply', {
   timeout: '2m',
 })
 
-const ReplyLive = Reply.implement((prompt, attempt) =>
+const ReplyImplementation = Reply.implement((prompt, attempt) =>
   Effect.flatMap(Replies, (replies) =>
     replies.write(attempt.idempotencyKey, prompt).pipe(
       Effect.onInterrupt(() =>
@@ -237,7 +243,7 @@ const NightlyBilling = schedule({
 })
 
 // The roots, and an implementation of everything they can start.
-const served = { workflows: [Billing], implementations: BillingLive }
+const served = { workflows: [Billing], implementations: BillingImplementations }
 
 // Throws unless every contract a root can start has an implementation, once,
 // and every pool a contract names is one of these.
@@ -319,7 +325,7 @@ const Document = DynamicWorkflow.make('docs.document', {
   },
 })
 
-const DocumentLive = Document.implement(
+const DocumentImplementation = Document.implement(
   { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
   Document.body(function* ({ sections }, d) {
     const drafts: string[] = []
@@ -335,7 +341,7 @@ const DocumentLive = Document.implement(
   }),
 )
 
-const DraftSectionLive = DraftSection.implement(({ id, hard }) =>
+const DraftSectionImplementation = DraftSection.implement(({ id, hard }) =>
   Effect.succeed({ text: `draft ${id}`, ok: !hard }),
 )
 // #endregion
@@ -361,7 +367,7 @@ const Review = DynamicWorkflow.make('docs.review', {
   unique: { key: ({ id }) => ['review', id], behavior: 'join' },
 })
 
-const ReviewLive = Review.implement(({ sections }, d) =>
+const ReviewImplementation = Review.implement(({ sections }, d) =>
   Effect.forEach(sections, (section) =>
     Effect.gen(function* () {
       // Opened together: a verdict sent as soon as the section is out
@@ -487,7 +493,7 @@ describe('the durable workflow example', () => {
         })
         const served = {
           workflows: [Document],
-          implementations: [DocumentLive, DraftSectionLive],
+          implementations: [DocumentImplementation, DraftSectionImplementation],
         }
         // The hard section sleeps an hour before the next is drafted.
         yield* serve(served, 30 * 60_000)
@@ -503,7 +509,7 @@ describe('the durable workflow example', () => {
 
 const reviewed = {
   workflows: [Review],
-  implementations: [ReviewLive, Publish.implement(() => Effect.void)],
+  implementations: [ReviewImplementation, Publish.implement(() => Effect.void)],
 }
 
 describe('the durable inputs example', () => {
@@ -575,7 +581,10 @@ describe('the stop reason example', () => {
       return provide(
         Effect.gen(function* () {
           const run = yield* Reply.start('hello')
-          const served = { tasks: [Reply], implementations: [ReplyLive] }
+          const served = {
+            tasks: [Reply],
+            implementations: [ReplyImplementation],
+          }
           // The workers stop under it: the reply is another delivery's.
           yield* serve(served, 10_000)
           expect(ended).toStrictEqual([])
@@ -599,7 +608,7 @@ describe('the instrumentation example', () => {
       input: Schema.String,
       output: Schema.String,
     })
-    const TracedLive = Traced.implement((input) =>
+    const TracedImplementation = Traced.implement((input) =>
       Effect.as(
         Effect.flatMap(Effect.currentSpan, (span) =>
           Effect.sync(() => seen.push(span)),
@@ -618,7 +627,10 @@ describe('the instrumentation example', () => {
           }),
           'request',
         )
-        yield* serve({ tasks: [Traced], implementations: [TracedLive] })
+        yield* serve({
+          tasks: [Traced],
+          implementations: [TracedImplementation],
+        })
 
         expect((yield* Client.get(run.id))!.run.status).toBe('completed')
         const [handled] = seen as [Tracer.Span]
@@ -632,7 +644,7 @@ describe('the instrumentation example', () => {
   })
 })
 
-const charged = { tasks: [Charge], implementations: [ChargeLive] }
+const charged = { tasks: [Charge], implementations: [ChargeImplementation] }
 
 describe('the client examples', () => {
   const order = (id: string) => ({ id, tenant: 'acme', cents: 1200 })

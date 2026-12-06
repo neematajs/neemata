@@ -16,7 +16,7 @@ import {
 } from '../../src/index.ts'
 import {
   Draft,
-  DraftLive,
+  DraftImplementation,
   Review,
   ReviewImplementations,
 } from '../fixtures/review.ts'
@@ -82,7 +82,7 @@ describe('durable workflows', () => {
       output: Schema.Array(Schema.String),
       uses: { draft: Draft },
     })
-    const BothLive = Both.implement((_, d) =>
+    const BothImplementation = Both.implement((_, d) =>
       Effect.all(
         [
           d.draft({ id: 'l', hard: false }, { name: 'left' }),
@@ -96,7 +96,10 @@ describe('durable workflows', () => {
       Effect.gen(function* () {
         const run = yield* Client.start(Both, undefined)
         // One pass, nothing executed: both nodes are open and waiting.
-        yield* coordinate({ workflows: [Both], implementations: [BothLive] })
+        yield* coordinate({
+          workflows: [Both],
+          implementations: [BothImplementation],
+        })
         // Given by name, as every read gives nodes.
         const { nodes } = yield* records(run.id)
         expect(nodes.map(({ name, status }) => [name, status])).toEqual([
@@ -106,7 +109,7 @@ describe('durable workflows', () => {
 
         yield* serve({
           workflows: [Both],
-          implementations: [BothLive, DraftLive],
+          implementations: [BothImplementation, DraftImplementation],
         })
         const { run: done } = yield* records(run.id)
         expect(done.output).toEqual(['draft l', 'draft r'])
@@ -126,7 +129,7 @@ describe('durable workflows', () => {
           after: Schema.Number,
         }),
       })
-      const WaitLive = Wait.implement(() =>
+      const WaitImplementation = Wait.implement(() =>
         Effect.gen(function* () {
           const before = yield* Durable.now('before')
           yield* Durable.sleep('pause', '1h')
@@ -134,7 +137,10 @@ describe('durable workflows', () => {
           return { before, after }
         }),
       )
-      const served = { workflows: [Wait], implementations: [WaitLive] }
+      const served = {
+        workflows: [Wait],
+        implementations: [WaitImplementation],
+      }
       const { provide } = deployment()
       return provide(
         Effect.gen(function* () {
@@ -162,7 +168,7 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.String,
     })
-    const FlakyLive = Flaky.implement(() =>
+    const FlakyImplementation = Flaky.implement(() =>
       Effect.fail(new Error('provider down')),
     )
     const Recover = DynamicWorkflow.make('durable.recover', {
@@ -172,7 +178,7 @@ describe('durable workflows', () => {
       output: Schema.String,
       uses: { call: Flaky },
     })
-    const RecoverLive = Recover.implement((_, d) =>
+    const RecoverImplementation = Recover.implement((_, d) =>
       d
         .call(undefined, { onFailure: 'fail' })
         .pipe(
@@ -189,7 +195,9 @@ describe('durable workflows', () => {
       uses: { call: Flaky },
       onFailure: 'fail',
     })
-    const UnhandledLive = Unhandled.implement((_, d) => d.call(undefined))
+    const UnhandledImplementation = Unhandled.implement((_, d) =>
+      d.call(undefined),
+    )
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -197,7 +205,11 @@ describe('durable workflows', () => {
         const failing = yield* Client.start(Unhandled, undefined)
         yield* serve({
           workflows: [Recover, Unhandled],
-          implementations: [RecoverLive, UnhandledLive, FlakyLive],
+          implementations: [
+            RecoverImplementation,
+            UnhandledImplementation,
+            FlakyImplementation,
+          ],
         })
 
         expect((yield* records(recovered.id)).run.output).toBe(
@@ -222,7 +234,7 @@ describe('durable workflows', () => {
       uses: { draft: Draft },
     })
     // Without a name of its own, each call is named after its key: `draft`.
-    const TwiceLive = Twice.implement((_, d) =>
+    const TwiceImplementation = Twice.implement((_, d) =>
       Effect.gen(function* () {
         for (const id of ['a', 'b']) {
           yield* d.draft({ id, hard: false })
@@ -235,7 +247,7 @@ describe('durable workflows', () => {
         const run = yield* Client.start(Twice, undefined)
         yield* serve({
           workflows: [Twice],
-          implementations: [TwiceLive, DraftLive],
+          implementations: [TwiceImplementation, DraftImplementation],
         })
         const { run: done } = yield* records(run.id)
         expect(done.status).toBe('blocked')
@@ -268,7 +280,7 @@ describe('durable workflows', () => {
           yield* coordinate({ workflows: [Changed], implementations: [Before] })
           yield* serve({
             workflows: [Changed],
-            implementations: [After, DraftLive],
+            implementations: [After, DraftImplementation],
           })
           const { run: done } = yield* records(run.id)
           expect(done.status).toBe('blocked')
@@ -286,14 +298,17 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Void,
     })
-    const WaitingLive = Waiting.implement(() =>
+    const WaitingImplementation = Waiting.implement(() =>
       Effect.promise(() => new Promise<void>(() => {})),
     )
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Waiting, undefined)
-        yield* serve({ workflows: [Waiting], implementations: [WaitingLive] })
+        yield* serve({
+          workflows: [Waiting],
+          implementations: [WaitingImplementation],
+        })
         const { run: done } = yield* records(run.id)
         expect(done.status).toBe('failed')
         expect(done.error?.message).toContain('cannot wait')
@@ -308,14 +323,16 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Void,
     })
-    const SlowLive = Slow.implement(() => Effect.never)
+    const SlowImplementation = Slow.implement(() => Effect.never)
     const Broken = Task.make('durable.broken', {
       revision: 'v1',
       pool: 'default',
       input: Schema.Void,
       output: Schema.Void,
     })
-    const BrokenLive = Broken.implement(() => Effect.fail(new Error('broken')))
+    const BrokenImplementation = Broken.implement(() =>
+      Effect.fail(new Error('broken')),
+    )
     const Race = DynamicWorkflow.make('durable.race', {
       revision: 'v1',
       pool: 'default',
@@ -324,7 +341,7 @@ describe('durable workflows', () => {
       uses: { slow: Slow, broken: Broken },
       onFailure: 'fail',
     })
-    const RaceLive = Race.implement((_, d) =>
+    const RaceImplementation = Race.implement((_, d) =>
       Effect.asVoid(
         Effect.all([d.slow(undefined), d.broken(undefined)], {
           concurrency: 'unbounded',
@@ -338,7 +355,11 @@ describe('durable workflows', () => {
         yield* serve(
           {
             workflows: [Race],
-            implementations: [RaceLive, SlowLive, BrokenLive],
+            implementations: [
+              RaceImplementation,
+              SlowImplementation,
+              BrokenImplementation,
+            ],
           },
           60_000,
         )
@@ -358,8 +379,13 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Void,
     })
-    const SleeperLive = Sleeper.implement(() => Durable.sleep('long', '7d'))
-    const served = { workflows: [Sleeper], implementations: [SleeperLive] }
+    const SleeperImplementation = Sleeper.implement(() =>
+      Durable.sleep('long', '7d'),
+    )
+    const served = {
+      workflows: [Sleeper],
+      implementations: [SleeperImplementation],
+    }
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -426,7 +452,7 @@ describe('durable workflows', () => {
       input: Schema.Void,
       output: Schema.Number,
     })
-    const ClocksLive = Clocks.implement(() =>
+    const ClocksImplementation = Clocks.implement(() =>
       Effect.gen(function* () {
         let count = 0
         for (let index = 0; index < 150; index++) {
@@ -440,7 +466,10 @@ describe('durable workflows', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Clocks, undefined)
-        yield* serve({ workflows: [Clocks], implementations: [ClocksLive] })
+        yield* serve({
+          workflows: [Clocks],
+          implementations: [ClocksImplementation],
+        })
         const { run: done } = yield* records(run.id)
         expect(done.status).toBe('completed')
         expect(done.output).toBe(150)
@@ -456,7 +485,7 @@ describe('durable workflows', () => {
       output: Schema.Void,
       uses: { draft: Draft },
     })
-    const GuardedLive = Guarded.implement((_, d) =>
+    const GuardedImplementation = Guarded.implement((_, d) =>
       d
         .draft({ id: 'main', hard: false }, { name: 'main' })
         .pipe(
@@ -474,14 +503,14 @@ describe('durable workflows', () => {
         const run = yield* Client.start(Guarded, undefined)
         yield* coordinate({
           workflows: [Guarded],
-          implementations: [GuardedLive],
+          implementations: [GuardedImplementation],
         })
         expect((yield* records(run.id)).nodes.map(({ name }) => name)).toEqual([
           'main',
         ])
         yield* serve({
           workflows: [Guarded],
-          implementations: [GuardedLive, DraftLive],
+          implementations: [GuardedImplementation, DraftImplementation],
         })
         expect(yield* admitted(run.id)).toEqual(['main', 'cleanup'])
       }),
@@ -537,14 +566,17 @@ describe('durable workflows', () => {
         input: Schema.Void,
         output: Schema.Void,
       })
-      const EarlyLive = Early.implement(() =>
+      const EarlyImplementation = Early.implement(() =>
         Effect.fail(new Error('refused at once')),
       )
       const { provide } = deployment()
       return provide(
         Effect.gen(function* () {
           const run = yield* Client.start(Early, undefined)
-          yield* serve({ workflows: [Early], implementations: [EarlyLive] })
+          yield* serve({
+            workflows: [Early],
+            implementations: [EarlyImplementation],
+          })
           expect((yield* records(run.id)).run.status).toBe('failed')
           const refused = yield* Effect.flip(Client.retry(run.id))
           expect(refused._tag).toBe('RunNotRetryable')
@@ -563,7 +595,7 @@ describe('durable workflows', () => {
         output: Schema.Void,
         uses: { draft: Draft },
       })
-      const StuckLive = Stuck.implement((_, d) =>
+      const StuckImplementation = Stuck.implement((_, d) =>
         Effect.never.pipe(
           Effect.ensuring(
             Effect.orDie(
@@ -578,7 +610,7 @@ describe('durable workflows', () => {
           const run = yield* Client.start(Stuck, undefined)
           yield* serve({
             workflows: [Stuck],
-            implementations: [StuckLive, DraftLive],
+            implementations: [StuckImplementation, DraftImplementation],
           })
           const { run: done, nodes } = yield* records(run.id)
           expect(done.status).toBe('failed')

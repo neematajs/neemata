@@ -58,7 +58,7 @@ const report = (
   )
 }
 const Report = report()
-const ReportLive = Report.implement({
+const ReportImplementation = Report.implement({
   write: ({ scenario }) => Effect.succeed(`${scenario}@${undefined}`),
 })
 
@@ -845,13 +845,13 @@ describe('a coordinator given schedules', () => {
   const coordinator = (options: Partial<Worker.MaintenanceOptions> = {}) =>
     Worker.coordinator({
       workflows: [Report],
-      implementations: [ReportLive],
+      implementations: [ReportImplementation],
       pollMs: POLL,
       ...options,
     })
   const execution = Worker.execution({
     workflows: [Report],
-    implementations: [ReportLive],
+    implementations: [ReportImplementation],
     pollMs: POLL,
   })
 

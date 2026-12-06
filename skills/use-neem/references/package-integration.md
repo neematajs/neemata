@@ -94,13 +94,13 @@ const Normalize = Task.make('normalize', {
 })
 
 // The handler: only the worker imports it.
-const NormalizeLive = Normalize.implement((input) =>
+const NormalizeImplementation = Normalize.implement((input) =>
   Effect.succeed(input.trim()),
 )
 
 export default defineWorkflowsWorker({
   tasks: [Normalize],
-  implementations: [NormalizeLive],
+  implementations: [NormalizeImplementation],
   store: () =>
     Redis.layer({ prefix: 'jobs:' }).pipe(
       Layer.provide(NodeRedis.layer({ url: process.env.REDIS_URL! })),

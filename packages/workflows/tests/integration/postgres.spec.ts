@@ -28,12 +28,12 @@ import { Store } from '../../src/store.ts'
 import {
   Billing,
   CreateInvoice,
-  CreateInvoiceLive,
+  CreateInvoiceImplementation,
   ManualBilling,
   RecordPayment,
-  RecordPaymentLive,
+  RecordPaymentImplementation,
   RequestApproval,
-  RequestApprovalLive,
+  RequestApprovalImplementation,
 } from '../fixtures/billing.ts'
 import { GENERATION_4 } from '../postgres-generation-4.ts'
 import {
@@ -2288,9 +2288,9 @@ describe('hints', slow, () => {
     tasks: [CreateInvoice, RequestApproval, RecordPayment],
     // Not the card charge: the manual orders below never reach it.
     implementations: [
-      CreateInvoiceLive,
-      RequestApprovalLive,
-      RecordPaymentLive,
+      CreateInvoiceImplementation,
+      RequestApprovalImplementation,
+      RecordPaymentImplementation,
     ],
   }
   const order = { id: 'o-1', mode: 'manual' as const, cents: 500 }

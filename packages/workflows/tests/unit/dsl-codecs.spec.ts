@@ -49,7 +49,7 @@ function author() {
       })
 
   const Next = Task.make('next', { pool: 'test', input: When, output: When })
-  const NextLive = Next.implement(
+  const NextImplementation = Next.implement(
     logged('next', (at: Date) => new Date(at.getTime() + DAY)),
   )
   const Plain = Task.make('plain', {
@@ -57,7 +57,7 @@ function author() {
     input: Schema.Number,
     output: Schema.Number,
   })
-  const PlainLive = Plain.implement(
+  const PlainImplementation = Plain.implement(
     logged('plain', (count: number) => count + 1),
   )
   const Tenfold = StaticWorkflow.make(
@@ -72,7 +72,7 @@ function author() {
       return yield* w.times({ input: w.input })
     },
   )
-  const TenfoldLive = Tenfold.implement({
+  const TenfoldImplementation = Tenfold.implement({
     times: logged('tenfold', (count: number) => count * 10),
   })
 
@@ -140,16 +140,21 @@ function author() {
     },
   )
 
-  const FlowLive = Flow.implement({
+  const FlowImplementation = Flow.implement({
     double: logged('double', (count: number) => count * 2),
     text: logged('text', (count: number) => count + 1),
   })
   const served = {
     workflows: [Flow],
-    implementations: [FlowLive, TenfoldLive, NextLive, PlainLive],
+    implementations: [
+      FlowImplementation,
+      TenfoldImplementation,
+      NextImplementation,
+      PlainImplementation,
+    ],
   }
 
-  return { saw, Flow, Next, NextLive, Tenfold, served }
+  return { saw, Flow, Next, NextImplementation, Tenfold, served }
 }
 
 describe('stored values', () => {
@@ -317,7 +322,7 @@ describe('stored values', () => {
 describe('a value that cannot cross a boundary', () => {
   const text = { pool: 'test', input: Schema.String, output: Schema.String }
   const Echo = Task.make('echo', text)
-  const EchoLive = Echo.implement((input) => Effect.succeed(input))
+  const EchoImplementation = Echo.implement((input) => Effect.succeed(input))
   const echoing = { ...text, uses: { echo: Echo } }
 
   it('is refused before a caller starts a run with it', () => {
@@ -337,7 +342,9 @@ describe('a value that cannot cross a boundary', () => {
         // Any value fits its schema; a stored one must still be JSON.
         output: Schema.Any,
       })
-      const RawLive = Raw.implement(() => Effect.succeed({ when: day(1) }))
+      const RawImplementation = Raw.implement(() =>
+        Effect.succeed({ when: day(1) }),
+      )
       const Flow = StaticWorkflow.make(
         'flow',
         { ...text, uses: { raw: Raw } },
@@ -349,7 +356,7 @@ describe('a value that cannot cross a boundary', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [RawLive],
+        implementations: [RawImplementation],
       }).run(Flow, 'x')
 
       expect(records.run).toMatchObject({
@@ -364,8 +371,11 @@ describe('a value that cannot cross a boundary', () => {
 
   it.effect('fails the attempt that was handed one its schema refuses', () =>
     Effect.gen(function* () {
-      const { saw, Next, NextLive } = author()
-      const engine = serve({ tasks: [Next], implementations: [NextLive] })
+      const { saw, Next, NextImplementation } = author()
+      const engine = serve({
+        tasks: [Next],
+        implementations: [NextImplementation],
+      })
       // Stored by a caller that went around the declaration.
       const run = yield* engine.startStored({
         kind: 'task',
@@ -396,7 +406,7 @@ describe('a value that cannot cross a boundary', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       }).run(Flow, 'x')
 
       expect(records.nodes).toMatchObject([{ name: 'step', status: 'failed' }])
@@ -421,7 +431,7 @@ describe('a value that cannot cross a boundary', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       }).run(Flow, 'x')
 
       expect(records.nodes).toMatchObject([
@@ -438,7 +448,7 @@ describe('a value that cannot cross a boundary', () => {
 describe('a map whose items are not a list', () => {
   const text = { pool: 'test', input: Schema.String, output: Schema.String }
   const Echo = Task.make('echo', text)
-  const EchoLive = Echo.implement((input) => Effect.succeed(input))
+  const EchoImplementation = Echo.implement((input) => Effect.succeed(input))
 
   it.effect('fails its step when the workflow is declared with schemas', () =>
     Effect.gen(function* () {
@@ -459,7 +469,7 @@ describe('a map whose items are not a list', () => {
 
       const records = yield* serve({
         workflows: [Flow],
-        implementations: [EchoLive],
+        implementations: [EchoImplementation],
       }).run(Flow, 'x')
 
       expect(records.nodes).toMatchObject([
@@ -490,7 +500,7 @@ describe('a map whose items are not a list', () => {
         ],
         result: () => null,
       }
-      const engine = servePrograms([program, programOf(EchoLive)])
+      const engine = servePrograms([program, programOf(EchoImplementation)])
       const run = yield* engine.startStored({ name: 'flow', input: 'x' })
 
       const records = yield* engine.drain(run.id)

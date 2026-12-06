@@ -105,7 +105,7 @@ export const Decorate = Task.make('content.decorate', {
 })
 
 // The handler, apart from the contract: only workers import this.
-export const DecorateLive = Decorate.implement((text) =>
+export const DecorateImplementation = Decorate.implement((text) =>
   Effect.flatMap(Formatter, (formatter) => formatter.decorate(text)),
 )
 ```
@@ -154,7 +154,7 @@ export const Prepare = StaticWorkflow.make(
   },
 )
 
-export const PrepareLive = Prepare.implement({
+export const PrepareImplementation = Prepare.implement({
   clean: (text) => Effect.succeed(text.trim()),
 })
 ```
@@ -245,7 +245,7 @@ export const Document = DynamicWorkflow.make('docs.document', {
   },
 })
 
-export const DocumentLive = Document.implement(
+export const DocumentImplementation = Document.implement(
   { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
   // `.body` types the body from the contract, without annotations.
   Document.body(function* ({ sections }, d) {
@@ -518,7 +518,7 @@ import { Worker } from '@nmtjs/workflows'
 
 const served = {
   workflows: [Prepare],
-  implementations: [PrepareLive, DecorateLive],
+  implementations: [PrepareImplementation, DecorateImplementation],
 }
 // Throws unless every contract a root can start, and every schedule's
 // runnable, has one implementation, and every pool a contract names is
@@ -809,7 +809,7 @@ export default defineWorkflowsWorker({
   // The roots; every child workflow and task they start is served with them.
   workflows: [Prepare],
   // What their contracts' `.implement` returned.
-  implementations: [PrepareLive, DecorateLive],
+  implementations: [PrepareImplementation, DecorateImplementation],
   schedules: [Nightly],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
   layer: (ctx) => Layer.succeed(Formatter, formatter(ctx.logger)),
