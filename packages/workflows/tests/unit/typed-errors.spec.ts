@@ -41,7 +41,7 @@ const Charge = Task.make('errors.charge', {
 })
 
 const charges: string[] = []
-const ChargeLive = Charge.toLayer((card) =>
+const ChargeLive = Charge.implement((card) =>
   Effect.suspend(() => {
     charges.push(card)
     switch (card) {
@@ -118,7 +118,7 @@ describe('declared failures', () => {
           yield* serve({
             tasks: [First],
             implementations: [
-              First.toLayer(() => Effect.fail('first' as const)),
+              First.implement(() => Effect.fail('first' as const)),
             ],
           })
           const failed = yield* Effect.flip(Second.run('x'))
@@ -160,7 +160,7 @@ describe('declared failures', () => {
       },
     })
     let reviews = 0
-    const AssessLive = Assess.toLayer(
+    const AssessLive = Assess.implement(
       {
         review: (card) =>
           Effect.suspend(() => {
@@ -238,8 +238,8 @@ describe('declared failures', () => {
         yield* serve({
           workflows: [Plain],
           implementations: [
-            Plain.toLayer((input, d) => d.reject(input)),
-            Reject.toLayer((reason) =>
+            Plain.implement((input, d) => d.reject(input)),
+            Reject.implement((reason) =>
               Effect.fail({ _tag: 'Rejected' as const, reason }),
             ),
           ],
@@ -269,7 +269,7 @@ describe('declared failures', () => {
         const run = yield* Odd.start('x')
         yield* serve({
           workflows: [Odd],
-          implementations: [Odd.toLayer(() => Effect.fail(failure))],
+          implementations: [Odd.implement(() => Effect.fail(failure))],
         })
         const failed = yield* Effect.flip(Odd.wait(run.id))
         expect((failed as RunFailed).error.message).toContain('odd')
@@ -285,7 +285,7 @@ describe('declared failures', () => {
       output: Schema.String,
       uses: { charge: Charge },
     })
-    const ThroughLive = Through.toLayer((card, d) => d.charge(card))
+    const ThroughLive = Through.implement((card, d) => d.charge(card))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -398,7 +398,7 @@ describe('child run tags', () => {
       uses: { tagged: Tagged },
     })
     // Under the default `block` too: no run exists to resume.
-    const CallerLive = Caller.toLayer((input, d) =>
+    const CallerLive = Caller.implement((input, d) =>
       d
         .tagged(input)
         .pipe(
@@ -413,7 +413,7 @@ describe('child run tags', () => {
         const run = yield* Caller.start('x')
         yield* serve({
           workflows: [Caller],
-          implementations: [CallerLive, Tagged.toLayer(Effect.succeed)],
+          implementations: [CallerLive, Tagged.implement(Effect.succeed)],
         })
         expect(yield* Caller.wait(run.id)).toBe('failed: no tags')
       }),
@@ -429,7 +429,7 @@ describe('Durable.sleepUntil', () => {
       input: Schema.Number,
       output: Schema.Number,
     })
-    const WakeLive = Wake.toLayer((at) =>
+    const WakeLive = Wake.implement((at) =>
       Effect.gen(function* () {
         yield* Durable.sleepUntil('wake', at)
         return yield* Durable.now('woken')
