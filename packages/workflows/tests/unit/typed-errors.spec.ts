@@ -215,6 +215,40 @@ describe('declared failures', () => {
     )
   })
 
+  it.effect('keep their fields when a body lets a plain one through', () => {
+    const Reject = Task.make('errors.reject', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      error: Schema.TaggedStruct('Rejected', { reason: Schema.String }),
+    })
+    const Plain = DynamicWorkflow.make('errors.plain', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      uses: { reject: Reject },
+    })
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const run = yield* Plain.start('x')
+        yield* serve({
+          workflows: [Plain],
+          implementations: [
+            Plain.toLayer((input, d) => d.reject(input)),
+            Reject.toLayer((reason) =>
+              Effect.fail({ _tag: 'Rejected' as const, reason }),
+            ),
+          ],
+        })
+        const failed = yield* Effect.flip(Plain.wait(run.id))
+        expect((failed as RunFailed).error.message).toContain('Rejected')
+      }),
+    )
+  })
+
   it.effect('keep their fields when a body lets one through', () => {
     const Through = DynamicWorkflow.make('errors.through', {
       revision: 'v1',

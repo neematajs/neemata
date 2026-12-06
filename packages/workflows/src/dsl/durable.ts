@@ -41,7 +41,7 @@ import type { AnyStaticWorkflow } from './workflow.ts'
 import * as Client from '../client.ts'
 import { OperationFailed } from '../errors.ts'
 import { describe } from '../graph/revision.ts'
-import { parseDurationMs, storedError } from '../model.ts'
+import { errorLike, parseDurationMs, storedError } from '../model.ts'
 import { ENGINE, inputName } from '../plan/send.ts'
 import { assertKeys } from './activity.ts'
 import { boundary } from './codec.ts'
@@ -106,8 +106,9 @@ export class Durable extends Context.Service<
 
   /**
    * Waits until a time, in Unix milliseconds or as a `Date`, without a
-   * worker held; a time already past ends it at once. The time is part of
-   * the operation: a replay that asks for another blocks the run.
+   * worker held; a time already past ends it at once. The time is the one
+   * the run first came to it with, as a `sleep`'s end is: a replay asking
+   * another keeps it.
    */
   static sleepUntil(
     name: string,
@@ -902,15 +903,17 @@ function replay(
       }
       const failure = Cause.squash(exit.cause)
       if (!Cause.isAsyncFiberError(failure)) {
+        // As a handler's failure is stored: a tagged error, or a value that
+        // is none, a declared failure let through say, is said whole.
+        const said = () =>
+          typeof failure === 'string' ? failure : Formatter.formatJson(failure)
+        if (!errorLike(failure)) {
+          return { _tag: 'Failed', error: { message: said() } }
+        }
         const error = storedError(failure)
-        // A tagged error, a declared one let through, says what happened in
-        // its fields, and has no message.
         return {
           _tag: 'Failed',
-          error:
-            error.message === ''
-              ? { ...error, message: Formatter.formatJson(failure) }
-              : error,
+          error: error.message === '' ? { ...error, message: said() } : error,
         }
       }
       // The replay is over, and the fiber left waiting would go on beside it.
