@@ -532,9 +532,23 @@ describe('Implementation.provide', () => {
     const Traced = Task.make('provide.traced', { ...io, pool: 'reports' })
     const traced = Traced.implement(() =>
       Effect.map(Tracer.ParentSpan, (span) => span.spanId),
-    ).pipe(Implementation.provide(Layer.span('the layer’s')))
+    )
     expectTypeOf(
-      Worker.execution({ tasks: [Traced], implementations: [traced] }),
+      Worker.execution({
+        tasks: [Traced],
+        implementations: [
+          Implementation.provide(traced, Layer.span('the layer’s')),
+        ],
+      }),
+    ).toEqualTypeOf<Worker<never, Store | Tracer.ParentSpan>>()
+    // Whatever the layer is said to provide.
+    expectTypeOf(
+      Worker.execution({
+        tasks: [Traced],
+        implementations: [
+          Implementation.provide(traced, Layer.span('any') as Layer.Layer<any>),
+        ],
+      }),
     ).toEqualTypeOf<Worker<never, Store | Tracer.ParentSpan>>()
     // A coordinator runs no handler: it requires and builds none of it.
     expectTypeOf(Worker.coordinator({ implementations })).toEqualTypeOf<
