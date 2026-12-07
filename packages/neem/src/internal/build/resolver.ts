@@ -1,8 +1,12 @@
 import { dirname, resolve } from 'node:path'
 
+import type { ResolveOptions } from 'rolldown/experimental'
 import { ResolverFactory } from 'rolldown/experimental'
 
-import type { NeemArtifactEntry } from '../../shared/types.ts'
+import type {
+  NeemArtifactEntry,
+  NeemRolldownOptions,
+} from '../../shared/types.ts'
 
 // Rolldown's own resolver, so entries follow the same resolver version and
 // tsconfig handling as the bundle. A standalone oxc-resolver drifts from it:
@@ -13,37 +17,154 @@ import type { NeemArtifactEntry } from '../../shared/types.ts'
 // package set it on load; Rolldown's export does not.
 if (process.versions.pnp) process.env.OXC_RESOLVER_YARN_PNP = '1'
 
-const resolver = new ResolverFactory({
-  conditionNames: ['import', 'module', 'node', 'default'],
-  extensions: ['.ts', '.mts', '.js', '.mjs', '.json', '.node'],
-  tsconfig: 'auto',
-})
+// The options an entry resolves with: the artifact's Rolldown `resolve` and
+// `tsconfig` settings, so an entry resolves the way the same import would in
+// its bundle.
+export type BuildEntryResolveOptions = Pick<
+  NeemRolldownOptions,
+  'resolve' | 'tsconfig'
+>
 
-export function resolveImportFile(importer: string, specifier: string): string {
-  const result = resolver.resolveFileSync(importer, specifier)
+export function resolveBuildEntry(
+  importer: string,
+  entry: NeemArtifactEntry | undefined,
+  options?: BuildEntryResolveOptions,
+): NeemArtifactEntry | undefined {
+  if (!entry) return undefined
+  if (entry instanceof URL) return assertFileUrlEntry(entry)
+  if (entry.startsWith('/')) return entry
+  if (entry.startsWith('.')) return resolve(dirname(importer), entry)
+  return resolveImportFile(importer, entry, options)
+}
+
+export function resolveRequiredBuildEntry(
+  importer: string,
+  entry: NeemArtifactEntry,
+  options?: BuildEntryResolveOptions,
+): NeemArtifactEntry {
+  return resolveBuildEntry(importer, entry, options) ?? entry
+}
+
+function resolveImportFile(
+  importer: string,
+  specifier: string,
+  options: BuildEntryResolveOptions | undefined,
+): string {
+  // A fresh resolver per entry: a build has few entries, and a long-lived
+  // cache would keep stale tsconfig and package.json reads across rebuilds.
+  const resolveOptions = toResolveOptions(options)
+  const result = new ResolverFactory(resolveOptions).resolveFileSync(
+    importer,
+    specifier,
+  )
   if (result.path) return result.path
+
+  // Entries used to resolve with these extensions. They stay a fallback for
+  // when Rolldown's own lookup finds no file, so an existing extensionless
+  // entry backed by, say, a `.mts` file still builds. Other outcomes, such as
+  // an ignored module or an unexported subpath, are final.
+  if (
+    !options?.resolve?.extensions &&
+    result.error?.startsWith('Cannot find module')
+  ) {
+    const legacy = new ResolverFactory({
+      ...resolveOptions,
+      extensions: ['.ts', '.mts', '.js', '.mjs', '.json', '.node'],
+    }).resolveFileSync(importer, specifier)
+    if (legacy.path) return legacy.path
+  }
 
   throw new Error(
     `Failed to resolve import [${specifier}] from [${importer}]: ${result.error ?? 'unknown resolver error'}`,
   )
 }
 
-export function resolveBuildEntry(
-  importer: string,
-  entry: NeemArtifactEntry | undefined,
-): NeemArtifactEntry | undefined {
-  if (!entry) return undefined
-  if (entry instanceof URL) return assertFileUrlEntry(entry)
-  if (entry.startsWith('/')) return entry
-  if (entry.startsWith('.')) return resolve(dirname(importer), entry)
-  return resolveImportFile(importer, entry)
+// A port of how Rolldown 1.4 builds the resolver it uses for `import`
+// statements on the `node` platform, which every Neem artifact builds for
+// (`ResolverConfig::build` and `prepare_build_context` in Rolldown's crates).
+// Rolldown's docs omit the implicit conditions and extension aliases below.
+function toResolveOptions(
+  options: BuildEntryResolveOptions | undefined,
+): ResolveOptions {
+  const user = options?.resolve ?? {}
+  const tsconfig = toTsconfig(options?.tsconfig)
+  return {
+    // `module` only when the user sets no conditions; `import`, `default`
+    // and the platform condition always apply.
+    conditionNames: unique([
+      'import',
+      'default',
+      ...(user.conditionNames ?? ['module']),
+      'node',
+    ]),
+    mainFields: user.mainFields ?? ['main', 'module'],
+    extensions: user.extensions ?? ['.tsx', '.ts', '.jsx', '.js', '.json'],
+    extensionAlias: toExtensionAlias(user.extensionAlias),
+    exportsFields: user.exportsFields ?? [['exports']],
+    mainFiles: user.mainFiles ?? ['index'],
+    modules: user.modules ?? ['node_modules'],
+    symlinks: user.symlinks ?? true,
+    ...(user.alias ? { alias: toAlias(user.alias) } : {}),
+    ...(tsconfig ? { tsconfig } : {}),
+  }
 }
 
-export function resolveRequiredBuildEntry(
-  importer: string,
-  entry: NeemArtifactEntry,
-): NeemArtifactEntry {
-  return resolveBuildEntry(importer, entry) ?? entry
+// Rolldown lets `.js` and friends resolve to their TypeScript sources, after
+// any aliases the user sets for the same extension.
+function toExtensionAlias(
+  user: Record<string, string[]> | undefined,
+): Record<string, string[]> {
+  const rewrites: Record<string, string[]> = {
+    '.js': ['.js', '.ts', '.tsx'],
+    '.jsx': ['.jsx', '.ts', '.tsx'],
+    '.mjs': ['.mjs', '.mts'],
+    '.cjs': ['.cjs', '.cts'],
+  }
+  const result: Record<string, string[]> = {}
+  for (const [extension, aliases] of Object.entries(user ?? {})) {
+    result[extension] = [...aliases, ...(rewrites[extension] ?? [])]
+  }
+  // A user key written without the dot (`js`) is kept beside Rolldown's `.js`
+  // and wins by order there; the resolver's map is unordered, so the built-in
+  // one is left out instead.
+  for (const [extension, aliases] of Object.entries(rewrites)) {
+    if (!(extension in result) && !(extension.slice(1) in result)) {
+      result[extension] = aliases
+    }
+  }
+  return result
+}
+
+// Rolldown accepts a single target or `false` (ignore the module); the
+// resolver takes a list, with `null` for ignore. Its alias map is unordered,
+// so when several aliases match one specifier, which wins is not guaranteed
+// to be the first declared, as it is in Rolldown.
+function toAlias(
+  alias: Record<string, string | string[] | false>,
+): Record<string, Array<string | null>> {
+  return Object.fromEntries(
+    Object.entries(alias).map(([key, value]) => [
+      key,
+      value === false ? [null] : Array.isArray(value) ? value : [value],
+    ]),
+  )
+}
+
+// Rolldown's `tsconfig`: `true` (the default) discovers it per file, a path
+// (relative to the working directory) uses that file and its project
+// references, and `false` turns tsconfig handling off.
+function toTsconfig(
+  value: boolean | string | undefined,
+): ResolveOptions['tsconfig'] {
+  if (value === false) return undefined
+  if (typeof value === 'string') {
+    return { configFile: resolve(value), references: 'auto' }
+  }
+  return 'auto'
+}
+
+function unique(values: string[]): string[] {
+  return [...new Set(values)]
 }
 
 function assertFileUrlEntry(entry: URL): URL {

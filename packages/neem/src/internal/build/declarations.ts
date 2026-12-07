@@ -162,7 +162,12 @@ function resolveRuntimePlanner(
   declarationFile: string,
   declaration: NeemMarkedRuntimeDeclaration,
 ): string {
-  const explicit = resolveBuildEntry(declarationFile, declaration.planner)
+  // The planner builds with the host's Rolldown options.
+  const explicit = resolveBuildEntry(
+    declarationFile,
+    declaration.planner,
+    declaration.host?.build?.rolldown,
+  )
   if (explicit) return String(explicit)
 
   for (const file of plannerFiles) {

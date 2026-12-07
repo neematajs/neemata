@@ -174,7 +174,7 @@ function createPluginNodes(
       throw new Error(`Neem plugin at index [${index}] must have a name`)
 
     const key = `${String(index).padStart(3, '0')}-${sanitizePathPart(name)}`
-    const entry = resolveBuildEntry(configFile, plugin.entry)
+    const entry = resolveBuildEntry(configFile, plugin.entry, rootRolldown)
 
     return {
       key,
@@ -287,7 +287,7 @@ function createLoggerTarget(
     artifact: {
       id: 'logger',
       kind: 'module',
-      entry: resolveRequiredBuildEntry(configFile, logger),
+      entry: resolveRequiredBuildEntry(configFile, logger, rootRolldown),
       rolldown: rootRolldown,
     },
     owner: { type: 'config' },
@@ -324,15 +324,33 @@ function createRuntimeNode(options: {
     toSafeDirName(options.name),
   )
   const declaration = options.runtime.declaration
+  const workerRolldown = mergeOptionalRolldownOptions(
+    normalizeUserRolldownOptions(declaration.worker?.build?.rolldown),
+    options.pluginRolldown,
+    options.rootRolldown,
+  )
+  // The planner runs in the host runner, so it shares the host's build.
+  const hostRolldown = mergeOptionalRolldownOptions(
+    normalizeUserRolldownOptions(declaration.host?.build?.rolldown),
+    options.rootRolldown,
+  )
   const workerEntry = declaration.worker
-    ? resolveRequiredBuildEntry(options.runtime.file, declaration.worker.entry)
+    ? resolveRequiredBuildEntry(
+        options.runtime.file,
+        declaration.worker.entry,
+        workerRolldown,
+      )
     : undefined
   const hostEntry =
-    resolveBuildEntry(options.runtime.file, declaration.host?.entry) ??
-    resolveInternalEntry('../host/default-host')
+    resolveBuildEntry(
+      options.runtime.file,
+      declaration.host?.entry,
+      hostRolldown,
+    ) ?? resolveInternalEntry('../host/default-host')
   const plannerEntry = resolveRequiredBuildEntry(
     options.runtime.file,
     options.runtime.planner,
+    hostRolldown,
   )
   if (!workerEntry && !hostEntry) {
     throw new Error(
@@ -351,11 +369,7 @@ function createRuntimeNode(options: {
             id: 'worker',
             kind: 'worker',
             entry: workerEntry,
-            rolldown: mergeOptionalRolldownOptions(
-              normalizeUserRolldownOptions(declaration.worker?.build?.rolldown),
-              options.pluginRolldown,
-              options.rootRolldown,
-            ),
+            rolldown: workerRolldown,
             chunks: declaration.worker?.build?.chunks,
           },
           owner: { type: 'runtime', name: options.name },
@@ -369,10 +383,7 @@ function createRuntimeNode(options: {
         id: 'host',
         kind: 'module',
         entry: hostEntry,
-        rolldown: mergeOptionalRolldownOptions(
-          normalizeUserRolldownOptions(declaration.host?.build?.rolldown),
-          options.rootRolldown,
-        ),
+        rolldown: hostRolldown,
         chunks: declaration.host?.build?.chunks,
       },
       owner: { type: 'runtime', name: options.name },
@@ -385,11 +396,7 @@ function createRuntimeNode(options: {
         id: 'planner',
         kind: 'module',
         entry: plannerEntry,
-        // The planner runs in the host runner, so it shares the host's build.
-        rolldown: mergeOptionalRolldownOptions(
-          normalizeUserRolldownOptions(declaration.host?.build?.rolldown),
-          options.rootRolldown,
-        ),
+        rolldown: hostRolldown,
         chunks: declaration.host?.build?.chunks,
       },
       owner: { type: 'runtime', name: options.name },
