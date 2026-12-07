@@ -229,7 +229,7 @@ export async function writeProductionImportGuard(path: string): Promise<void> {
   await writeFile(
     path,
     String.raw`
-    const forbidden = /^(rolldown(?:\/|$)|oxc-resolver$)|\/dev\/session\./
+    const forbidden = /^rolldown(?:\/|$)|\/dev\/session\./
     const reject = (specifier) => {
       throw new Error('Production loaded development tooling: ' + specifier)
     }

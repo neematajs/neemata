@@ -1,9 +1,13 @@
 import { dirname, resolve } from 'node:path'
 
-import { ResolverFactory } from 'oxc-resolver'
+import { ResolverFactory } from 'rolldown/experimental'
 
 import type { NeemArtifactEntry } from '../../shared/types.ts'
 
+// Rolldown's own resolver, so an entry resolves to the file Rolldown would pick
+// for the same import. A standalone oxc-resolver drifts from it: 11.25 applies
+// tsconfig `customConditions` and gives files outside `include` the nearest
+// tsconfig, while Rolldown 1.4 bundles without either.
 const resolver = new ResolverFactory({
   conditionNames: ['import', 'module', 'node', 'default'],
   extensions: ['.ts', '.mts', '.js', '.mjs', '.json', '.node'],
