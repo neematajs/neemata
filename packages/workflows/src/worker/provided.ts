@@ -49,8 +49,14 @@ export const built = (
       )
       // What an attempt owns stays the attempt's, whatever the layer has:
       // the scope its finalizers run in before it settles, and the span
-      // instrumentation opened for it.
-      const services = Context.omit(Scope.Scope, Tracer.ParentSpan)(own)
+      // instrumentation opened for it. Nor is the memo map of this build
+      // the handler's, which the build adds to what it built: a layer
+      // instrumentation provided around an attempt would not be found in it.
+      const services = Context.omit(
+        Scope.Scope,
+        Tracer.ParentSpan,
+        Layer.CurrentMemoMap,
+      )(own)
       for (const program of programs) provided.set(program, services)
     }
     return provided
