@@ -1,4 +1,3 @@
-import type * as Context from 'effect/Context'
 import type * as Scope from 'effect/Scope'
 
 import type { AnyContract } from '../dsl/declaration.ts'
@@ -9,7 +8,7 @@ import type {
 } from '../dsl/implementation.ts'
 import type { AnySchedule } from '../dsl/schedule.ts'
 import type { AnyTask } from '../dsl/task.ts'
-import type { Program, Registry } from '../program.ts'
+import type { Registry } from '../program.ts'
 import {
   ACTIVITY_SEPARATOR,
   contractKey,
@@ -115,19 +114,9 @@ export function running(
   )
 }
 
-/**
- * The programs of what a worker serves, on `pool` when it names one, with
- * the services it built for their handlers.
- */
-export function serving(
-  served: Served,
-  pool?: string,
-  provided?: ReadonlyMap<Program, Context.Context<never>>,
-): Registry {
-  return registry(
-    running(served, pool).flatMap(({ programs }) => programs),
-    provided,
-  )
+/** The programs of what a worker serves, on `pool` when it names one. */
+export function serving(served: Served, pool?: string): Registry {
+  return registry(running(served, pool).flatMap(({ programs }) => programs))
 }
 
 const listed = (names: ReadonlySet<string>) => Array.from(names).join(', ')

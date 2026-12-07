@@ -1010,7 +1010,9 @@ the layer is built:
   layer and not by what it is fed: a `Db` layer given to two implementations
   with a configuration layer each is one `Db`, built from the first
   configuration. Give each a `Db` layer of its own, `Layer.fresh(Db)` say,
-  when they are to differ.
+  when they are to differ. A handler that provides the layer again inside
+  itself builds another, as it would of any layer its worker does not run
+  in.
 - **Given again**, the layer given first is the nearer one: its services
   come first, and what it requires may come from the next.
 
