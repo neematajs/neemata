@@ -308,6 +308,43 @@ describe('declared failures', () => {
     )
   })
 
+  it.effect(
+    'fail a task whose unreadable failure came with the defect of a finalizer',
+    () => {
+      const Odd = Task.make('errors.odd-pair', {
+        revision: 'v1',
+        pool: 'default',
+        input: Schema.String,
+        output: Schema.String,
+      })
+      // Two failures are stored as the rendering of both, which reads them.
+      // Not a getter that throws: joining the two reads it, and has the
+      // error it threw in place of this failure.
+      class Unreadable {
+        toJSON(): never {
+          throw new Error('no json')
+        }
+      }
+      const failure = new Unreadable()
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          const run = yield* Odd.start('x')
+          yield* serve({
+            tasks: [Odd],
+            implementations: [
+              Odd.implement(() =>
+                Effect.ensuring(Effect.fail(failure), Effect.die('finalizer')),
+              ),
+            ],
+          })
+          const failed = yield* Effect.flip(Odd.wait(run.id))
+          expect(failed).toMatchObject({ _tag: 'RunFailed' })
+        }),
+      )
+    },
+  )
+
   it.effect('fail the run even when the failure cannot be serialized', () => {
     const Odd = DynamicWorkflow.make('errors.odd', {
       revision: 'v1',

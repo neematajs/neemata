@@ -1,3 +1,4 @@
+import * as Cause from 'effect/Cause'
 import * as Formatter from 'effect/Formatter'
 
 import type { StoredError } from './model.ts'
@@ -6,13 +7,29 @@ import { errorLike, storedError } from './model.ts'
 // Apart from the model, which the inspector entry loads and a browser with
 // it: this needs a package.
 
+const UNREADABLE = 'A failure that could not be read'
+
 /** A value as text, whatever reading it throws. */
 function rendered(value: unknown): string {
   try {
     return Formatter.format(value)
   } catch {
-    return 'A failure that could not be read'
+    return UNREADABLE
   }
+}
+
+/**
+ * A cause of more than one failure, a failure beside the defect of a
+ * finalizer say, as it is stored: whole, as its rendering, since picking
+ * one of them would lose the others. Rendering reads them, so it is guarded
+ * as `storedFailure` is.
+ */
+export function storedCause(cause: Cause.Cause<unknown>): StoredError {
+  let message = UNREADABLE
+  try {
+    message = Cause.pretty(cause)
+  } catch {}
+  return { name: 'WorkflowHandlerError', message }
 }
 
 /** What a failure said, when it does not read as an error with a message. */
