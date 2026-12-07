@@ -28,12 +28,11 @@ export function deployment(options?: InMemory.InMemoryOptions) {
  * a second costs seconds on slow runners. The timers of these tests have a
  * minute or more of room for a later poll.
  */
-const during = <R>(
-  workers: (
-    pollMs: number,
-  ) => readonly Effect.Effect<
+const during = <E, R>(
+  workers: (pollMs: number) => readonly Effect.Effect<
     never,
-    CleanupTimeout | DefinitionConflict | StorageError,
+    // And what building a layer given to an implementation fails with.
+    CleanupTimeout | DefinitionConflict | StorageError | E,
     R
   >[],
   ms: number,
@@ -53,9 +52,9 @@ export const coordinate = <const L extends AnyImplementation = never>(
   ms = 0,
 ) => during((pollMs) => [Worker.coordinator({ ...served, pollMs })], ms)
 
-/** An execution worker alone: nothing advances the runs. */
+/** An execution worker alone, of one pool or of all: nothing advances the runs. */
 export const execute = <const L extends AnyImplementation = never>(
-  served: Worker.Served<L>,
+  served: Worker.Served<L> & { readonly pool?: string },
   ms = 0,
 ) =>
   during(

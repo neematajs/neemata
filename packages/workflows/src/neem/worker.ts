@@ -1,8 +1,6 @@
 import type { NeemRuntimeWorkerContext } from '@nmtjs/neem'
 import { defineEffectWorker } from '@nmtjs/effect/neem/worker'
-import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
-import * as Exit from 'effect/Exit'
 import * as Layer from 'effect/Layer'
 import * as Scope from 'effect/Scope'
 
@@ -11,8 +9,8 @@ import type { AnySchedule } from '../dsl/schedule.ts'
 import type { Store } from '../store.ts'
 import type { PoolServices, Served } from '../worker/index.ts'
 import type { WorkerData } from './plan.ts'
-import { CleanupTimeout } from '../errors.ts'
 import { coordinator, execution, verify } from '../worker/index.ts'
+import { abandoned } from '../worker/provided.ts'
 import { logging } from './logger.ts'
 
 /** `data` names the thread's role and pool; `logger` is the worker's logger. */
@@ -53,18 +51,6 @@ export type WorkflowsWorker<L extends AnyImplementation = AnyImplementation> =
  * released once those have ended. It may use the store, as handlers may.
  */
 type HandlerLayer<R> = Layer.Layer<R, unknown, Store>
-
-/**
- * A handler that outlived its cleanup is still running and may still use the
- * thread's services, so those are not released under it: the thread fails as
- * it is and Neem replaces it.
- */
-const abandoned = (exit: Exit.Exit<unknown, unknown>) =>
-  Exit.isFailure(exit) &&
-  exit.cause.reasons.some(
-    (reason) =>
-      Cause.isFailReason(reason) && reason.error instanceof CleanupTimeout,
-  )
 
 /** The worker of a thread's role. Throws for what must not start. */
 function serve(

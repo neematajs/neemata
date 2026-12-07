@@ -51,7 +51,18 @@ A module that starts runs therefore never imports the services its handlers
 need, and two contracts may use each other without an import cycle through
 their handlers. An implementation is a plain value, not a `Layer`; the
 services its handlers require are carried in its type and required by the
-worker that runs them, which is where you provide them. A static workflow without activities
+worker that runs them, which is where you provide them.
+
+`Implementation.provide(layer)` gives the handlers of one implementation
+services of their own: `Report.implement(handler).pipe(
+Implementation.provide(ReplicaDb))`. It reads as `Effect.provide(layer)`
+around the handler, but the layer is built once by each execution worker
+that runs the handler, as it starts, and released when it has stopped. A
+coordinator builds none, and a worker given `pool` only those of its pool.
+The handler sees the layer's services before the worker's; what the layer
+requires, and its build error, become that worker's. One layer value given
+to several implementations, or also around the worker, is one instance per
+worker; a layer made by calling a function twice is two. A static workflow without activities
 has nothing to implement.
 
 ## Schemas and handlers

@@ -36,9 +36,9 @@ export type {
   Uses,
   WorkflowCallOptions,
 } from './durable.ts'
+export { Implementation } from './implementation.ts'
 export type {
   AnyImplementation,
-  Implementation,
   ImplementationServices,
   ImplementedContracts,
 } from './implementation.ts'
