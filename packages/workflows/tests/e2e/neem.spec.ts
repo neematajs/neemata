@@ -177,13 +177,11 @@ describe.each(modes)('Neem hosting the workflow workers in %s', (mode) => {
   it.each([
     {
       registry: 'undeclared-pool',
-      error:
-        'Execution pools [unplanned] named by declarations are not declared',
+      error: 'Execution pools [unplanned] named by contracts are not declared',
     },
     {
       registry: 'incomplete',
-      error:
-        'Tasks [neem.unregistered] referenced by registered workflows are not registered',
+      error: 'Contracts [task [neem.unregistered]] have no implementation',
     },
   ])(
     'refuses to boot the $registry registry',

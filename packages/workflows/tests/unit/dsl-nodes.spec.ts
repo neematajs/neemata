@@ -4,10 +4,15 @@ import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
 import type { RunRecords } from '../../src/model.ts'
-import { task, workflow } from '../../src/dsl/index.ts'
+import { Activity, StaticWorkflow, Task } from '../../src/dsl/index.ts'
 import { serializeWorkflowGraph } from '../../src/graph/index.ts'
-import { node, serve, shape } from '../dsl-support.ts'
-import { Carriers, Fulfillment } from '../fixtures/fulfillment.ts'
+import { serving } from '../../src/worker/serve.ts'
+import { node, programOf, serve, shape } from '../dsl-support.ts'
+import {
+  Carriers,
+  Fulfillment,
+  FulfillmentImplementations,
+} from '../fixtures/fulfillment.ts'
 
 const Line = Schema.Struct({
   sku: Schema.String,
@@ -43,76 +48,111 @@ const text = { pool: 'test', input: Schema.String, output: Schema.String }
 function author() {
   const log: [step: string, input?: unknown][] = []
 
-  function logged<Input, Output>(step: string, run: (input: Input) => Output) {
-    return (input: Input) =>
+  function logged<Input, Output>(
+    step: string,
+    run: (input: Input) => Output,
+  ): (input: Input) => Effect.Effect<Output> {
+    return (input) =>
       Effect.sync(() => {
         log.push([step, input])
         return run(input)
       })
   }
 
-  const Screen = task({
-    name: 'order.screen',
+  const Screen = Task.make('order.screen', {
     pool: 'risk',
     input: Schema.String,
     output: Risk,
-    handler: logged('screen', () => 'low' as const),
   })
-  const Reserve = task({
-    name: 'stock.reserve',
+  const ScreenImplementation = Screen.implement(
+    logged('screen', (_order: string) => 'low' as const),
+  )
+  const Reserve = Task.make('stock.reserve', {
     pool: 'warehouse',
     input: Line,
     output: Reserved,
-    handler: logged('reserve', ({ sku, quantity }) => ({
+  })
+  const ReserveImplementation = Reserve.implement(
+    logged('reserve', ({ sku, quantity }: typeof Line.Type) => ({
       sku,
       bin: `bin-${quantity}`,
     })),
-  })
-
-  const Ship = workflow(
-    { name: 'parcel.ship', pool: 'shipping', input: Parcel, output: Label },
-    function* (w) {
-      return yield* w.activity('label', {
-        title: 'Label',
-        input: Parcel,
-        output: Label,
-        from: w.input,
-        handler: logged('label', ({ order, sku }) => ({
-          sku,
-          tracking: `${order}/${sku}`,
-        })),
-      })
-    },
   )
 
-  const Root = workflow(
-    { name: 'fulfillment', pool: 'fulfillment', input: Order, output: Summary },
+  const Ship = StaticWorkflow.make(
+    'parcel.ship',
+    {
+      pool: 'shipping',
+      input: Parcel,
+      output: Label,
+      activities: {
+        label: Activity.make({ title: 'Label', input: Parcel, output: Label }),
+      },
+    },
+    function* (w) {
+      return yield* w.label({ input: w.input })
+    },
+  )
+  const ShipImplementation = Ship.implement({
+    label: logged('label', ({ order, sku }: typeof Parcel.Type) => ({
+      sku,
+      tracking: `${order}/${sku}`,
+    })),
+  })
+
+  const Root = StaticWorkflow.make(
+    'fulfillment',
+    {
+      pool: 'fulfillment',
+      input: Order,
+      output: Summary,
+      activities: {
+        units: Activity.make({
+          description: 'Counts the units',
+          input: Lines,
+          // Stored as a string, read back as a number.
+          output: Schema.NumberFromString,
+          retry: { attempts: 2 },
+          timeout: '5s',
+        }),
+        gift: Activity.make({
+          title: 'Gift',
+          input: Schema.String,
+          output: Schema.String,
+        }),
+        plain: Activity.make({
+          input: Schema.Number,
+          output: Schema.String,
+          timeout: '1s',
+        }),
+        collect: Activity.make({
+          title: 'Collect',
+          description: 'Lists the tracking codes',
+          input: Labels,
+          output: Tracking,
+          retry: { attempts: 3 },
+          timeout: '15s',
+        }),
+      },
+      uses: { screen: Screen, reserve: Reserve, ship: Ship },
+    },
     function* (w) {
       const checks = yield* w.parallel('checks', {
         title: 'Checks',
         members: (p) => ({
-          units: p.activity({
-            description: 'Counts the units',
-            input: Lines,
-            // Stored as a string, read back as a number.
-            output: Schema.NumberFromString,
-            from: Effect.map(w.input, ({ lines }) => {
+          units: p.units({
+            input: Effect.map(w.input, ({ lines }) => {
               log.push(['units input'])
               return lines
             }),
-            retry: { attempts: 2 },
-            timeout: '5s',
-            handler: logged('units', (lines) =>
-              lines.reduce((sum, line) => sum + line.quantity, 0),
-            ),
           }),
-          risk: p.task(Screen, {
+          risk: p.screen({
             input: Effect.map(w.input, ({ id }) => id),
             timeout: '10s',
           }),
         }),
       })
-      const reserved = yield* w.mapTask('reserve', Reserve, {
+      const reserved = yield* w.reserve.map({
         description: 'Reserves every line',
         item: Line,
         items: Effect.map(w.input, ({ lines }) => {
@@ -128,7 +168,7 @@ function author() {
         retry: { attempts: 2 },
         timeout: '20s',
       })
-      const shipped = yield* w.mapWorkflow('ship', Ship, {
+      const shipped = yield* w.ship.map({
         title: 'Ship',
         item: Reserved,
         items: Effect.map(reserved, ({ items }) =>
@@ -144,34 +184,13 @@ function author() {
           return gift ? 'gift' : 'plain'
         }),
         cases: (p) => ({
-          gift: p.activity({
-            title: 'Gift',
-            input: Schema.String,
-            output: Schema.String,
-            from: Effect.map(w.input, ({ id }) => id),
-            handler: logged('gift', (order) => `gift:${order}`),
-          }),
-          plain: p.activity({
-            input: Schema.Number,
-            output: Schema.String,
-            from: Effect.map(checks, ({ units }) => units),
-            timeout: '1s',
-            handler: logged('plain', (units) => `plain:${units}`),
-          }),
+          gift: p.gift({ input: Effect.map(w.input, ({ id }) => id) }),
+          plain: p.plain({ input: Effect.map(checks, ({ units }) => units) }),
         }),
       })
-      const tracking = yield* w.activity('collect', {
-        title: 'Collect',
-        description: 'Lists the tracking codes',
-        input: Labels,
-        output: Tracking,
-        from: Effect.map(shipped, ({ items }) =>
+      const tracking = yield* w.collect({
+        input: Effect.map(shipped, ({ items }) =>
           items.map(({ output }) => output),
-        ),
-        retry: { attempts: 3 },
-        timeout: '15s',
-        handler: logged('collect', (labels) =>
-          labels.map((label) => label.tracking),
         ),
       })
 
@@ -187,8 +206,32 @@ function author() {
       })
     },
   )
+  const RootImplementation = Root.implement({
+    units: logged('units', (lines: typeof Lines.Type) =>
+      lines.reduce((sum, line) => sum + line.quantity, 0),
+    ),
+    gift: logged('gift', (order: string) => `gift:${order}`),
+    plain: logged('plain', (units: number) => `plain:${units}`),
+    collect: logged('collect', (labels: typeof Labels.Type) =>
+      labels.map((label) => label.tracking),
+    ),
+  })
 
-  return { log, Root, Ship, Screen, Reserve }
+  return {
+    log,
+    Root,
+    RootImplementation,
+    Ship,
+    served: {
+      workflows: [Root],
+      implementations: [
+        RootImplementation,
+        ShipImplementation,
+        ScreenImplementation,
+        ReserveImplementation,
+      ],
+    },
+  }
 }
 
 const order = {
@@ -221,9 +264,9 @@ describe('activities, parallel and maps', () => {
   })
 
   it('builds the program the engine runs, and the graph a frontend receives', () => {
-    const { Root } = author()
+    const { RootImplementation, Root } = author()
 
-    expect(shape(Root.program)).toEqual({
+    expect(shape(programOf(RootImplementation))).toEqual({
       kind: 'workflow',
       name: 'fulfillment',
       steps: [
@@ -348,9 +391,9 @@ describe('activities, parallel and maps', () => {
     'runs every node and only the $ran activity case',
     ({ gift, note, ran, skipped }) =>
       Effect.gen(function* () {
-        const { log, Root } = author()
+        const { log, Root, served } = author()
 
-        const records = yield* serve(Root.programs).run(Root, {
+        const records = yield* serve(served).run(Root, {
           ...order,
           gift,
         })
@@ -443,10 +486,13 @@ describe('activities, parallel and maps', () => {
         const outputs: unknown[] = []
 
         for (const gift of [false, true]) {
-          const records = yield* serve(Fulfillment.programs, context).run(
-            Fulfillment,
-            { ...order, gift },
-          )
+          const records = yield* serve(
+            {
+              workflows: [Fulfillment],
+              implementations: FulfillmentImplementations,
+            },
+            context,
+          ).run(Fulfillment, { ...order, gift })
           outputs.push(records.run.output)
         }
 
@@ -508,7 +554,13 @@ describe('activities, parallel and maps', () => {
         const context = Context.make(Carriers, {
           book: (order, sku) => Effect.succeed(`${order}-${sku}`),
         })
-        const engine = serve(Fulfillment.programs, context)
+        const engine = serve(
+          {
+            workflows: [Fulfillment],
+            implementations: FulfillmentImplementations,
+          },
+          context,
+        )
         const records: RunRecords = JSON.parse(
           JSON.stringify(
             yield* engine.run(Fulfillment, { ...order, gift: true }),
@@ -561,62 +613,92 @@ describe('parallel settlement', () => {
   function author() {
     const calls = { card: 0, stock: 0, audit: 0, after: 0 }
 
-    const Stock = task({
-      ...text,
-      name: 'stock',
-      handler: (input) =>
-        Effect.sync(() => {
-          calls.stock++
-          return `stock:${input}`
-        }),
-    })
-    const Audit = workflow({ ...text, name: 'audit' }, function* (w) {
-      return yield* w.activity('record', {
-        input: Schema.String,
-        output: Schema.String,
-        from: w.input,
-        handler: (input) =>
-          Effect.sync(() => {
-            calls.audit++
-            return `audit:${input}`
+    const Stock = Task.make('stock', text)
+    const StockImplementation = Stock.implement((input) =>
+      Effect.sync(() => {
+        calls.stock++
+        return `stock:${input}`
+      }),
+    )
+    const Audit = StaticWorkflow.make(
+      'audit',
+      {
+        ...text,
+        activities: {
+          record: Activity.make({
+            input: Schema.String,
+            output: Schema.String,
           }),
-      })
-    })
-    const After = task({
-      ...text,
-      name: 'after',
-      handler: (input) =>
+        },
+      },
+      function* (w) {
+        return yield* w.record({ input: w.input })
+      },
+    )
+    const AuditImplementation = Audit.implement({
+      record: (input) =>
         Effect.sync(() => {
-          calls.after++
-          return input
+          calls.audit++
+          return `audit:${input}`
         }),
     })
+    const After = Task.make('after', text)
+    const AfterImplementation = After.implement((input) =>
+      Effect.sync(() => {
+        calls.after++
+        return input
+      }),
+    )
 
-    const flow = (fail: boolean) =>
-      workflow({ ...text, name: 'flow' }, function* (w) {
-        const all = yield* w.parallel('all', {
-          members: (p) => ({
-            card: p.activity({
+    const flow = (fail: boolean) => {
+      const Flow = StaticWorkflow.make(
+        'flow',
+        {
+          ...text,
+          activities: {
+            card: Activity.make({
               input: Schema.String,
               output: Schema.String,
-              from: w.input,
-              handler: (input) =>
-                Effect.suspend(() => {
-                  calls.card++
-                  return fail
-                    ? Effect.fail(new Error('card declined'))
-                    : Effect.succeed(`card:${input}`)
-                }),
             }),
-            stock: p.task(Stock, { input: w.input }),
-            audit: p.workflow(Audit, { input: w.input }),
-          }),
-        })
+          },
+          uses: { stock: Stock, audit: Audit, after: After },
+        },
+        function* (w) {
+          const all = yield* w.parallel('all', {
+            members: (p) => ({
+              card: p.card({ input: w.input }),
+              stock: p.stock({ input: w.input }),
+              audit: p.audit({ input: w.input }),
+            }),
+          })
 
-        return yield* w.task('after', After, {
-          input: Effect.map(all, (members) => Object.values(members).join(' ')),
-        })
+          return yield* w.after({
+            input: Effect.map(all, (members) =>
+              Object.values(members).join(' '),
+            ),
+          })
+        },
+      )
+      const FlowImplementation = Flow.implement({
+        card: (input) =>
+          Effect.suspend(() => {
+            calls.card++
+            return fail
+              ? Effect.fail(new Error('card declined'))
+              : Effect.succeed(`card:${input}`)
+          }),
       })
+      const engine = serve({
+        workflows: [Flow],
+        implementations: [
+          FlowImplementation,
+          StockImplementation,
+          AuditImplementation,
+          AfterImplementation,
+        ],
+      })
+      return { Flow, engine }
+    }
 
     return { calls, flow }
   }
@@ -624,9 +706,9 @@ describe('parallel settlement', () => {
   it.effect('settles every member before failing', () =>
     Effect.gen(function* () {
       const { calls, flow } = author()
-      const Flow = flow(true)
+      const { Flow, engine } = flow(true)
 
-      const failed = yield* serve(Flow.programs).run(Flow, 'o-1')
+      const failed = yield* engine.run(Flow, 'o-1')
 
       // The failure does not stop its siblings, and nothing later runs.
       expect(failed.run).toMatchObject({
@@ -650,9 +732,9 @@ describe('parallel settlement', () => {
   it.effect('hands every member`s output to the next step, by key', () =>
     Effect.gen(function* () {
       const { calls, flow } = author()
-      const Flow = flow(false)
+      const { Flow, engine } = flow(false)
 
-      const records = yield* serve(Flow.programs).run(Flow, 'o-1')
+      const records = yield* engine.run(Flow, 'o-1')
 
       expect(records.run).toMatchObject({
         status: 'completed',
@@ -665,22 +747,34 @@ describe('parallel settlement', () => {
   it.effect('retries an activity under the policy its step declares', () =>
     Effect.gen(function* () {
       const attempts = { count: 0 }
-      const Flow = workflow({ ...text, name: 'flaky' }, function* (w) {
-        return yield* w.activity('step', {
-          input: Schema.String,
-          output: Schema.String,
-          from: w.input,
-          retry: { attempts: 2 },
-          handler: (input) =>
-            Effect.suspend(() =>
-              ++attempts.count === 1
-                ? Effect.fail(new Error('first attempt failed'))
-                : Effect.succeed(input.toUpperCase()),
-            ),
-        })
+      const Flow = StaticWorkflow.make(
+        'flaky',
+        {
+          ...text,
+          activities: {
+            step: Activity.make({
+              input: Schema.String,
+              output: Schema.String,
+            }),
+          },
+        },
+        function* (w) {
+          return yield* w.step({ input: w.input, retry: { attempts: 2 } })
+        },
+      )
+      const FlowImplementation = Flow.implement({
+        step: (input) =>
+          Effect.suspend(() =>
+            ++attempts.count === 1
+              ? Effect.fail(new Error('first attempt failed'))
+              : Effect.succeed(input.toUpperCase()),
+          ),
       })
 
-      const records = yield* serve(Flow.programs).run(Flow, 'paid')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [FlowImplementation],
+      }).run(Flow, 'paid')
 
       expect(records.run).toMatchObject({ status: 'completed', output: 'PAID' })
       expect(attempts.count).toBe(2)
@@ -704,27 +798,40 @@ describe('maps', () => {
     const computed = { items: 0, input: [] as [item: number, index: number][] }
     const failed = new Set<number>()
 
-    const Double = task({
-      name: 'double',
+    const Double = Task.make('double', {
       pool: 'test',
       input: Schema.NumberFromString,
       output: Schema.Number,
-      handler: (value) =>
-        Effect.suspend(() => {
-          calls.push(value)
-          if (!flaky.includes(value) || failed.has(value)) {
-            return Effect.succeed(value * 2)
-          }
-
-          failed.add(value)
-          return Effect.fail(new Error(`cannot double ${value}`))
-        }),
     })
-    const Flow = workflow(
-      { name: 'doubling', pool: 'test', input: Numbers, output: Doubled },
+    const DoubleImplementation = Double.implement((value) =>
+      Effect.suspend(() => {
+        calls.push(value)
+        if (!flaky.includes(value) || failed.has(value)) {
+          return Effect.succeed(value * 2)
+        }
+
+        failed.add(value)
+        return Effect.fail(new Error(`cannot double ${value}`))
+      }),
+    )
+    const Flow = StaticWorkflow.make(
+      'doubling',
+      {
+        pool: 'test',
+        input: Numbers,
+        output: Doubled,
+        activities: {
+          collect: Activity.make({
+            input: Schema.Array(Schema.Number),
+            output: Doubled,
+          }),
+        },
+        uses: { double: Double },
+      },
       function* (w) {
-        const doubled = yield* w.mapTask('each', Double, {
+        const doubled = yield* w.double.map({
           ...options,
+          name: 'each',
           item: Schema.NumberFromString,
           items: Effect.map(w.input, (numbers) => {
             computed.items++
@@ -737,25 +844,29 @@ describe('maps', () => {
             }),
         })
 
-        return yield* w.activity('collect', {
-          input: Schema.Array(Schema.Number),
-          output: Doubled,
-          from: Effect.map(doubled, ({ items }) =>
+        return yield* w.collect({
+          input: Effect.map(doubled, ({ items }) =>
             items.map(({ output }) => output),
           ),
-          handler: (values) => Effect.succeed({ values, runs: values.length }),
         })
       },
     )
+    const FlowImplementation = Flow.implement({
+      collect: (values) => Effect.succeed({ values, runs: values.length }),
+    })
+    const engine = serve({
+      workflows: [Flow],
+      implementations: [FlowImplementation, DoubleImplementation],
+    })
 
-    return { calls, computed, Flow }
+    return { calls, computed, Flow, engine }
   }
 
   it.effect('completes an empty map and runs the steps after it', () =>
     Effect.gen(function* () {
-      const { calls, computed, Flow } = author()
+      const { calls, computed, Flow, engine } = author()
 
-      const records = yield* serve(Flow.programs).run(Flow, [])
+      const records = yield* engine.run(Flow, [])
 
       expect(records.run).toMatchObject({
         status: 'completed',
@@ -775,8 +886,7 @@ describe('maps', () => {
     'starts at most `concurrency` items at once and lists outputs by index',
     () =>
       Effect.gen(function* () {
-        const { calls, computed, Flow } = author({ concurrency: 2 })
-        const engine = serve(Flow.programs)
+        const { calls, computed, Flow, engine } = author({ concurrency: 2 })
         const run = yield* engine.start(Flow, [5, 4, 3, 2, 1])
         const started: number[] = []
 
@@ -819,9 +929,9 @@ describe('maps', () => {
 
   it.effect('keeps item order when a retried item finishes last', () =>
     Effect.gen(function* () {
-      const { calls, Flow } = author({ retry: { attempts: 2 } }, [7])
+      const { calls, Flow, engine } = author({ retry: { attempts: 2 } }, [7])
 
-      const records = yield* serve(Flow.programs).run(Flow, [7, 8, 9])
+      const records = yield* engine.run(Flow, [7, 8, 9])
 
       expect(calls).toEqual([7, 8, 9, 7])
       expect(records.run.output).toEqual({ values: [14, 16, 18], runs: 3 })
@@ -830,9 +940,9 @@ describe('maps', () => {
 
   it.effect('settles every item before failing', () =>
     Effect.gen(function* () {
-      const { calls, computed, Flow } = author({}, [2])
+      const { calls, computed, Flow, engine } = author({}, [2])
 
-      const failed = yield* serve(Flow.programs).run(Flow, [1, 2, 3])
+      const failed = yield* engine.run(Flow, [1, 2, 3])
 
       expect(failed.run).toMatchObject({
         status: 'failed',
@@ -851,23 +961,35 @@ describe('maps', () => {
 
   it.effect('starts one child workflow per item', () =>
     Effect.gen(function* () {
-      const Shout = workflow({ ...text, name: 'shout' }, function* (w) {
-        return yield* w.activity('upper', {
-          input: Schema.String,
-          output: Schema.String,
-          from: w.input,
-          handler: (input) => Effect.succeed(input.toUpperCase()),
-        })
-      })
-      const Flow = workflow(
+      const Shout = StaticWorkflow.make(
+        'shout',
         {
-          name: 'shouting',
+          ...text,
+          activities: {
+            upper: Activity.make({
+              input: Schema.String,
+              output: Schema.String,
+            }),
+          },
+        },
+        function* (w) {
+          return yield* w.upper({ input: w.input })
+        },
+      )
+      const ShoutImplementation = Shout.implement({
+        upper: (input) => Effect.succeed(input.toUpperCase()),
+      })
+      const Flow = StaticWorkflow.make(
+        'shouting',
+        {
           pool: 'test',
           input: Schema.Array(Schema.String),
           output: Schema.String,
+          uses: { shout: Shout },
         },
         function* (w) {
-          const shouted = yield* w.mapWorkflow('each', Shout, {
+          const shouted = yield* w.shout.map({
+            name: 'each',
             item: Schema.String,
             items: w.input,
             input: (word, index) =>
@@ -882,12 +1004,20 @@ describe('maps', () => {
           )
         },
       )
-      const engine = serve(Flow.programs)
+      const served = {
+        workflows: [Flow],
+        implementations: [ShoutImplementation],
+      }
+      const engine = serve(served)
 
       const records = yield* engine.run(Flow, ['a', 'b'])
 
       expect(Flow.workflows).toEqual([Flow, Shout])
-      expect(Flow.programs).toEqual([Flow.program, Shout.program])
+      const registry = serving(served)
+      expect(registry.tasks).toEqual([])
+      expect(
+        registry.workflows.map((route) => registry.workflow(route)),
+      ).toEqual([programOf(Flow), programOf(ShoutImplementation)])
       expect(records.run.output).toBe('1/2 A, 2/2 B')
       expect(
         engine.inspect
@@ -903,23 +1033,18 @@ describe('maps', () => {
 })
 
 describe('node misuse', () => {
-  const Echo = task({
-    ...text,
-    name: 'echo',
-    handler: (input) => Effect.succeed(input),
-  })
-  const echo = {
-    input: Schema.String,
-    output: Schema.String,
-    handler: (input: string) => Effect.succeed(input),
-  }
+  const Echo = Task.make('echo', text)
+  const EchoImplementation = Echo.implement((input) => Effect.succeed(input))
+  const echoing = { ...text, uses: { echo: Echo } }
+  const echo = { input: Schema.String, output: Schema.String }
+  const handler = (input: string) => Effect.succeed(input)
 
   it('rejects a parallel member that was not built by the members builder', () => {
     expect(() =>
-      workflow({ ...text, name: 'rooted' }, function* (w) {
+      StaticWorkflow.make('rooted', echoing, function* (w) {
         yield* w.parallel('both', {
           // @ts-expect-error A step plan is not a member.
-          members: () => ({ only: w.task('step', Echo, { input: w.input }) }),
+          members: () => ({ only: w.echo({ name: 'step', input: w.input }) }),
         })
         return w.input
       }),
@@ -930,16 +1055,17 @@ describe('node misuse', () => {
 
   it('rejects member keys and map options the engine rejects', () => {
     expect(() =>
-      workflow({ ...text, name: 'reserved' }, function* (w) {
+      StaticWorkflow.make('reserved', echoing, function* (w) {
         yield* w.parallel('both', {
-          members: (p) => ({ constructor: p.task(Echo, { input: w.input }) }),
+          members: (p) => ({ constructor: p.echo({ input: w.input }) }),
         })
         return w.input
       }),
     ).toThrow('Workflow parallel member key cannot be "constructor": both')
     expect(() =>
-      workflow({ ...text, name: 'unbounded' }, function* (w) {
-        yield* w.mapTask('each', Echo, {
+      StaticWorkflow.make('unbounded', echoing, function* (w) {
+        yield* w.echo.map({
+          name: 'each',
           item: Schema.String,
           items: Effect.succeed([]),
           input: (item) => Effect.succeed(item),
@@ -955,18 +1081,17 @@ describe('node misuse', () => {
 
     // Only a computed key makes `__proto__` an own property of the literal.
     expect(() =>
-      workflow({ ...text, name: 'reserved' }, function* (w) {
-        yield* w.parallel('both', {
-          members: (p) => ({
-            ['__proto__']: p.activity({
-              input: Schema.String,
-              output: Schema.String,
-              from: w.input,
-              handler: (input) => Effect.sync(() => `${input}:${++calls}`),
-            }),
-          }),
-        })
-        return w.input
+      StaticWorkflow.make(
+        'reserved',
+        { ...text, activities: { echo: Activity.make(echo) } },
+        function* (w) {
+          yield* w.parallel('both', {
+            members: (p) => ({ ['__proto__']: p.echo({ input: w.input }) }),
+          })
+          return w.input
+        },
+      ).implement({
+        echo: (input) => Effect.sync(() => `${input}:${++calls}`),
       }),
     ).toThrow('Workflow parallel member key cannot be "__proto__": both')
     expect(calls).toBe(0)
@@ -974,33 +1099,42 @@ describe('node misuse', () => {
 
   it('rejects an activity without a source or a handler', () => {
     expect(() =>
-      workflow({ ...text, name: 'sourceless' }, function* (w) {
-        // @ts-expect-error An activity declares where its input comes from.
-        return yield* w.activity('step', echo)
-      }),
+      StaticWorkflow.make(
+        'sourceless',
+        { ...text, activities: { step: Activity.make(echo) } },
+        function* (w) {
+          // @ts-expect-error An activity declares where its input comes from.
+          return yield* w.step({})
+        },
+      ),
     ).toThrow(
       '[sourceless.step] needs a reference or an Effect computed from references, received undefined',
     )
-    expect(() =>
-      workflow({ ...text, name: 'idle' }, function* (w) {
+    const Idle = StaticWorkflow.make(
+      'idle',
+      { ...text, activities: { only: Activity.make(echo) } },
+      function* (w) {
         return yield* w.branch('choice', {
           select: Effect.succeed('only' as const),
-          cases: (p) => ({
-            // @ts-expect-error An activity declares its handler.
-            only: p.activity({ ...echo, from: w.input, handler: undefined }),
-          }),
+          cases: (p) => ({ only: p.only({ input: w.input }) }),
         })
-      }),
-    ).toThrow('Missing activity handler [idle.choice.only]')
+      },
+    )
+    // The handler is the implementation's: it is refused where it is given.
+    expect(() =>
+      // @ts-expect-error An activity declares its handler.
+      Idle.implement({ only: undefined }),
+    ).toThrow('Missing activity handler [idle.only]')
   })
 
   it('rejects a map without its items or its item input', () => {
     expect(() =>
-      workflow({ ...text, name: 'itemless' }, function* (w) {
+      StaticWorkflow.make('itemless', echoing, function* (w) {
         // @ts-expect-error A map declares its items.
-        yield* w.mapTask('each', Echo, {
+        yield* w.echo.map<string>({
+          name: 'each',
           item: Schema.String,
-          input: (item: string) => Effect.succeed(item),
+          input: (item) => Effect.succeed(item),
         })
         return w.input
       }),
@@ -1008,9 +1142,10 @@ describe('node misuse', () => {
       '[itemless.each] needs a reference or an Effect computed from references, received undefined',
     )
     expect(() =>
-      workflow({ ...text, name: 'inputless' }, function* (w) {
+      StaticWorkflow.make('inputless', echoing, function* (w) {
         // @ts-expect-error A map declares each item's input.
-        yield* w.mapTask('each', Echo, {
+        yield* w.echo.map({
+          name: 'each',
           item: Schema.String,
           items: Effect.succeed([]),
         })
@@ -1023,9 +1158,10 @@ describe('node misuse', () => {
 
   it('rejects a step declared without one of its schemas', () => {
     expect(() =>
-      workflow({ ...text, name: 'schemaless' }, function* (w) {
+      StaticWorkflow.make('schemaless', echoing, function* (w) {
         // @ts-expect-error A map declares the schema of its items.
-        yield* w.mapTask('each', Echo, {
+        yield* w.echo.map({
+          name: 'each',
           items: Effect.succeed([]),
           input: (_item, index) => Effect.succeed(`${index}`),
         })
@@ -1033,23 +1169,31 @@ describe('node misuse', () => {
       }),
     ).toThrow('Missing schema for map item [schemaless.each]')
     expect(() =>
-      workflow({ ...text, name: 'schemaless' }, function* (w) {
-        yield* w.activity('step', {
-          ...echo,
-          from: w.input,
-          // @ts-expect-error An activity declares the schema of its output.
-          output: undefined,
-        })
-        return w.input
-      }),
+      StaticWorkflow.make(
+        'schemaless',
+        {
+          ...text,
+          activities: {
+            step: Activity.make({
+              ...echo,
+              // @ts-expect-error An activity declares the schema of its output.
+              output: undefined,
+            }),
+          },
+        },
+        function* (w) {
+          yield* w.step({ input: w.input })
+          return w.input
+        },
+      ),
     ).toThrow('Missing schema for activity output [schemaless.step]')
   })
 
   it('rejects another workflow`s reference in any new construct', () => {
     function build(inner: (outer: string) => unknown) {
       return () =>
-        workflow({ ...text, name: 'outer' }, function* (w) {
-          const first = yield* w.task('first', Echo, { input: w.input })
+        StaticWorkflow.make('outer', echoing, function* (w) {
+          const first = yield* w.echo({ name: 'first', input: w.input })
           // The reference is smuggled past the types on purpose.
           inner(first as unknown as string)
           return first
@@ -1057,22 +1201,23 @@ describe('node misuse', () => {
     }
     const foreign = (label: string) =>
       `Reference [outer.first] belongs to another workflow and cannot be read in [${label}]`
+    const stepping = { ...echoing, activities: { step: Activity.make(echo) } }
 
     expect(
       build((first) =>
-        workflow({ ...text, name: 'inner' }, function* (w) {
+        StaticWorkflow.make('inner', stepping, function* (w) {
           // @ts-expect-error A value is not a reference.
-          return yield* w.activity('step', { ...echo, from: first })
+          return yield* w.step({ input: first })
         }),
       ),
     ).toThrow(foreign('inner.step'))
     expect(
       build((first) =>
-        workflow({ ...text, name: 'inner' }, function* (w) {
+        StaticWorkflow.make('inner', stepping, function* (w) {
           yield* w.parallel('both', {
             members: (p) => ({
               // @ts-expect-error A value is not a reference.
-              one: p.activity({ ...echo, from: first }),
+              one: p.step({ input: first }),
             }),
           })
           return w.input
@@ -1081,8 +1226,9 @@ describe('node misuse', () => {
     ).toThrow(foreign('inner.both.one'))
     expect(
       build((first) =>
-        workflow({ ...text, name: 'inner' }, function* (w) {
-          yield* w.mapTask('each', Echo, {
+        StaticWorkflow.make('inner', echoing, function* (w) {
+          yield* w.echo.map({
+            name: 'each',
             item: Schema.String,
             // @ts-expect-error A value is not a reference.
             items: first,
@@ -1094,11 +1240,11 @@ describe('node misuse', () => {
     ).toThrow(foreign('inner.each'))
     expect(
       build((first) =>
-        workflow({ ...text, name: 'inner' }, function* (w) {
+        StaticWorkflow.make('inner', echoing, function* (w) {
           yield* w.branch('choice', {
             // @ts-expect-error A value is not a reference.
             select: first,
-            cases: (p) => ({ only: p.task(Echo, { input: w.input }) }),
+            cases: (p) => ({ only: p.echo({ input: w.input }) }),
           })
           return w.input
         }),
@@ -1111,39 +1257,55 @@ describe('node misuse', () => {
       name: 'a parallel member',
       message:
         'Reference [late.second] is produced after [late.both.one] and cannot be read there',
-      build: () =>
-        workflow({ ...text, name: 'late' }, function* (w) {
-          // Built before `second` exists, so only a run can tell.
-          yield* w.parallel('both', {
-            members: (p) => ({
-              one: p.activity({ ...echo, from: Effect.suspend(() => second) }),
-            }),
-          })
-          const second = yield* w.task('second', Echo, { input: w.input })
-          return second
-        }),
+      build: () => {
+        const Flow = StaticWorkflow.make(
+          'late',
+          { ...echoing, activities: { one: Activity.make(echo) } },
+          function* (w) {
+            // Built before `second` exists, so only a run can tell.
+            yield* w.parallel('both', {
+              members: (p) => ({
+                one: p.one({ input: Effect.suspend(() => second) }),
+              }),
+            })
+            const second = yield* w.echo({ name: 'second', input: w.input })
+            return second
+          },
+        )
+        return serve({
+          workflows: [Flow],
+          implementations: [
+            Flow.implement({ one: handler }),
+            EchoImplementation,
+          ],
+        }).run(Flow, 'x')
+      },
     },
     {
       name: 'a map item input',
       message:
         'Reference [late.second] is produced after [late.each] and cannot be read there',
-      build: () =>
-        workflow({ ...text, name: 'late' }, function* (w) {
-          yield* w.mapTask('each', Echo, {
+      build: () => {
+        const Flow = StaticWorkflow.make('late', echoing, function* (w) {
+          yield* w.echo.map({
+            name: 'each',
             item: Schema.String,
             items: Effect.map(w.input, (value) => [value]),
             // A bare reference, but returned by a callback only a run calls.
             input: () => second,
           })
-          const second = yield* w.task('second', Echo, { input: w.input })
+          const second = yield* w.echo({ name: 'second', input: w.input })
           return second
-        }),
+        })
+        return serve({
+          workflows: [Flow],
+          implementations: [EchoImplementation],
+        }).run(Flow, 'x')
+      },
     },
   ])('fails the run when $name reads a later step', ({ build, message }) =>
     Effect.gen(function* () {
-      const Flow = build()
-
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* build()
 
       expect(records.run).toMatchObject({
         status: 'failed',

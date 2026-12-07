@@ -1,4 +1,4 @@
-import { Client, Worker, workflow } from '@nmtjs/workflows'
+import { Activity, Client, StaticWorkflow, Worker } from '@nmtjs/workflows'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
@@ -43,31 +43,39 @@ for (const target of targets) {
           const calls = { hold: 0, after: 0 }
           const holding = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const Flow = workflow(
-            { ...text, name: 'outage.flow', pool: 'p' },
+          const Flow = StaticWorkflow.make(
+            'outage.flow',
+            {
+              ...text,
+              pool: 'p',
+              activities: {
+                hold: Activity.make(text),
+                after: Activity.make(text),
+              },
+            },
             function* (w) {
-              const held = yield* w.activity('hold', {
-                ...text,
-                from: w.input,
-                handler: (input) =>
-                  Effect.gen(function* () {
-                    calls.hold += 1
-                    yield* Deferred.succeed(holding, undefined)
-                    yield* Deferred.await(release)
-                    return `${input} held`
-                  }),
-              })
-              return yield* w.activity('after', {
-                ...text,
-                from: held,
-                handler: (input) =>
-                  Effect.sync(() => {
-                    calls.after += 1
-                    return `${input}, then after`
-                  }),
-              })
+              const held = yield* w.hold({ input: w.input })
+              return yield* w.after({ input: held })
             },
           )
+          const FlowImplementation = Flow.implement({
+            hold: (input) =>
+              Effect.gen(function* () {
+                calls.hold += 1
+                yield* Deferred.succeed(holding, undefined)
+                yield* Deferred.await(release)
+                return `${input} held`
+              }),
+            after: (input) =>
+              Effect.sync(() => {
+                calls.after += 1
+                return `${input}, then after`
+              }),
+          })
+          const served = {
+            workflows: [Flow],
+            implementations: [FlowImplementation],
+          }
           const failures: string[] = []
           // A supervisor as a host has one: a worker that fails is started
           // again after a pause.
@@ -84,8 +92,8 @@ for (const target of targets) {
               Effect.provide(remote),
             )
           yield* serve(
-            supervised(Worker.coordinator({ workflows: [Flow], pollMs: 50 })),
-            supervised(Worker.execution({ workflows: [Flow], pollMs: 50 })),
+            supervised(Worker.coordinator({ ...served, pollMs: 50 })),
+            supervised(Worker.execution({ ...served, pollMs: 50 })),
           )
           const run = yield* Client.start(Flow, 'x')
           yield* Deferred.await(holding)

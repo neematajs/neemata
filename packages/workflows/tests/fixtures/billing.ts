@@ -2,7 +2,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import { task, workflow } from '../../src/dsl/index.ts'
+import { StaticWorkflow, Task } from '../../src/dsl/index.ts'
 
 /** The payment provider; the worker supplies it. */
 export class Payments extends Context.Service<
@@ -26,77 +26,84 @@ const Summary = Schema.Struct({
   paidBy: Schema.String,
 })
 
-export const CreateInvoice = task({
-  name: 'billing.invoice',
+export const CreateInvoice = Task.make('billing.invoice', {
   pool: 'billing',
   input: Order,
   output: Invoice,
-  handler: (order) =>
-    Effect.succeed({ id: `inv-${order.id}`, cents: order.cents }),
 })
 
-export const ChargeCard = task({
-  name: 'billing.charge',
+export const CreateInvoiceImplementation = CreateInvoice.implement((order) =>
+  Effect.succeed({ id: `inv-${order.id}`, cents: order.cents }),
+)
+
+export const ChargeCard = Task.make('billing.charge', {
   pool: 'payments',
   input: Invoice,
   output: Receipt,
   retry: { attempts: 3 },
   timeout: '30s',
-  handler: (invoice) =>
-    Effect.gen(function* () {
-      const payments = yield* Payments
-      const paidBy = yield* payments.charge(invoice.id, invoice.cents)
-      return { id: invoice.id, paidBy }
-    }),
 })
 
-export const RequestApproval = task({
-  name: 'billing.approval',
+export const ChargeCardImplementation = ChargeCard.implement((invoice) =>
+  Effect.gen(function* () {
+    const payments = yield* Payments
+    const paidBy = yield* payments.charge(invoice.id, invoice.cents)
+    return { id: invoice.id, paidBy }
+  }),
+)
+
+export const RequestApproval = Task.make('billing.approval', {
   pool: 'billing',
   input: Invoice,
   output: Approval,
-  handler: (invoice) => Effect.succeed({ id: invoice.id, approver: 'finance' }),
 })
 
-export const RecordPayment = task({
-  name: 'billing.record',
+export const RequestApprovalImplementation = RequestApproval.implement(
+  (invoice) => Effect.succeed({ id: invoice.id, approver: 'finance' }),
+)
+
+export const RecordPayment = Task.make('billing.record', {
   pool: 'billing',
   input: Approval,
   output: Receipt,
-  handler: (approval) =>
-    Effect.succeed({ id: approval.id, paidBy: approval.approver }),
 })
 
+export const RecordPaymentImplementation = RecordPayment.implement((approval) =>
+  Effect.succeed({ id: approval.id, paidBy: approval.approver }),
+)
+
 /** The manual case takes two steps, so it is a workflow of its own. */
-export const ManualBilling = workflow(
-  { name: 'billing.manual', pool: 'billing', input: Invoice, output: Receipt },
+export const ManualBilling = StaticWorkflow.make(
+  'billing.manual',
+  {
+    pool: 'billing',
+    input: Invoice,
+    output: Receipt,
+    uses: { approval: RequestApproval, record: RecordPayment },
+  },
   function* (w) {
-    const approval = yield* w.task('approval', RequestApproval, {
-      input: w.input,
-    })
-    return yield* w.task('record', RecordPayment, { input: approval })
+    const approval = yield* w.approval({ input: w.input })
+    return yield* w.record({ input: approval })
   },
 )
 
-export const Billing = workflow(
+export const Billing = StaticWorkflow.make(
+  'billing',
   {
-    name: 'billing',
     pool: 'billing',
     input: Order,
     output: Summary,
     timeout: '1h',
+    uses: { invoice: CreateInvoice, manual: ManualBilling, charge: ChargeCard },
   },
   function* (w) {
-    const invoice = yield* w.task('invoice', CreateInvoice, { input: w.input })
+    const invoice = yield* w.invoice({ input: w.input })
 
     const receipt = yield* w.branch('payment', {
       select: Effect.map(w.input, (order) => order.mode),
       cases: (p) => ({
-        manual: p.workflow(ManualBilling, { input: invoice }),
-        automatic: p.task(ChargeCard, {
-          input: invoice,
-          retry: { attempts: 5 },
-        }),
+        manual: p.manual({ input: invoice }),
+        automatic: p.charge({ input: invoice, retry: { attempts: 5 } }),
       }),
     })
 
@@ -110,3 +117,11 @@ export const Billing = workflow(
     })
   },
 )
+
+/** Every implementation billing needs, for a worker to be given. */
+export const BillingImplementations = [
+  CreateInvoiceImplementation,
+  ChargeCardImplementation,
+  RequestApprovalImplementation,
+  RecordPaymentImplementation,
+] as const

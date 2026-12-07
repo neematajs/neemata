@@ -5,36 +5,47 @@ import * as Schema from 'effect/Schema'
 import type {
   CleanupTimeout,
   DefinitionConflict,
-  ServedWorkflow,
   StorageError,
   Store,
-  Task,
 } from '../../src/index.ts'
-import { Client, schedule, task, Worker, workflow } from '../../src/index.ts'
+import {
+  Client,
+  schedule,
+  StaticWorkflow,
+  Task,
+  Worker,
+} from '../../src/index.ts'
 import {
   Billing,
-  ChargeCard,
-  CreateInvoice,
+  BillingImplementations,
+  CreateInvoiceImplementation,
   ManualBilling,
   Payments,
-  RecordPayment,
-  RequestApproval,
+  RecordPaymentImplementation,
+  RequestApprovalImplementation,
 } from '../fixtures/billing.ts'
 import {
   Carriers,
   Fulfillment,
-  Reserve,
-  Screen,
+  FulfillmentImplementations,
+  FulfillmentImplementation,
+  ReserveImplementation,
+  ScreenImplementation,
   Ship,
+  ShipImplementation,
 } from '../fixtures/fulfillment.ts'
 import { elapse, idle } from '../support.ts'
 import { deployment } from '../typed-support.ts'
 
+// Roots: every child workflow and task they can start is served with them.
 const billing = {
-  workflows: [Billing, ManualBilling],
-  tasks: [CreateInvoice, ChargeCard, RequestApproval, RecordPayment],
+  workflows: [Billing],
+  implementations: BillingImplementations,
 }
-const fulfillment = { workflows: [Fulfillment, Ship], tasks: [Screen, Reserve] }
+const fulfillment = {
+  workflows: [Fulfillment],
+  implementations: FulfillmentImplementations,
+}
 
 const options = { pollMs: 1_000, concurrency: 4 }
 
@@ -80,7 +91,10 @@ describe('the services a worker requires', () => {
     expectTypeOf(
       Worker.execution({
         workflows: [...billing.workflows, ...fulfillment.workflows],
-        tasks: [...billing.tasks, ...fulfillment.tasks],
+        implementations: [
+          ...billing.implementations,
+          ...fulfillment.implementations,
+        ],
       }),
     ).toEqualTypeOf<
       Effect.Effect<
@@ -97,29 +111,43 @@ describe('the services a worker requires', () => {
       Effect.Effect<never, CleanupTimeout | StorageError, Store | Payments>
     >()
 
-    const erased: {
-      workflows: readonly ServedWorkflow<string, any, any, Carriers>[]
-      // Not `AnyTask`: its services are `any`, which would stand in for
-      // Carriers and for anything else, and so prove nothing.
-      tasks: readonly Task<string, any, any, never>[]
-    } = { workflows: [Ship], tasks: [] }
+    // A contract whose pool is only `string` to the types: its handler's
+    // services count for every pool.
+    const erasedPool: string = 'shipping'
+    const Erased = Task.make('erased', {
+      pool: erasedPool,
+      input: Schema.String,
+      output: Schema.String,
+    })
+    const ErasedImplementation = Erased.implement((order) =>
+      Effect.flatMap(Carriers, (carriers) => carriers.book(order, 'erased')),
+    )
     expectTypeOf(
-      Worker.execution({ ...erased, pool: 'payments' }),
+      Worker.execution({
+        tasks: [Erased],
+        implementations: [ErasedImplementation],
+        pool: 'payments',
+      }),
     ).toEqualTypeOf<
       Effect.Effect<never, CleanupTimeout | StorageError, Store | Carriers>
     >()
   })
 
   it('leave out the scope of an attempt, which the worker gives a handler', () => {
-    const Scoped = task({
-      name: 'scoped',
+    const Scoped = Task.make('scoped', {
       pool: 'io',
       input: Schema.String,
       output: Schema.String,
-      handler: (text) =>
-        Effect.acquireRelease(Effect.succeed(text), () => Effect.void),
     })
-    expectTypeOf(Worker.execution({ tasks: [Scoped] })).toEqualTypeOf<
+    const ScopedImplementation = Scoped.implement((text) =>
+      Effect.acquireRelease(Effect.succeed(text), () => Effect.void),
+    )
+    expectTypeOf(
+      Worker.execution({
+        tasks: [Scoped],
+        implementations: [ScopedImplementation],
+      }),
+    ).toEqualTypeOf<
       Effect.Effect<never, CleanupTimeout | StorageError, Store>
     >()
   })
@@ -140,10 +168,23 @@ describe('the services a worker requires', () => {
     needsStore(Worker.execution({ ...billing, pool: 'payments' }))
     // @ts-expect-error Without a pool the worker runs ChargeCard too.
     needsStore(Worker.execution(billing))
-    // @ts-expect-error Ship's activity runs on `shipping` and requires Carriers.
-    needsStore(Worker.execution({ workflows: [Ship], pool: 'shipping' }))
-    // @ts-expect-error Payments is not what Ship's activity requires.
-    needsStore(payments(Worker.execution({ workflows: [Ship] })))
+    needsStore(
+      // @ts-expect-error Ship's activity runs on `shipping` and requires Carriers.
+      Worker.execution({
+        workflows: [Ship],
+        implementations: [ShipImplementation],
+        pool: 'shipping',
+      }),
+    )
+    needsStore(
+      // @ts-expect-error Payments is not what Ship's activity requires.
+      payments(
+        Worker.execution({
+          workflows: [Ship],
+          implementations: [ShipImplementation],
+        }),
+      ),
+    )
   })
 })
 
@@ -157,7 +198,7 @@ describe('typed workers', () => {
       return provide(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            Worker.coordinator({ workflows: billing.workflows, ...options }),
+            Worker.coordinator({ ...billing, ...options }),
           )
           yield* Effect.forkScoped(
             Worker.execution({ ...billing, pool: 'billing', ...options }),
@@ -218,10 +259,7 @@ describe('typed workers', () => {
       return provide(
         Effect.gen(function* () {
           yield* Effect.forkScoped(
-            Worker.coordinator({
-              workflows: fulfillment.workflows,
-              ...options,
-            }),
+            Worker.coordinator({ ...fulfillment, ...options }),
           )
           for (const pool of ['fulfillment', 'risk', 'warehouse']) {
             yield* Effect.forkScoped(carriers(worker(pool)))
@@ -268,14 +306,14 @@ describe('typed workers', () => {
     },
   )
 
-  it.effect('serve what they are given and nothing it can start', () => {
+  it.effect('serve what they are given and what it can start', () => {
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
-        // Billing alone: the manual case is a workflow nobody advances here.
+        // The manual case alone: Billing is a root nobody advances here.
         yield* Effect.forkScoped(
-          Worker.coordinator({ workflows: [Billing], ...options }),
+          Worker.coordinator({ workflows: [ManualBilling], ...options }),
         )
         yield* Effect.forkScoped(
           payments(Worker.execution({ ...billing, ...options })),
@@ -287,69 +325,84 @@ describe('typed workers', () => {
         })
         yield* elapse(10_000)
 
-        const waiting = (yield* Client.inspect(run.id))!
-        expect(waiting.detail.run.status).toBe('waiting')
-        expect(waiting.detail.childRuns).toMatchObject([
-          { name: 'billing.invoice', status: 'completed' },
-          { name: 'billing.manual', status: 'queued' },
-        ])
+        const queued = (yield* Client.inspect(run.id))!
+        expect(queued.detail.run.status).toBe('queued')
+        expect(queued.detail.childRuns).toEqual([])
 
+        // Billing as a root serves the manual case it can start as well.
         yield* Effect.forkScoped(
-          Worker.coordinator({ workflows: [ManualBilling], ...options }),
+          Worker.coordinator({ workflows: [Billing], ...options }),
         )
         yield* idle
         yield* elapse(10_000)
-        expect((yield* Client.get(run.id))!.run.status).toBe('completed')
+        const done = (yield* Client.inspect(run.id))!
+        expect(done.detail.run.status).toBe('completed')
+        expect(done.detail.childRuns).toMatchObject([
+          { name: 'billing.invoice', status: 'completed' },
+          { name: 'billing.manual', status: 'completed' },
+        ])
       }),
     )
   })
 
   it('refuse two declarations of one revision', () => {
-    const copy = () =>
-      task({
-        name: 'twice',
+    const copy = () => {
+      const Twice = Task.make('twice', {
         pool: 'p',
         input: Schema.String,
         output: Schema.String,
-        handler: (input) => Effect.succeed(input),
       })
+      return {
+        Twice,
+        TwiceImplementation: Twice.implement((input) => Effect.succeed(input)),
+      }
+    }
+    const one = copy()
+    const other = copy()
 
-    expect(() => Worker.execution({ tasks: [copy(), copy()] })).toThrow(
-      'Task [twice] is registered twice for one revision',
-    )
+    expect(() =>
+      Worker.execution({
+        tasks: [one.Twice, other.Twice],
+        implementations: [one.TwiceImplementation],
+      }),
+    ).toThrow('Task [twice] is registered twice for one revision')
+    expect(() =>
+      Worker.execution({
+        tasks: [one.Twice, other.Twice],
+        implementations: [one.TwiceImplementation, other.TwiceImplementation],
+      }),
+    ).toThrow('Implementations of [task [twice]] are given more than once')
   })
 })
 
 describe('checking what a deployment serves', () => {
   const io = { pool: 'test', input: Schema.String, output: Schema.String }
   const family = (revision?: string, taskRevision = revision) => {
-    const Leaf = task({
-      ...io,
-      name: 'registry.leaf',
-      revision: taskRevision,
-      handler: (input) => Effect.succeed(input),
-    })
-    const Child = workflow(
-      { ...io, name: 'registry.child', revision },
+    const Leaf = Task.make('registry.leaf', { ...io, revision: taskRevision })
+    const LeafImplementation = Leaf.implement((input) => Effect.succeed(input))
+    const Child = StaticWorkflow.make(
+      'registry.child',
+      { ...io, revision, uses: { leaf: Leaf } },
       function* (w) {
         yield* w.parallel('both', {
-          members: (p) => ({ leaf: p.task(Leaf, { input: w.input }) }),
+          members: (p) => ({ leaf: p.leaf({ input: w.input }) }),
         })
         return w.input
       },
     )
-    const Parent = workflow(
-      { ...io, name: 'registry.parent', revision },
+    const Parent = StaticWorkflow.make(
+      'registry.parent',
+      { ...io, revision, uses: { each: Child, work: Leaf } },
       function* (w) {
-        yield* w.mapWorkflow('each', Child, {
+        yield* w.each.map({
           item: Schema.String,
           items: Effect.succeed([]),
           input: (item) => Effect.succeed(item),
         })
-        return yield* w.task('work', Leaf, { input: w.input })
+        return yield* w.work({ input: w.input })
       },
     )
-    return { Leaf, Child, Parent }
+    return { Leaf, LeafImplementation, Child, Parent }
   }
 
   it('accepts complete lists, several revisions of one name among them', () => {
@@ -357,8 +410,10 @@ describe('checking what a deployment serves', () => {
 
     expect(() =>
       Worker.verify({
-        workflows: generations.flatMap(({ Parent, Child }) => [Parent, Child]),
-        tasks: generations.map(({ Leaf }) => Leaf),
+        workflows: generations.map(({ Parent }) => Parent),
+        implementations: generations.map(
+          ({ LeafImplementation }) => LeafImplementation,
+        ),
         pools: ['test'],
       }),
     ).not.toThrow()
@@ -367,22 +422,34 @@ describe('checking what a deployment serves', () => {
     expect(() => Worker.verify({})).not.toThrow()
   })
 
-  it('names the child workflows and tasks nothing serves', () => {
-    const { Leaf, Child, Parent } = family()
+  it('names the child workflows and tasks nothing implements', () => {
+    const { Parent } = family()
 
-    expect(() => Worker.verify({ workflows: [Parent], tasks: [Leaf] })).toThrow(
-      'Workflows [registry.child] referenced by registered workflows are not registered',
+    expect(() => Worker.verify({ workflows: [Parent] })).toThrow(
+      'Contracts [task [registry.leaf]] have no implementation',
     )
-    expect(() => Worker.verify({ workflows: [Parent, Child] })).toThrow(
-      'Tasks [registry.leaf] referenced by registered workflows are not registered',
-    )
+    // A child workflow with activities needs its own implementation.
+    expect(() =>
+      Worker.verify({
+        workflows: [Fulfillment],
+        implementations: [
+          FulfillmentImplementation,
+          ScreenImplementation,
+          ReserveImplementation,
+        ],
+      }),
+    ).toThrow('Contracts [workflow [fulfillment.ship]] have no implementation')
     // A case of a branch counts though a run may never take it.
     expect(() =>
       Worker.verify({
-        workflows: [Billing, ManualBilling],
-        tasks: [CreateInvoice, RequestApproval, RecordPayment],
+        workflows: [Billing],
+        implementations: [
+          CreateInvoiceImplementation,
+          RequestApprovalImplementation,
+          RecordPaymentImplementation,
+        ],
       }),
-    ).toThrow('Tasks [billing.charge] referenced')
+    ).toThrow('Contracts [task [billing.charge]] have no implementation')
   })
 
   it('takes a revision for what it is: another revision does not serve it', () => {
@@ -391,86 +458,137 @@ describe('checking what a deployment serves', () => {
 
     expect(() =>
       Worker.verify({
-        workflows: [v1.Parent, v1.Child, v2.Parent, v2.Child],
-        tasks: [v2.Leaf],
+        workflows: [v1.Parent, v2.Parent],
+        implementations: [v2.LeafImplementation],
       }),
-    ).toThrow(
-      'Tasks [registry.leaf@v1] referenced by registered workflows are not registered',
-    )
+    ).toThrow('Contracts [task [registry.leaf@v1]] have no implementation')
   })
 
-  it('refuses a declaration registered twice', () => {
+  it('refuses a contract or an implementation given twice', () => {
     const v1 = family('v1')
 
     expect(() =>
       Worker.verify({
-        workflows: [v1.Parent, v1.Child, family('v1').Parent],
-        tasks: [v1.Leaf],
+        workflows: [v1.Parent, family('v1').Parent],
+        implementations: [v1.LeafImplementation],
       }),
     ).toThrow(
-      'Declarations [workflow:registry.parent@v1] are registered more than once',
+      'Contracts [workflow [registry.parent@v1], workflow [registry.child@v1], task [registry.leaf@v1]] exist as more than one object',
     )
-    expect(() => Worker.verify({ tasks: [v1.Leaf, v1.Leaf] })).toThrow(
-      'Declarations [task:registry.leaf@v1] are registered more than once',
+    expect(() =>
+      Worker.verify({
+        tasks: [v1.Leaf],
+        implementations: [v1.LeafImplementation, v1.LeafImplementation],
+      }),
+    ).toThrow(
+      'Implementations of [task [registry.leaf@v1]] are given more than once',
     )
   })
 
-  it('refuses a reference to a copy of what is registered', () => {
+  it('takes only what a contract’s `.implement` returned', () => {
+    const { Leaf, LeafImplementation, Child } = family()
+    // A look-alike made by hand could pair a contract with another's
+    // programs, which no check of what is served would see.
+    const forged = { contract: Leaf, programs: LeafImplementation.programs }
+
+    expect(() =>
+      Worker.verify({ tasks: [Leaf], implementations: [forged] }),
+    ).toThrow(
+      'Workflow implementations must be what a contract’s `.implement` returns',
+    )
+    // What a workflow without activities carries is one the contract made,
+    // so it is taken when given by hand.
+    expect(() =>
+      Worker.verify({
+        workflows: [Child],
+        implementations: [LeafImplementation, Child.builtIn!],
+      }),
+    ).not.toThrow()
+  })
+
+  it('refuses a reference to a copy of what is served', () => {
     const one = family()
     const copy = family()
 
     // `one.Parent` starts `one.Child` and `one.Leaf` by route, and the
-    // registered objects of those routes would read what it wrote.
+    // served objects of those routes would read what it wrote.
     expect(() =>
       Worker.verify({
         workflows: [one.Parent, copy.Child],
-        tasks: [one.Leaf],
+        implementations: [one.LeafImplementation],
       }),
     ).toThrow(
-      'Declarations [registry.child, registry.leaf] exist as more than one object',
+      'Contracts [workflow [registry.child], task [registry.leaf]] exist as more than one object',
+    )
+    expect(() =>
+      Worker.verify({
+        tasks: [one.Leaf],
+        implementations: [copy.LeafImplementation],
+      }),
+    ).toThrow(
+      'Implementations of [task [registry.leaf]] were made from another object than the contract served',
+    )
+    // A static workflow may go unimplemented, but not implemented by a copy.
+    expect(() =>
+      Worker.verify({
+        workflows: [one.Child],
+        implementations: [one.LeafImplementation, copy.Child.implement({})],
+      }),
+    ).toThrow(
+      'Implementations of [workflow [registry.child]] were made from another object than the contract served',
     )
   })
 
   it('holds what a schedule starts to what a step starts', () => {
-    const { Leaf, Child, Parent } = family()
+    const { Leaf, LeafImplementation, Child, Parent } = family()
     const nightly = (runnable: typeof Leaf | typeof Child) =>
       schedule({ name: 'nightly', runnable, input: 'n', every: '1d' })
 
     expect(() =>
       Worker.verify({
-        workflows: [Parent, Child],
-        tasks: [Leaf],
+        workflows: [Parent],
+        implementations: [LeafImplementation],
         schedules: [nightly(Leaf), nightly(Child)],
         pools: ['test'],
       }),
     ).not.toThrow()
     // It fires whether or not any worker has code for its run.
     expect(() => Worker.verify({ schedules: [nightly(Leaf)] })).toThrow(
-      'Tasks [registry.leaf] referenced by schedules are not registered',
+      'Contracts [task [registry.leaf]] referenced by schedules are not served',
     )
-    expect(() =>
-      Worker.verify({ tasks: [Leaf], schedules: [nightly(Child)] }),
-    ).toThrow(
-      'Workflows [registry.child] referenced by schedules are not registered',
-    )
-    expect(() =>
-      Worker.verify({ tasks: [family().Leaf], schedules: [nightly(Leaf)] }),
-    ).toThrow('Declarations [registry.leaf] exist as more than one object')
     expect(() =>
       Worker.verify({
         tasks: [Leaf],
+        implementations: [LeafImplementation],
+        schedules: [nightly(Child)],
+      }),
+    ).toThrow(
+      'Contracts [workflow [registry.child]] referenced by schedules are not served',
+    )
+    const other = family()
+    expect(() =>
+      Worker.verify({
+        tasks: [other.Leaf],
+        implementations: [other.LeafImplementation],
+        schedules: [nightly(Leaf)],
+      }),
+    ).toThrow(
+      'Contracts [task [registry.leaf]] referenced by schedules are not served',
+    )
+    expect(() =>
+      Worker.verify({
+        tasks: [Leaf],
+        implementations: [LeafImplementation],
         schedules: [nightly(Leaf)],
         pools: ['other'],
       }),
-    ).toThrow('Execution pools [test] named by declarations are not declared')
+    ).toThrow('Execution pools [test] named by contracts are not declared')
   })
 
   it('refuses a pool the deployment runs no worker for', () => {
     expect(() =>
       Worker.verify({ ...billing, pools: ['billing', 'paymnets'] }),
-    ).toThrow(
-      'Execution pools [payments] named by declarations are not declared',
-    )
+    ).toThrow('Execution pools [payments] named by contracts are not declared')
     expect(() =>
       Worker.verify({ ...billing, pools: ['billing', 'payments'] }),
     ).not.toThrow()

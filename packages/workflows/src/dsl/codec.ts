@@ -13,8 +13,10 @@ export type { EffectSchema }
  */
 export type Boundary<A> = {
   readonly schema: EffectSchema<A>
-  readonly encode: (value: A) => unknown
-  readonly decode: (stored: unknown) => A
+  // Methods, so a boundary of `never`, a contract that declares no error,
+  // is one of `any` as a list of contracts holds them. Unbound: no `this`.
+  encode(this: void, value: A): unknown
+  decode(this: void, stored: unknown): A
 }
 
 export function boundary<A>(

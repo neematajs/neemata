@@ -2,18 +2,21 @@ import { describe, expect, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import type { AnyTask, ServedWorkflow } from '../../src/index.ts'
-import { Client, durable, task } from '../../src/index.ts'
+import type { DurableProgram } from '../../src/program.ts'
+import { implementationOf } from '../../src/dsl/implementation.ts'
+import { Client, Durable, DynamicWorkflow, Task } from '../../src/index.ts'
 import { coordinate, deployment, serve } from '../typed-support.ts'
 
-const Prompt = task({
-  name: 'inputs.prompt',
+const Prompt = Task.make('inputs.prompt', {
   revision: 'v1',
   pool: 'default',
   input: Schema.String,
   output: Schema.String,
-  handler: (step) => Effect.succeed(`question ${step}`),
 })
+
+const PromptImplementation = Prompt.implement((step) =>
+  Effect.succeed(`question ${step}`),
+)
 
 const Answer = Schema.Struct({ text: Schema.String })
 
@@ -22,57 +25,54 @@ const Answer = Schema.Struct({ text: Schema.String })
  * the answer to it, opened together so an answer sent as soon as the prompt
  * is out finds the wait there.
  */
-const Session = durable(
-  {
-    name: 'inputs.session',
-    revision: 'v1',
-    pool: 'default',
-    input: Schema.Struct({
-      id: Schema.String,
-      steps: Schema.Array(Schema.String),
-    }),
-    output: Schema.Array(Schema.String),
-    tasks: [Prompt],
-    inputs: { answer: Answer },
-    unique: { key: ({ id }) => ['session', id], behavior: 'join' },
-  },
-  ({ steps }, d) =>
-    Effect.forEach(steps, (step) =>
-      Effect.all(
-        [d.task(`prompt:${step}`, Prompt, step), d.input('answer', step)],
-        { concurrency: 'unbounded' },
-      ).pipe(Effect.map(([prompt, { text }]) => `${prompt}: ${text}`)),
-    ),
-)
-
-const Deadline = durable(
-  {
-    name: 'inputs.deadline',
-    revision: 'v1',
-    pool: 'default',
-    input: Schema.Void,
-    output: Schema.String,
-    inputs: { approval: Schema.Boolean },
-  },
-  (_, d) =>
-    Effect.map(d.input('approval', 'only', { timeout: '1h' }), (outcome) =>
-      outcome._tag === 'TimedOut'
-        ? 'expired'
-        : outcome.value
-          ? 'approved'
-          : 'rejected',
-    ),
-)
-
-const served = (
-  ...declared: readonly {
-    readonly workflows: readonly ServedWorkflow[]
-    readonly tasks: readonly AnyTask[]
-  }[]
-) => ({
-  workflows: [...new Set(declared.flatMap(({ workflows }) => workflows))],
-  tasks: [...new Set(declared.flatMap(({ tasks }) => tasks))],
+const Session = DynamicWorkflow.make('inputs.session', {
+  revision: 'v1',
+  pool: 'default',
+  input: Schema.Struct({
+    id: Schema.String,
+    steps: Schema.Array(Schema.String),
+  }),
+  output: Schema.Array(Schema.String),
+  uses: { prompt: Prompt },
+  inputs: { answer: Answer },
+  unique: { key: ({ id }) => ['session', id], behavior: 'join' },
 })
+
+const SessionImplementation = Session.implement(({ steps }, d) =>
+  Effect.forEach(steps, (step) =>
+    Effect.all(
+      [d.prompt(step, { name: `prompt:${step}` }), d.input('answer', step)],
+      { concurrency: 'unbounded' },
+    ).pipe(Effect.map(([prompt, { text }]) => `${prompt}: ${text}`)),
+  ),
+)
+
+const Deadline = DynamicWorkflow.make('inputs.deadline', {
+  revision: 'v1',
+  pool: 'default',
+  input: Schema.Void,
+  output: Schema.String,
+  inputs: { approval: Schema.Boolean },
+})
+
+const DeadlineImplementation = Deadline.implement((_, d) =>
+  Effect.map(d.input('approval', 'only', { timeout: '1h' }), (outcome) =>
+    outcome._tag === 'TimedOut'
+      ? 'expired'
+      : outcome.value
+        ? 'approved'
+        : 'rejected',
+  ),
+)
+
+const sessions = {
+  workflows: [Session],
+  implementations: [SessionImplementation, PromptImplementation],
+}
+const deadlines = {
+  workflows: [Deadline],
+  implementations: [DeadlineImplementation],
+}
 
 const records = (runId: string) =>
   Effect.map(Client.get(runId), (found) => found!)
@@ -83,14 +83,14 @@ describe('inputs of durable workflows', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Session, { id: 's-1', steps: ['a'] })
-        yield* serve(served(Session))
+        yield* serve(sessions)
         expect((yield* records(run.id)).run.status).toBe('waiting')
 
         const receipt = yield* Client.send(Session, run.id, 'answer', 'a', {
           text: 'yes',
         })
         expect(receipt).toMatchObject({ input: '@answer:a', duplicate: false })
-        yield* serve(served(Session))
+        yield* serve(sessions)
 
         const { run: done } = yield* records(run.id)
         expect(done.status).toBe('completed')
@@ -110,7 +110,7 @@ describe('inputs of durable workflows', () => {
         // Both answers before any pass: the second long before its prompt.
         yield* Client.send(Session, run.id, 'answer', 'a', { text: 'one' })
         yield* Client.send(Session, run.id, 'answer', 'b', { text: 'two' })
-        yield* serve(served(Session))
+        yield* serve(sessions)
 
         const { run: done } = yield* records(run.id)
         expect(done.output).toEqual(['question a: one', 'question b: two'])
@@ -137,7 +137,7 @@ describe('inputs of durable workflows', () => {
           reason: 'received',
         })
 
-        yield* serve(served(Session))
+        yield* serve(sessions)
         expect((yield* records(run.id)).run.output).toEqual([
           'question a: first',
         ])
@@ -179,7 +179,7 @@ describe('inputs of durable workflows', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Deadline, undefined)
-        yield* serve(served(Deadline), 61 * 60_000)
+        yield* serve(deadlines, 61 * 60_000)
         const { run: done } = yield* records(run.id)
         expect(done.output).toBe('expired')
 
@@ -197,13 +197,13 @@ describe('inputs of durable workflows', () => {
       Effect.gen(function* () {
         const run = yield* Client.start(Deadline, undefined)
         // The run waits; then its time passes with no coordinator running.
-        yield* coordinate(Deadline.workflows)
-        yield* coordinate([], 61 * 60_000)
+        yield* coordinate(deadlines)
+        yield* coordinate({ workflows: [] }, 61 * 60_000)
         const closed = yield* Effect.flip(
           Client.send(Deadline, run.id, 'approval', 'only', true),
         )
         expect(closed).toMatchObject({ reason: 'closed' })
-        yield* serve(served(Deadline))
+        yield* serve(deadlines)
         expect((yield* records(run.id)).run.output).toBe('expired')
       }),
     )
@@ -214,9 +214,9 @@ describe('inputs of durable workflows', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Deadline, undefined)
-        yield* serve(served(Deadline), 30 * 60_000)
+        yield* serve(deadlines, 30 * 60_000)
         yield* Client.send(Deadline, run.id, 'approval', 'only', true)
-        yield* serve(served(Deadline))
+        yield* serve(deadlines)
         expect((yield* records(run.id)).run.output).toBe('approved')
       }),
     )
@@ -227,7 +227,7 @@ describe('inputs of durable workflows', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Session, { id: 's-5', steps: ['a'] })
-        yield* serve(served(Session))
+        yield* serve(sessions)
 
         // A run of another workflow.
         const missing = yield* Effect.flip(
@@ -240,7 +240,7 @@ describe('inputs of durable workflows', () => {
         expect(other).toMatchObject({ reason: 'other' })
 
         yield* Client.cancel(run.id)
-        yield* serve(served(Session))
+        yield* serve(sessions)
         const ended = yield* Effect.flip(
           Client.send(Session, run.id, 'answer', 'a', { text: 'late' }),
         )
@@ -250,47 +250,47 @@ describe('inputs of durable workflows', () => {
   })
 
   it.effect('keeps inputs apart from operations of the same name', () => {
-    const Noted = durable(
-      {
-        name: 'inputs.noted',
-        revision: 'v1',
-        pool: 'default',
-        input: Schema.Void,
-        output: Schema.String,
-        tasks: [Prompt],
-        inputs: { note: Answer },
-      },
-      (_, d) =>
-        Effect.gen(function* () {
-          // The same text as the input's family and key, and another node.
-          const prompt = yield* d.task('note:a', Prompt, 'a')
-          const { text } = yield* d.input('note', 'a')
-          return `${prompt}: ${text}`
-        }),
+    const Noted = DynamicWorkflow.make('inputs.noted', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.Void,
+      output: Schema.String,
+      uses: { prompt: Prompt },
+      inputs: { note: Answer },
+    })
+    const NotedImplementation = Noted.implement((_, d) =>
+      Effect.gen(function* () {
+        // The same text as the input's family and key, and another node.
+        const prompt = yield* d.prompt('a', { name: 'note:a' })
+        const { text } = yield* d.input('note', 'a')
+        return `${prompt}: ${text}`
+      }),
     )
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Noted, undefined)
         yield* Client.send(Noted, run.id, 'note', 'a', { text: 'kept' })
-        yield* serve(served(Noted))
+        yield* serve({
+          workflows: [Noted],
+          implementations: [NotedImplementation, PromptImplementation],
+        })
         expect((yield* records(run.id)).run.output).toBe('question a: kept')
       }),
     )
   })
 
   it('refuses operation names the engine keeps for its own nodes', () => {
-    const Engine = durable(
-      {
-        name: 'inputs.engine-name',
-        revision: 'v1',
-        pool: 'default',
-        input: Schema.Void,
-        output: Schema.Number,
-      },
-      (_, d) => d.now('@answer:a'),
-    )
-    const outcome = Engine.program.replay({
+    const Engine = DynamicWorkflow.make('inputs.engine-name', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.Void,
+      output: Schema.Number,
+    })
+    const [program] = implementationOf(
+      Engine.implement(() => Durable.now('@answer:a')),
+    ).programs as [DurableProgram]
+    const outcome = program.replay({
       input: undefined,
       node: () => undefined,
     })
@@ -298,13 +298,12 @@ describe('inputs of durable workflows', () => {
   })
 
   it.effect('refuses a task run that shares the workflow name', () => {
-    const Twin = task({
-      name: Session.name,
+    // Never run: a task contract alone starts its run.
+    const Twin = Task.make(Session.name, {
       revision: Session.revision,
       pool: 'default',
       input: Schema.Void,
       output: Schema.Void,
-      handler: () => Effect.never,
     })
     const { provide } = deployment()
     return provide(
@@ -323,28 +322,24 @@ describe('inputs of durable workflows', () => {
 
   it.effect("encodes for the run's own revision", () => {
     // One family, stored as text by v1 and as a number by v2.
+    const name = 'inputs.scored'
     const options = {
-      name: 'inputs.scored',
       pool: 'default',
       input: Schema.Void,
       output: Schema.Number,
     } as const
-    const V1 = durable(
-      {
-        ...options,
-        revision: 'v1',
-        inputs: { score: Schema.NumberFromString },
-      },
-      (_, d) => d.input('score', 'only'),
-    )
-    const V2 = durable(
-      {
-        ...options,
-        revision: 'v2',
-        inputs: { score: Schema.Number, note: Schema.String },
-      },
-      (_, d) => d.input('score', 'only'),
-    )
+    const V1 = DynamicWorkflow.make(name, {
+      ...options,
+      revision: 'v1',
+      inputs: { score: Schema.NumberFromString },
+    })
+    const V1Implementation = V1.implement((_, d) => d.input('score', 'only'))
+    const V2 = DynamicWorkflow.make(name, {
+      ...options,
+      revision: 'v2',
+      inputs: { score: Schema.Number, note: Schema.String },
+    })
+    const V2Implementation = V2.implement((_, d) => d.input('score', 'only'))
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
@@ -355,11 +350,14 @@ describe('inputs of durable workflows', () => {
         )
         expect(refused).toMatchObject({
           reason: 'other',
-          found: { kind: 'workflow', name: options.name, revision: 'v1' },
+          found: { kind: 'workflow', name, revision: 'v1' },
         })
         // Holding both, it writes with the run's own schema.
         yield* Client.send([V1, V2], old.id, 'score', 'only', 5)
-        yield* serve(served(V1, V2))
+        yield* serve({
+          workflows: [V1, V2],
+          implementations: [V1Implementation, V2Implementation],
+        })
         const { run, nodes } = yield* records(old.id)
         expect(run.output).toBe(5)
         expect(nodes.find(({ kind }) => kind === 'input')?.output).toBe('5')
@@ -368,41 +366,33 @@ describe('inputs of durable workflows', () => {
   })
 
   it('types a send to several revisions by what they all take', () => {
+    const name = 'inputs.revised'
     const options = {
-      name: 'inputs.revised',
       pool: 'default',
       input: Schema.Void,
       output: Schema.Void,
     } as const
-    const V1 = durable(
-      { ...options, revision: 'v1', inputs: { flag: Schema.Boolean } },
-      () => Effect.void,
-    )
-    const V2 = durable(
-      {
-        ...options,
-        revision: 'v2',
-        inputs: { flag: Schema.Boolean, extra: Schema.String },
-      },
-      () => Effect.void,
-    )
+    const V1 = DynamicWorkflow.make(name, {
+      ...options,
+      revision: 'v1',
+      inputs: { flag: Schema.Boolean },
+    })
+    const V2 = DynamicWorkflow.make(name, {
+      ...options,
+      revision: 'v2',
+      inputs: { flag: Schema.Boolean, extra: Schema.String },
+    })
     expect(() => Client.send([V1, V2], 'run', 'flag', 'k', true)).not.toThrow()
-    const Shape1 = durable(
-      {
-        ...options,
-        revision: 's1',
-        inputs: { shape: Schema.Struct({ a: Schema.String }) },
-      },
-      () => Effect.void,
-    )
-    const Shape2 = durable(
-      {
-        ...options,
-        revision: 's2',
-        inputs: { shape: Schema.Struct({ b: Schema.Number }) },
-      },
-      () => Effect.void,
-    )
+    const Shape1 = DynamicWorkflow.make(name, {
+      ...options,
+      revision: 's1',
+      inputs: { shape: Schema.Struct({ a: Schema.String }) },
+    })
+    const Shape2 = DynamicWorkflow.make(name, {
+      ...options,
+      revision: 's2',
+      inputs: { shape: Schema.Struct({ b: Schema.Number }) },
+    })
     // A value every revision takes: what both need.
     expect(() =>
       Client.send([Shape1, Shape2], 'run', 'shape', 'k', { a: 'x', b: 1 }),
@@ -426,16 +416,15 @@ describe('inputs of durable workflows', () => {
       // @ts-expect-error a value its family's schema does not describe
       Client.send(Session, 'run', 'answer', 'a', { text: 1 }),
     ).not.toThrow()
+    const Typed = DynamicWorkflow.make('inputs.typed', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.Void,
+      output: Schema.Void,
+      inputs: { answer: Answer },
+    })
     expect(() =>
-      durable(
-        {
-          name: 'inputs.typed',
-          revision: 'v1',
-          pool: 'default',
-          input: Schema.Void,
-          output: Schema.Void,
-          inputs: { answer: Answer },
-        },
+      Typed.implement(
         // @ts-expect-error a family the declaration does not name
         (_, d) => d.input('other', 'a'),
       ),

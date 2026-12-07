@@ -60,6 +60,32 @@ describe('an error as it is stored', () => {
     })
   })
 
+  it('is stored whatever reading it throws, with what of it can be read', () => {
+    const unreadable = {
+      toString: () => {
+        throw new Error('no text')
+      },
+    }
+    expect(storedError(unreadable)).toStrictEqual({
+      message: 'A failure that could not be read',
+    })
+    expect(
+      storedError({
+        get message(): string {
+          throw new Error('no message')
+        },
+      }),
+    ).toStrictEqual({ message: 'A failure that could not be read' })
+    // The error that can be read is kept, above the cause that cannot.
+    expect(storedError({ message: 'outer', cause: unreadable })).toStrictEqual({
+      message: 'outer',
+      cause: { message: 'A failure that could not be read' },
+    })
+    expect(storedError(Object.create(null))).toStrictEqual({
+      message: 'A failure that could not be read',
+    })
+  })
+
   it('is the text of anything else', () => {
     expect(storedError('plain')).toStrictEqual({ message: 'plain' })
     expect(storedError({ reason: 'declined' })).toStrictEqual({

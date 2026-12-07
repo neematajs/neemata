@@ -1,5 +1,11 @@
 import * as NodeRedis from '@effect/platform-node/NodeRedis'
-import { Client, task, Worker, workflow } from '@nmtjs/workflows'
+import {
+  Activity,
+  Client,
+  StaticWorkflow,
+  Task,
+  Worker,
+} from '@nmtjs/workflows'
 import * as Context from 'effect/Context'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
@@ -71,61 +77,72 @@ for (const target of targets) {
       (spec) =>
         Effect.gen(function* () {
           const release = yield* Deferred.make<void>()
-          const Stamp = task({
-            ...text,
-            ...versioned,
-            name: 'keep.stamp',
-            handler: (input) => Effect.succeed(`${input}!`),
+          const Stamp = Task.make('keep.stamp', { ...text, ...versioned })
+          const StampImplementation = Stamp.implement((input) =>
+            Effect.succeed(`${input}!`),
+          )
+          const Broken = Task.make('keep.broken', { ...text, ...versioned })
+          const BrokenImplementation = Broken.implement((input) =>
+            Effect.fail(new Error(`no ${input}`)),
+          )
+          const Child = StaticWorkflow.make(
+            'keep.child',
+            { ...text, ...versioned, uses: { stamp: Stamp } },
+            function* (w) {
+              return yield* w.stamp({ input: w.input })
+            },
+          )
+          const Quick = StaticWorkflow.make(
+            'keep.quick',
+            {
+              ...text,
+              ...versioned,
+              activities: { first: Activity.make(text) },
+              uses: { child: Child },
+            },
+            function* (w) {
+              const first = yield* w.first({ input: w.input })
+              return yield* w.child({ input: first })
+            },
+          )
+          const QuickImplementation = Quick.implement({
+            first: (input) => Effect.succeed(input),
           })
-          const Broken = task({
-            ...text,
-            ...versioned,
-            name: 'keep.broken',
-            handler: (input) => Effect.fail(new Error(`no ${input}`)),
+          const Lingering = StaticWorkflow.make(
+            'keep.lingering',
+            {
+              ...text,
+              ...versioned,
+              activities: { wait: Activity.make(text) },
+            },
+            function* (w) {
+              return yield* w.wait({ input: w.input })
+            },
+          )
+          const LingeringImplementation = Lingering.implement({
+            wait: (input) => Effect.as(Deferred.await(release), input),
           })
-          const Child = workflow(
-            { ...text, ...versioned, name: 'keep.child' },
+          const Detaching = StaticWorkflow.make(
+            'keep.detaching',
+            { ...text, ...versioned, uses: { free: Lingering } },
             function* (w) {
-              return yield* w.task('stamp', Stamp, { input: w.input })
-            },
-          )
-          const Quick = workflow(
-            { ...text, ...versioned, name: 'keep.quick' },
-            function* (w) {
-              const first = yield* w.activity('first', {
-                ...text,
-                from: w.input,
-                handler: (input) => Effect.succeed(input),
-              })
-              return yield* w.workflow('child', Child, { input: first })
-            },
-          )
-          const Lingering = workflow(
-            { ...text, ...versioned, name: 'keep.lingering' },
-            function* (w) {
-              return yield* w.activity('wait', {
-                ...text,
-                from: w.input,
-                handler: (input) => Effect.as(Deferred.await(release), input),
-              })
-            },
-          )
-          const Detaching = workflow(
-            { ...text, ...versioned, name: 'keep.detaching' },
-            function* (w) {
-              return yield* w.workflow('free', Lingering, {
-                input: w.input,
-                cancellation: 'detach',
-              })
+              return yield* w.free({ input: w.input, cancellation: 'detach' })
             },
           )
           const served = {
             workflows: [Quick, Child, Lingering, Detaching],
             tasks: [Stamp, Broken],
+            implementations: [
+              StampImplementation,
+              BrokenImplementation,
+              QuickImplementation,
+              LingeringImplementation,
+            ],
           }
           yield* serve(
             Worker.coordinator({
               workflows: served.workflows,
+              implementations: served.implementations,
               pollMs: 25,
               concurrency: 4,
               retention: { olderThan: '1s', everyMs: 200, batchSize: 2 },

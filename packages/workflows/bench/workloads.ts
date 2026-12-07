@@ -1,7 +1,7 @@
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import { task, workflow } from '../src/index.ts'
+import { Activity, StaticWorkflow, Task } from '../src/index.ts'
 
 /** What every step of every workload reads and writes. */
 export const Count = Schema.Struct({ n: Schema.Number })
@@ -73,51 +73,63 @@ const step = ({ n }: Count) =>
     return { n: n + 1 }
   })
 
-const activity = { input: Count, output: Count, handler: step }
+// Every activity of the workloads is this one, placed under its own name.
+const activities = {
+  step: Activity.make({ input: Count, output: Count }),
+}
+const handlers = { step }
 
-export const Increment = task({
-  name: 'bench.increment',
+export const Increment = Task.make('bench.increment', {
   pool: POOL,
   input: Count,
   output: Count,
-  handler: step,
 })
 
-export const Sequential = workflow(
-  { name: 'bench.sequential', pool: POOL, input: Count, output: Count },
+export const IncrementImplementation = Increment.implement(step)
+
+export const Sequential = StaticWorkflow.make(
+  'bench.sequential',
+  { pool: POOL, input: Count, output: Count, activities },
   function* (w) {
-    const a = yield* w.activity('a', { ...activity, from: w.input })
-    const b = yield* w.activity('b', { ...activity, from: a })
-    const c = yield* w.activity('c', { ...activity, from: b })
-    const d = yield* w.activity('d', { ...activity, from: c })
-    return yield* w.activity('e', { ...activity, from: d })
+    const a = yield* w.step({ name: 'a', input: w.input })
+    const b = yield* w.step({ name: 'b', input: a })
+    const c = yield* w.step({ name: 'c', input: b })
+    const d = yield* w.step({ name: 'd', input: c })
+    return yield* w.step({ name: 'e', input: d })
   },
 )
 
-export const Tasks = workflow(
-  { name: 'bench.tasks', pool: POOL, input: Count, output: Count },
+export const Tasks = StaticWorkflow.make(
+  'bench.tasks',
+  {
+    pool: POOL,
+    input: Count,
+    output: Count,
+    uses: { increment: Increment },
+  },
   function* (w) {
-    const a = yield* w.task('a', Increment, { input: w.input })
-    const b = yield* w.task('b', Increment, { input: a })
-    const c = yield* w.task('c', Increment, { input: b })
-    const d = yield* w.task('d', Increment, { input: c })
-    return yield* w.task('e', Increment, { input: d })
+    const a = yield* w.increment({ name: 'a', input: w.input })
+    const b = yield* w.increment({ name: 'b', input: a })
+    const c = yield* w.increment({ name: 'c', input: b })
+    const d = yield* w.increment({ name: 'd', input: c })
+    return yield* w.increment({ name: 'e', input: d })
   },
 )
 
-export const Parallel = workflow(
-  { name: 'bench.parallel', pool: POOL, input: Count, output: Count },
+export const Parallel = StaticWorkflow.make(
+  'bench.parallel',
+  { pool: POOL, input: Count, output: Count, activities },
   function* (w) {
     const fan = yield* w.parallel('fan', {
       members: (p) => ({
-        m1: p.activity({ ...activity, from: w.input }),
-        m2: p.activity({ ...activity, from: w.input }),
-        m3: p.activity({ ...activity, from: w.input }),
-        m4: p.activity({ ...activity, from: w.input }),
-        m5: p.activity({ ...activity, from: w.input }),
-        m6: p.activity({ ...activity, from: w.input }),
-        m7: p.activity({ ...activity, from: w.input }),
-        m8: p.activity({ ...activity, from: w.input }),
+        m1: p.step({ input: w.input }),
+        m2: p.step({ input: w.input }),
+        m3: p.step({ input: w.input }),
+        m4: p.step({ input: w.input }),
+        m5: p.step({ input: w.input }),
+        m6: p.step({ input: w.input }),
+        m7: p.step({ input: w.input }),
+        m8: p.step({ input: w.input }),
       }),
     })
     return Effect.map(fan, (members) => ({
@@ -127,10 +139,16 @@ export const Parallel = workflow(
 )
 
 /** One `Increment` run for each of `n` items. */
-export const MapTask = workflow(
-  { name: 'bench.map', pool: POOL, input: Count, output: Count },
+export const MapTask = StaticWorkflow.make(
+  'bench.map',
+  {
+    pool: POOL,
+    input: Count,
+    output: Count,
+    uses: { items: Increment },
+  },
   function* (w) {
-    const mapped = yield* w.mapTask('items', Increment, {
+    const mapped = yield* w.items.map({
       item: Count,
       items: Effect.map(w.input, ({ n }) => items(n)),
       input: (item) => Effect.succeed(item),
@@ -140,20 +158,27 @@ export const MapTask = workflow(
   },
 )
 
-export const Child = workflow(
-  { name: 'bench.child', pool: POOL, input: Count, output: Count },
+export const Child = StaticWorkflow.make(
+  'bench.child',
+  { pool: POOL, input: Count, output: Count, activities },
   function* (w) {
-    const a = yield* w.activity('a', { ...activity, from: w.input })
-    const b = yield* w.activity('b', { ...activity, from: a })
-    return yield* w.activity('c', { ...activity, from: b })
+    const a = yield* w.step({ name: 'a', input: w.input })
+    const b = yield* w.step({ name: 'b', input: a })
+    return yield* w.step({ name: 'c', input: b })
   },
 )
 
 /** A parent that starts `CHILD_WORKFLOWS` runs of `Child` at once. */
-export const Children = workflow(
-  { name: 'bench.children', pool: POOL, input: Count, output: Count },
+export const Children = StaticWorkflow.make(
+  'bench.children',
+  {
+    pool: POOL,
+    input: Count,
+    output: Count,
+    uses: { children: Child },
+  },
   function* (w) {
-    const mapped = yield* w.mapWorkflow('children', Child, {
+    const mapped = yield* w.children.map({
       item: Count,
       items: Effect.succeed(items(CHILD_WORKFLOWS)),
       input: (item) => Effect.succeed(item),
@@ -174,4 +199,10 @@ export const workloads = {
 export const served = {
   workflows: [Sequential, Tasks, Parallel, MapTask, Child, Children],
   tasks: [Increment],
+  implementations: [
+    Sequential.implement(handlers),
+    Parallel.implement(handlers),
+    Child.implement(handlers),
+    IncrementImplementation,
+  ],
 }

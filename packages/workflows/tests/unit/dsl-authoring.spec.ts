@@ -3,10 +3,16 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import { task, workflow } from '../../src/dsl/index.ts'
+import type { InputOf, OutputOf, Ref } from '../../src/dsl/index.ts'
+import { Activity, StaticWorkflow, Task } from '../../src/dsl/index.ts'
 import { serializeWorkflowGraph } from '../../src/graph/index.ts'
-import { serve, shape } from '../dsl-support.ts'
-import { Billing, Payments } from '../fixtures/billing.ts'
+import { serving } from '../../src/worker/serve.ts'
+import { programOf, serve, shape } from '../dsl-support.ts'
+import {
+  Billing,
+  BillingImplementations,
+  Payments,
+} from '../fixtures/billing.ts'
 
 const Order = Schema.Struct({
   id: Schema.String,
@@ -23,79 +29,107 @@ const Summary = Schema.Struct({ invoice: Schema.String, sent: Schema.String })
 function author() {
   const log: [step: string, input?: unknown][] = []
 
-  function logged<Input, Output>(step: string, run: (input: Input) => Output) {
-    return (input: Input) =>
+  function logged<Input, Output>(
+    step: string,
+    run: (input: Input) => Output,
+  ): (input: Input) => Effect.Effect<Output> {
+    return (input) =>
       Effect.sync(() => {
         log.push([step, input])
         return run(input)
       })
   }
 
-  const CreateInvoice = task({
-    name: 'invoice.create',
+  const CreateInvoice = Task.make('invoice.create', {
     pool: 'billing',
     input: Order,
     output: Invoice,
-    handler: logged('invoice', ({ id, cents }) => ({ id: `inv-${id}`, cents })),
   })
-  const ChargeCard = task({
-    name: 'card.charge',
+  const CreateInvoiceImplementation = CreateInvoice.implement(
+    logged<InputOf<typeof CreateInvoice>, OutputOf<typeof CreateInvoice>>(
+      'invoice',
+      ({ id, cents }) => ({ id: `inv-${id}`, cents }),
+    ),
+  )
+  const ChargeCard = Task.make('card.charge', {
     pool: 'payments',
     input: Invoice,
     output: Receipt,
     retry: { attempts: 3 },
     timeout: '30s',
-    handler: logged('charge', ({ id }) => ({ id, paidBy: 'card' })),
   })
-  const RequestApproval = task({
-    name: 'approval.request',
+  const ChargeCardImplementation = ChargeCard.implement(
+    logged<InputOf<typeof ChargeCard>, OutputOf<typeof ChargeCard>>(
+      'charge',
+      ({ id }) => ({ id, paidBy: 'card' }),
+    ),
+  )
+  const RequestApproval = Task.make('approval.request', {
     pool: 'billing',
     input: Invoice,
     output: Approval,
-    handler: logged('approval', ({ id }) => ({ id, approver: 'finance' })),
   })
-  const RecordPayment = task({
-    name: 'payment.record',
+  const RequestApprovalImplementation = RequestApproval.implement(
+    logged<InputOf<typeof RequestApproval>, OutputOf<typeof RequestApproval>>(
+      'approval',
+      ({ id }) => ({ id, approver: 'finance' }),
+    ),
+  )
+  const RecordPayment = Task.make('payment.record', {
     pool: 'billing',
     input: Approval,
     output: Receipt,
-    handler: logged('record', ({ id, approver }) => ({ id, paidBy: approver })),
   })
-  const Notify = task({
-    name: 'customer.notify',
+  const RecordPaymentImplementation = RecordPayment.implement(
+    logged<InputOf<typeof RecordPayment>, OutputOf<typeof RecordPayment>>(
+      'record',
+      ({ id, approver }) => ({ id, paidBy: approver }),
+    ),
+  )
+  const Notify = Task.make('customer.notify', {
     pool: 'billing',
     input: Notice,
     output: Schema.String,
-    handler: logged('notify', ({ to, paidBy }) => `${to}:${paidBy}`),
   })
+  const NotifyImplementation = Notify.implement(
+    logged<InputOf<typeof Notify>, OutputOf<typeof Notify>>(
+      'notify',
+      ({ to, paidBy }) => `${to}:${paidBy}`,
+    ),
+  )
 
-  const Manual = workflow(
+  const Manual = StaticWorkflow.make(
+    'billing.manual',
     {
-      name: 'billing.manual',
       pool: 'billing',
       input: Invoice,
       output: Receipt,
+      uses: { approval: RequestApproval, record: RecordPayment },
     },
     function* (w) {
-      const approval = yield* w.task('approval', RequestApproval, {
-        input: w.input,
-      })
-      return yield* w.task('record', RecordPayment, { input: approval })
+      const approval = yield* w.approval({ input: w.input })
+      return yield* w.record({ input: approval })
     },
   )
 
-  const Root = workflow(
+  const Root = StaticWorkflow.make(
+    'billing',
     {
-      name: 'billing',
       title: 'Billing',
       pool: 'billing',
       input: Order,
       output: Summary,
       timeout: '1h',
       tags: (order) => ({ order: order.id }),
+      uses: {
+        invoice: CreateInvoice,
+        manual: Manual,
+        charge: ChargeCard,
+        notify: Notify,
+      },
     },
     function* (w) {
-      const invoice = yield* w.task('invoice', CreateInvoice, {
+      const invoice = yield* w.invoice({
         input: w.input,
         description: 'Prices the order',
       })
@@ -106,11 +140,11 @@ function author() {
           return order.mode
         }),
         cases: (p) => ({
-          manual: p.workflow(Manual, {
+          manual: p.manual({
             input: invoice,
             cancellation: 'detach',
           }),
-          automatic: p.task(ChargeCard, {
+          automatic: p.charge({
             input: Effect.tap(invoice, () =>
               Effect.sync(() => log.push(['automatic input'])),
             ),
@@ -119,7 +153,7 @@ function author() {
           }),
         }),
       })
-      const sent = yield* w.task('notify', Notify, {
+      const sent = yield* w.notify({
         input: Effect.all({ order: w.input, receipt }).pipe(
           Effect.map(({ order, receipt }) => ({
             to: order.id,
@@ -139,17 +173,22 @@ function author() {
     log,
     Root,
     Manual,
-    CreateInvoice,
     ChargeCard,
-    RequestApproval,
-    RecordPayment,
-    Notify,
+    ChargeCardImplementation,
+    // In the order `Root.tasks` lists their contracts.
+    tasks: [
+      CreateInvoiceImplementation,
+      RequestApprovalImplementation,
+      RecordPaymentImplementation,
+      ChargeCardImplementation,
+      NotifyImplementation,
+    ],
   }
 }
 
 describe('workflow authoring', () => {
   it('builds every step and both cases without calling a handler or computing a value', () => {
-    const { log, Root, Manual } = author()
+    const { log, Root, Manual, tasks } = author()
 
     expect(log).toEqual([])
     expect(serializeWorkflowGraph(Root)).toEqual({
@@ -210,18 +249,18 @@ describe('workflow authoring', () => {
       'customer.notify',
     ])
     // Everything a worker must serve, each once: the workflows, then the tasks.
-    expect(Root.programs).toEqual([
-      Root.program,
-      Manual.program,
-      ...Root.tasks.map(({ program }) => program),
-    ])
+    const served = serving({ workflows: [Root], implementations: tasks })
+    expect([
+      ...served.workflows.map((route) => served.workflow(route)),
+      ...served.tasks.map((route) => served.task(route)),
+    ]).toEqual([programOf(Root), programOf(Manual), ...tasks.map(programOf)])
     expect(log).toEqual([])
   })
 
   it('builds the program the engine runs, with every policy where the engine reads it', () => {
-    const { Root, Manual, ChargeCard } = author()
+    const { Root, Manual, ChargeCard, ChargeCardImplementation } = author()
 
-    expect(shape(Root.program)).toEqual({
+    expect(shape(programOf(Root))).toEqual({
       kind: 'workflow',
       name: 'billing',
       timeout: '1h',
@@ -261,7 +300,7 @@ describe('workflow authoring', () => {
       ],
       result: 'function',
     })
-    expect(shape(Manual.program)).toEqual({
+    expect(shape(programOf(Manual))).toEqual({
       kind: 'workflow',
       name: 'billing.manual',
       steps: [
@@ -281,7 +320,7 @@ describe('workflow authoring', () => {
       result: 'function',
     })
     // A task's own limits are its program's; a step's replace them per run.
-    expect(shape(ChargeCard.program)).toEqual({
+    expect(shape(programOf(ChargeCardImplementation))).toEqual({
       kind: 'task',
       name: 'card.charge',
       retry: { attempts: 3 },
@@ -322,9 +361,12 @@ describe('workflow authoring', () => {
     },
   ])('runs only the $mode case and wires its result onward', (expected) =>
     Effect.gen(function* () {
-      const { log, Root } = author()
+      const { log, Root, tasks } = author()
 
-      const records = yield* serve(Root.programs).run(Root, {
+      const records = yield* serve({
+        workflows: [Root],
+        implementations: tasks,
+      }).run(Root, {
         id: 'o-1',
         mode: expected.mode,
         cents: 1250,
@@ -374,27 +416,35 @@ describe('workflow authoring', () => {
         left: Schema.String,
         right: Schema.NumberFromString,
       })
-      const Shout = task({
-        name: 'shout',
+      const Shout = Task.make('shout', {
         pool: 'test',
         input: Schema.String,
         output: Schema.String,
-        handler: (input) => Effect.succeed(input.toUpperCase()),
       })
-      const Join = task({
-        name: 'join',
+      const ShoutImplementation = Shout.implement((input) =>
+        Effect.succeed(input.toUpperCase()),
+      )
+      const Join = Task.make('join', {
         pool: 'test',
         input: Pair,
         output: Schema.String,
-        handler: ({ left, right }) => Effect.succeed(`${left}${right}`),
       })
-      const Flow = workflow(
-        { name: 'combined', pool: 'test', input: Pair, output: Schema.String },
+      const JoinImplementation = Join.implement(({ left, right }) =>
+        Effect.succeed(`${left}${right}`),
+      )
+      const Flow = StaticWorkflow.make(
+        'combined',
+        {
+          pool: 'test',
+          input: Pair,
+          output: Schema.String,
+          uses: { left: Shout, join: Join },
+        },
         function* (w) {
-          const left = yield* w.task('left', Shout, {
+          const left = yield* w.left({
             input: Effect.map(w.input, (pair) => pair.left),
           })
-          const joined = yield* w.task('join', Join, {
+          const joined = yield* w.join({
             input: Effect.all({
               left,
               right: Effect.map(w.input, (pair) => pair.right * 2),
@@ -408,7 +458,10 @@ describe('workflow authoring', () => {
         },
       )
 
-      const records = yield* serve(Flow.programs).run(Flow, {
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [ShoutImplementation, JoinImplementation],
+      }).run(Flow, {
         left: 'a',
         right: 2,
       })
@@ -427,7 +480,10 @@ describe('workflow authoring', () => {
       const outputs: unknown[] = []
 
       for (const mode of ['manual', 'automatic'] as const) {
-        const records = yield* serve(Billing.programs, context).run(Billing, {
+        const records = yield* serve(
+          { workflows: [Billing], implementations: BillingImplementations },
+          context,
+        ).run(Billing, {
           id: 'o-1',
           mode,
           cents: 1250,
@@ -444,57 +500,67 @@ describe('workflow authoring', () => {
 })
 
 describe('step policies and failures', () => {
-  const Flaky = (attempts: { count: number }, failures: number) =>
-    task({
-      name: 'flaky',
-      pool: 'test',
-      input: Schema.String,
-      output: Schema.String,
-      handler: (input) =>
-        Effect.suspend(() =>
-          ++attempts.count <= failures
-            ? Effect.fail(new Error(`attempt ${attempts.count} failed`))
-            : Effect.succeed(input.toUpperCase()),
-        ),
-    })
+  const Flaky = Task.make('flaky', {
+    pool: 'test',
+    input: Schema.String,
+    output: Schema.String,
+  })
+  const flaky = (attempts: { count: number }, failures: number) =>
+    Flaky.implement((input) =>
+      Effect.suspend(() =>
+        ++attempts.count <= failures
+          ? Effect.fail(new Error(`attempt ${attempts.count} failed`))
+          : Effect.succeed(input.toUpperCase()),
+      ),
+    )
 
-  function flow(Step: ReturnType<typeof Flaky>, retry?: { attempts: number }) {
+  function flow(
+    StepImplementation: ReturnType<typeof flaky>,
+    retry?: { attempts: number },
+  ) {
     const after = { count: 0 }
-    const After = task({
-      name: 'after',
+    const After = Task.make('after', {
       pool: 'test',
       input: Schema.String,
       output: Schema.String,
-      handler: (input) =>
-        Effect.sync(() => {
-          after.count++
-          return input
-        }),
     })
-    const Flow = workflow(
+    const AfterImplementation = After.implement((input) =>
+      Effect.sync(() => {
+        after.count++
+        return input
+      }),
+    )
+    const Flow = StaticWorkflow.make(
+      'flow',
       {
-        name: 'flow',
         pool: 'test',
         input: Schema.String,
         output: Schema.String,
+        uses: { step: Flaky, after: After },
       },
       function* (w) {
         const first = yield* w.branch('first', {
           select: Effect.succeed('only' as const),
-          cases: (p) => ({ only: p.task(Step, { input: w.input, retry }) }),
+          cases: (p) => ({ only: p.step({ input: w.input, retry }) }),
         })
-        return yield* w.task('after', After, { input: first })
+        return yield* w.after({ input: first })
       },
     )
-    return { Flow, after }
+    const engine = serve({
+      workflows: [Flow],
+      implementations: [StepImplementation, AfterImplementation],
+    })
+    return { Flow, after, engine }
   }
 
   it.effect('retries a case under the retry policy its step declares', () =>
     Effect.gen(function* () {
       const attempts = { count: 0 }
-      const { Flow, after } = flow(Flaky(attempts, 2), { attempts: 3 })
+      const { Flow, after, engine } = flow(flaky(attempts, 2), {
+        attempts: 3,
+      })
 
-      const records = yield* serve(Flow.programs).run(Flow, 'paid')
+      const records = yield* engine.run(Flow, 'paid')
 
       expect(records.run).toMatchObject({ status: 'completed', output: 'PAID' })
       expect(attempts.count).toBe(3)
@@ -507,9 +573,9 @@ describe('step policies and failures', () => {
     () =>
       Effect.gen(function* () {
         const attempts = { count: 0 }
-        const { Flow, after } = flow(Flaky(attempts, 1))
+        const { Flow, after, engine } = flow(flaky(attempts, 1))
 
-        const records = yield* serve(Flow.programs).run(Flow, 'paid')
+        const records = yield* engine.run(Flow, 'paid')
 
         expect(records.run).toMatchObject({
           status: 'failed',
@@ -525,68 +591,80 @@ describe('step policies and failures', () => {
 
   it.effect('serves a task once however many steps use it', () =>
     Effect.gen(function* () {
-      const Echo = task({
-        name: 'echo',
+      const Echo = Task.make('echo', {
         pool: 'test',
         input: Schema.String,
         output: Schema.String,
-        handler: (input) => Effect.succeed(`${input}!`),
       })
-      const Twice = workflow(
+      const EchoImplementation = Echo.implement((input) =>
+        Effect.succeed(`${input}!`),
+      )
+      const Twice = StaticWorkflow.make(
+        'twice',
         {
-          name: 'twice',
           pool: 'test',
           input: Schema.String,
           output: Schema.String,
+          uses: { echo: Echo },
         },
         function* (w) {
-          const once = yield* w.task('once', Echo, { input: w.input })
-          return yield* w.task('again', Echo, { input: once })
+          const once = yield* w.echo({ name: 'once', input: w.input })
+          return yield* w.echo({ name: 'again', input: once })
         },
       )
 
       expect(Twice.tasks).toEqual([Echo])
-      expect(Twice.programs).toEqual([Twice.program, Echo.program])
-      const records = yield* serve(Twice.programs).run(Twice, 'hi')
+      const served = serving({
+        workflows: [Twice],
+        implementations: [EchoImplementation],
+      })
+      expect([
+        ...served.workflows.map((route) => served.workflow(route)),
+        ...served.tasks.map((route) => served.task(route)),
+      ]).toEqual([programOf(Twice), programOf(EchoImplementation)])
+      const records = yield* serve({
+        workflows: [Twice],
+        implementations: [EchoImplementation],
+      }).run(Twice, 'hi')
       expect(records.run.output).toBe('hi!!')
     }),
   )
 })
 
 describe('authoring misuse', () => {
-  const Echo = task({
-    name: 'echo',
+  const Echo = Task.make('echo', {
     pool: 'test',
     input: Schema.String,
     output: Schema.String,
-    handler: (input) => Effect.succeed(input),
   })
+  const EchoImplementation = Echo.implement((input) => Effect.succeed(input))
   const options = {
     pool: 'test',
     input: Schema.String,
     output: Schema.String,
   }
+  const echoing = { ...options, uses: { echo: Echo } }
 
   it('rejects a step name the workflow already uses', () => {
     expect(() =>
-      workflow({ ...options, name: 'duplicate' }, function* (w) {
-        yield* w.task('step', Echo, { input: w.input })
-        return yield* w.task('step', Echo, { input: w.input })
+      StaticWorkflow.make('duplicate', echoing, function* (w) {
+        yield* w.echo({ name: 'step', input: w.input })
+        return yield* w.echo({ name: 'step', input: w.input })
       }),
     ).toThrow('Duplicate workflow node name: step')
   })
 
   it('rejects step names and case keys the engine reserves', () => {
     expect(() =>
-      workflow({ ...options, name: 'reserved' }, function* (w) {
-        return yield* w.task('input', Echo, { input: w.input })
+      StaticWorkflow.make('reserved', echoing, function* (w) {
+        return yield* w.echo({ name: 'input', input: w.input })
       }),
     ).toThrow('Workflow node name cannot be "input"')
     expect(() =>
-      workflow({ ...options, name: 'reserved' }, function* (w) {
+      StaticWorkflow.make('reserved', echoing, function* (w) {
         return yield* w.branch('choice', {
           select: Effect.succeed('constructor' as const),
-          cases: (p) => ({ constructor: p.task(Echo, { input: w.input }) }),
+          cases: (p) => ({ constructor: p.echo({ input: w.input }) }),
         })
       }),
     ).toThrow('Workflow branch case key cannot be "constructor": choice')
@@ -597,18 +675,25 @@ describe('authoring misuse', () => {
 
     // Only a computed key makes `__proto__` an own property of the literal.
     expect(() =>
-      workflow({ ...options, name: 'reserved' }, function* (w) {
-        return yield* w.branch('choice', {
-          select: Effect.succeed('__proto__' as const),
-          cases: (p) => ({
-            ['__proto__']: p.activity({
+      StaticWorkflow.make(
+        'reserved',
+        {
+          ...options,
+          activities: {
+            echo: Activity.make({
               input: Schema.String,
               output: Schema.String,
-              from: w.input,
-              handler: (input) => Effect.sync(() => `${input}:${++calls}`),
             }),
-          }),
-        })
+          },
+        },
+        function* (w) {
+          return yield* w.branch('choice', {
+            select: Effect.succeed('__proto__' as const),
+            cases: (p) => ({ ['__proto__']: p.echo({ input: w.input }) }),
+          })
+        },
+      ).implement({
+        echo: (input) => Effect.sync(() => `${input}:${++calls}`),
       }),
     ).toThrow('Workflow branch case key cannot be "__proto__": choice')
     expect(calls).toBe(0)
@@ -616,8 +701,8 @@ describe('authoring misuse', () => {
 
   it('rejects a plan yielded twice', () => {
     expect(() =>
-      workflow({ ...options, name: 'reused' }, function* (w) {
-        const plan = w.task('step', Echo, { input: w.input })
+      StaticWorkflow.make('reused', echoing, function* (w) {
+        const plan = w.echo({ name: 'step', input: w.input })
         yield* plan
         return yield* plan
       }),
@@ -626,17 +711,17 @@ describe('authoring misuse', () => {
 
   it('rejects a plan that was created and never yielded', () => {
     expect(() =>
-      workflow({ ...options, name: 'dropped' }, function* (w) {
-        w.task('forgotten', Echo, { input: w.input })
-        return yield* w.task('step', Echo, { input: w.input })
+      StaticWorkflow.make('dropped', echoing, function* (w) {
+        w.echo({ name: 'forgotten', input: w.input })
+        return yield* w.echo({ name: 'step', input: w.input })
       }),
     ).toThrow('Workflow [dropped] never yielded its plans: forgotten')
   })
 
   it('rejects a plan yielded without delegation, which returns no reference', () => {
     expect(() =>
-      workflow({ ...options, name: 'bare' }, function* (w) {
-        yield w.task('step', Echo, { input: w.input })
+      StaticWorkflow.make('bare', echoing, function* (w) {
+        yield w.echo({ name: 'step', input: w.input })
         return w.input
       }),
     ).toThrow('Plan [bare.step] must be yielded with yield*')
@@ -645,7 +730,7 @@ describe('authoring misuse', () => {
   it('rejects anything yielded that is not one of its plans', () => {
     expect(() =>
       // @ts-expect-error Only plans can be yielded.
-      workflow({ ...options, name: 'foreign' }, function* (w) {
+      StaticWorkflow.make('foreign', options, function* (w) {
         yield Effect.succeed(1)
         return w.input
       }),
@@ -655,8 +740,8 @@ describe('authoring misuse', () => {
   it('rejects a reference yielded in the body, where no run has a value for it', () => {
     expect(() =>
       // @ts-expect-error A reference is read inside an Effect, not in the body.
-      workflow({ ...options, name: 'unwrapped' }, function* (w) {
-        const first = yield* w.task('first', Echo, { input: w.input })
+      StaticWorkflow.make('unwrapped', echoing, function* (w) {
+        const first = yield* w.echo({ name: 'first', input: w.input })
         const value = yield* first
         return Effect.succeed(value)
       }),
@@ -667,10 +752,10 @@ describe('authoring misuse', () => {
 
   it('rejects plans and references that belong to another workflow', () => {
     expect(() =>
-      workflow({ ...options, name: 'outer' }, function* (outer) {
-        const first = yield* outer.task('first', Echo, { input: outer.input })
-        workflow({ ...options, name: 'inner' }, function* (inner) {
-          return yield* inner.task('step', Echo, { input: first })
+      StaticWorkflow.make('outer', echoing, function* (outer) {
+        const first = yield* outer.echo({ name: 'first', input: outer.input })
+        StaticWorkflow.make('inner', echoing, function* (inner) {
+          return yield* inner.echo({ name: 'step', input: first })
         })
         return first
       }),
@@ -678,9 +763,9 @@ describe('authoring misuse', () => {
       'Reference [outer.first] belongs to another workflow and cannot be read in [inner.step]',
     )
     expect(() =>
-      workflow({ ...options, name: 'outer' }, function* (outer) {
-        const step = outer.task('step', Echo, { input: outer.input })
-        workflow({ ...options, name: 'inner' }, function* (inner) {
+      StaticWorkflow.make('outer', echoing, function* (outer) {
+        const step = outer.echo({ name: 'step', input: outer.input })
+        StaticWorkflow.make('inner', options, function* (inner) {
           yield* step
           return inner.input
         })
@@ -690,10 +775,10 @@ describe('authoring misuse', () => {
       'Plan [outer.step] belongs to another workflow and cannot be yielded in [inner]',
     )
     expect(() =>
-      workflow({ ...options, name: 'outer' }, function* (outer) {
-        const first = yield* outer.task('first', Echo, { input: outer.input })
-        workflow({ ...options, name: 'inner' }, function* (inner) {
-          yield* inner.task('step', Echo, { input: inner.input })
+      StaticWorkflow.make('outer', echoing, function* (outer) {
+        const first = yield* outer.echo({ name: 'first', input: outer.input })
+        StaticWorkflow.make('inner', echoing, function* (inner) {
+          yield* inner.echo({ name: 'step', input: inner.input })
           return first
         })
         return first
@@ -705,17 +790,21 @@ describe('authoring misuse', () => {
 
   it('rejects a step without an input and a workflow without a result', () => {
     expect(() =>
-      workflow({ ...options, name: 'inputless' }, function* (w) {
-        // @ts-expect-error Every step declares its input.
-        return yield* w.task('step', Echo, {})
-      }),
+      StaticWorkflow.make(
+        'inputless',
+        { ...options, uses: { step: Echo } },
+        function* (w) {
+          // @ts-expect-error Every step declares its input.
+          return yield* w.step({})
+        },
+      ),
     ).toThrow(
       '[inputless.step] needs a reference or an Effect computed from references, received undefined',
     )
     expect(() =>
       // @ts-expect-error A workflow returns its result.
-      workflow({ ...options, name: 'resultless' }, function* (w) {
-        yield* w.task('step', Echo, { input: w.input })
+      StaticWorkflow.make('resultless', echoing, function* (w) {
+        yield* w.echo({ name: 'step', input: w.input })
       }),
     ).toThrow(
       '[resultless result] needs a reference or an Effect computed from references, received undefined',
@@ -724,11 +813,11 @@ describe('authoring misuse', () => {
 
   it('rejects a branch case that was not built by the cases builder', () => {
     expect(() =>
-      workflow({ ...options, name: 'rooted' }, function* (w) {
+      StaticWorkflow.make('rooted', echoing, function* (w) {
         yield* w.branch('choice', {
           select: Effect.succeed('only' as const),
           // @ts-expect-error A step plan is not a case plan.
-          cases: () => ({ only: w.task('step', Echo, { input: w.input }) }),
+          cases: () => ({ only: w.echo({ name: 'step', input: w.input }) }),
         })
         return w.input
       }),
@@ -738,11 +827,11 @@ describe('authoring misuse', () => {
   })
 
   it('keeps case plans out of the sequence unless a branch holds them', () => {
-    const Cased = workflow({ ...options, name: 'cased' }, function* (w) {
+    const Cased = StaticWorkflow.make('cased', echoing, function* (w) {
       return yield* w.branch('choice', {
         select: Effect.succeed('left' as const),
         cases: (p) => {
-          const shared = p.task(Echo, { input: w.input })
+          const shared = p.echo({ input: w.input })
           return { left: shared, right: shared }
         },
       })
@@ -758,12 +847,13 @@ describe('authoring misuse', () => {
       message:
         'Reference [late.second] is produced after [late.first] and cannot be read there',
       build: () =>
-        workflow({ ...options, name: 'late' }, function* (w) {
+        StaticWorkflow.make('late', echoing, function* (w) {
           // Built before `second` exists, so only a run can tell.
-          yield* w.task('first', Echo, {
+          yield* w.echo({
+            name: 'first',
             input: Effect.suspend(() => second),
           })
-          const second = yield* w.task('second', Echo, { input: w.input })
+          const second = yield* w.echo({ name: 'second', input: w.input })
           return second
         }),
     },
@@ -771,23 +861,35 @@ describe('authoring misuse', () => {
       name: 'another workflow',
       message:
         'Reference [parent.first] belongs to another workflow and cannot be read in [child.step]',
-      build: () =>
-        workflow({ ...options, name: 'parent' }, function* (w) {
-          const first = yield* w.task('first', Echo, { input: w.input })
-          const Child = workflow({ ...options, name: 'child' }, function* (c) {
-            return yield* c.task('step', Echo, {
-              input: Effect.map(first, (value) => value),
-            })
+      build: () => {
+        // The child is declared before its parent uses it, so it reads the
+        // parent's reference once the parent's body has made it.
+        let first: Ref<string> | undefined
+        const Child = StaticWorkflow.make('child', echoing, function* (c) {
+          return yield* c.echo({
+            name: 'step',
+            input: Effect.suspend(() => Effect.map(first!, (value) => value)),
           })
-          return yield* w.workflow('child', Child, { input: first })
-        }),
+        })
+        return StaticWorkflow.make(
+          'parent',
+          { ...options, uses: { echo: Echo, child: Child } },
+          function* (w) {
+            first = yield* w.echo({ name: 'first', input: w.input })
+            return yield* w.child({ input: first })
+          },
+        )
+      },
     },
   ])(
     'fails the run when a computed value reads a reference of $name',
     ({ build, message }) =>
       Effect.gen(function* () {
         const Flow = build()
-        const engine = serve(Flow.programs)
+        const engine = serve({
+          workflows: [Flow],
+          implementations: [EchoImplementation],
+        })
 
         const records = yield* engine.run(Flow, 'x')
 
@@ -803,10 +905,10 @@ describe('authoring misuse', () => {
       name: 'a selector that sleeps',
       label: 'waiting.choice',
       build: () =>
-        workflow({ ...options, name: 'waiting' }, function* (w) {
+        StaticWorkflow.make('waiting', echoing, function* (w) {
           return yield* w.branch('choice', {
             select: Effect.as(Effect.sleep('1 millis'), 'only' as const),
-            cases: (p) => ({ only: p.task(Echo, { input: w.input }) }),
+            cases: (p) => ({ only: p.echo({ input: w.input }) }),
           })
         }),
     },
@@ -814,8 +916,9 @@ describe('authoring misuse', () => {
       name: 'an input that awaits a promise',
       label: 'waiting.step',
       build: () =>
-        workflow({ ...options, name: 'waiting' }, function* (w) {
-          return yield* w.task('step', Echo, {
+        StaticWorkflow.make('waiting', echoing, function* (w) {
+          return yield* w.echo({
+            name: 'step',
             input: Effect.promise(() => Promise.resolve('late')),
           })
         }),
@@ -825,7 +928,10 @@ describe('authoring misuse', () => {
       // Nothing here is a type error: an Effect does not say whether it waits.
       const Flow = waiting.build()
 
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [EchoImplementation],
+      }).run(Flow, 'x')
 
       expect(records.run).toMatchObject({
         status: 'failed',
@@ -839,8 +945,9 @@ describe('authoring misuse', () => {
   it.effect('stops the computation it refused for waiting', () =>
     Effect.gen(function* () {
       let stopped = false
-      const Flow = workflow({ ...options, name: 'waiting' }, function* (w) {
-        return yield* w.task('step', Echo, {
+      const Flow = StaticWorkflow.make('waiting', echoing, function* (w) {
+        return yield* w.echo({
+          name: 'step',
           input: Effect.never.pipe(
             Effect.onInterrupt(() =>
               Effect.sync(() => {
@@ -851,7 +958,10 @@ describe('authoring misuse', () => {
         })
       })
 
-      const records = yield* serve(Flow.programs).run(Flow, 'x')
+      const records = yield* serve({
+        workflows: [Flow],
+        implementations: [EchoImplementation],
+      }).run(Flow, 'x')
 
       expect(records.run.status).toBe('failed')
       // Left alone it would wait on, and go on, beside the run it failed.

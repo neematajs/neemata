@@ -325,7 +325,10 @@ function open(
       })
       return true
     case 'sleep': {
-      const until = draft.now + Math.max(0, operation.durationMs)
+      // Fixed when opened, as a relative one is: a replay asking another
+      // time, or a duration, keeps it.
+      const until =
+        operation.until ?? draft.now + Math.max(0, operation.durationMs ?? 0)
       const over = until <= draft.now
       draft.createNode({
         ...base,
@@ -381,7 +384,7 @@ function open(
                 ? {}
                 : { cancellation: operation.cancellation }),
             }
-      start(
+      const started = start(
         draft,
         run,
         node,
@@ -389,6 +392,17 @@ function open(
         undefined,
         true,
       )
+      // A child that could not start, its tags having thrown, failed: so
+      // does the operation, at once, as no run of it will ever end.
+      if (!started) {
+        const opened = draft.node(run.id, node.name)!
+        draft.updateNode(opened, {
+          status: 'failed',
+          error: draft.child(run.id, node.name, SELF)!.error!,
+          operation: { ...opened.operation!, unstarted: true },
+        })
+        return true
+      }
       // Its child waits on the run it started.
       draft.updateNode(draft.node(run.id, node.name)!, { status: 'waiting' })
       return false

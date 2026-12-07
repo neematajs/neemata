@@ -13,9 +13,9 @@ import {
   Client,
   Instrumentation,
   StorageError,
+  StaticWorkflow,
   Store,
-  task,
-  workflow,
+  Task,
 } from '../../src/index.ts'
 import { deployment, execute, serve } from '../typed-support.ts'
 
@@ -31,11 +31,9 @@ describe('headers', () => {
   it.effect(
     'are kept with the run a start creates, and are not what makes a start the same',
     () => {
-      const Echo = task({
+      const Echo = Task.make('echo', {
         ...io,
-        name: 'echo',
         idempotency: (input) => [input],
-        handler: Effect.succeed,
       })
       const { provide } = deployment()
 
@@ -61,16 +59,24 @@ describe('headers', () => {
   )
 
   it.effect('are given to the runs a run starts', () => {
-    const Echo = task({ ...io, name: 'echo', handler: Effect.succeed })
-    const Flow = workflow({ ...io, name: 'flow' }, function* (w) {
-      return yield* w.task('echo', Echo, { input: w.input })
-    })
+    const Echo = Task.make('echo', io)
+    const EchoImplementation = Echo.implement(Effect.succeed)
+    const Flow = StaticWorkflow.make(
+      'flow',
+      { ...io, uses: { echo: Echo } },
+      function* (w) {
+        return yield* w.echo({ input: w.input })
+      },
+    )
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Flow, 'a', { headers: TRACE })
-        yield* serve({ workflows: [Flow], tasks: [Echo] })
+        yield* serve({
+          workflows: [Flow],
+          implementations: [EchoImplementation],
+        })
 
         const records = yield* Client.get(run.id)
         expect(records!.run.status).toBe('completed')
@@ -83,7 +89,7 @@ describe('headers', () => {
   })
 
   it.effect('start nothing unless they are strings, and few enough', () => {
-    const Echo = task({ ...io, name: 'echo', handler: Effect.succeed })
+    const Echo = Task.make('echo', io)
     const { provide, inspect } = deployment()
 
     return provide(
@@ -112,13 +118,14 @@ describe('headers', () => {
 
 describe('instrumentation', () => {
   it.effect('gives a restarted run the headers of its own start', () => {
-    const Echo = task({ ...io, name: 'echo', handler: Effect.succeed })
+    const Echo = Task.make('echo', io)
+    const EchoImplementation = Echo.implement(Effect.succeed)
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Echo, 'a', { headers: TRACE })
-        yield* serve({ tasks: [Echo] })
+        yield* serve({ tasks: [Echo], implementations: [EchoImplementation] })
         const restarted = yield* Client.restart(run.id, { definitions: [Echo] })
 
         expect((yield* Client.get(restarted.id))!.run.headers).toStrictEqual({
@@ -136,11 +143,9 @@ describe('instrumentation', () => {
   it.effect(
     'decides the headers of a run a start creates, and learns whether it did',
     () => {
-      const Echo = task({
+      const Echo = Task.make('echo', {
         ...io,
-        name: 'echo',
         idempotency: (input) => [input],
-        handler: Effect.succeed,
       })
       const { provide } = deployment()
       const starts: unknown[] = []
@@ -185,16 +190,14 @@ describe('instrumentation', () => {
     'wraps every handler, which sees the headers and when its work was queued, due and claimed',
     () => {
       const seen: { attempt: AttemptInfo; span: string }[] = []
-      const Echo = task({
-        ...io,
-        name: 'echo',
-        handler: (input, attempt) =>
-          Effect.gen(function* () {
-            const span = yield* Effect.currentSpan
-            seen.push({ attempt, span: span.name })
-            return input
-          }),
-      })
+      const Echo = Task.make('echo', io)
+      const EchoImplementation = Echo.implement((input, attempt) =>
+        Effect.gen(function* () {
+          const span = yield* Effect.currentSpan
+          seen.push({ attempt, span: span.name })
+          return input
+        }),
+      )
       const { provide } = deployment()
 
       return provide(
@@ -203,7 +206,7 @@ describe('instrumentation', () => {
             headers: TRACE,
             startAt: 5_000,
           })
-          yield* serve({ tasks: [Echo] })
+          yield* serve({ tasks: [Echo], implementations: [EchoImplementation] })
 
           expect((yield* Client.get(run.id))!.run.status).toBe('completed')
           const [{ attempt, span }] = seen as [(typeof seen)[0]]
@@ -230,13 +233,14 @@ describe('instrumentation', () => {
   )
 
   it.effect('fails the attempt when the handler hook throws', () => {
-    const Echo = task({ ...io, name: 'echo', handler: Effect.succeed })
+    const Echo = Task.make('echo', io)
+    const EchoImplementation = Echo.implement(Effect.succeed)
     const { provide } = deployment()
 
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Echo, 'a')
-        yield* serve({ tasks: [Echo] })
+        yield* serve({ tasks: [Echo], implementations: [EchoImplementation] })
 
         expect((yield* Client.get(run.id))!.run).toMatchObject({
           status: 'failed',
@@ -253,26 +257,18 @@ describe('instrumentation', () => {
   })
 
   it.effect('is told how every attempt that began ended', () => {
-    const Flaky = task({
-      ...io,
-      name: 'flaky',
-      retry: { attempts: 2 },
-      handler: (input, { attemptNumber }) =>
-        attemptNumber === 1
-          ? Effect.fail(new Error('once'))
-          : Effect.succeed(input),
-    })
-    const Broken = task({
-      ...io,
-      name: 'broken',
-      handler: () => Effect.fail(new Error('always')),
-    })
-    const Slow = task({
-      ...io,
-      name: 'slow',
-      timeout: '1s',
-      handler: () => Effect.never,
-    })
+    const Flaky = Task.make('flaky', { ...io, retry: { attempts: 2 } })
+    const FlakyImplementation = Flaky.implement((input, { attemptNumber }) =>
+      attemptNumber === 1
+        ? Effect.fail(new Error('once'))
+        : Effect.succeed(input),
+    )
+    const Broken = Task.make('broken', io)
+    const BrokenImplementation = Broken.implement(() =>
+      Effect.fail(new Error('always')),
+    )
+    const Slow = Task.make('slow', { ...io, timeout: '1s' })
+    const SlowImplementation = Slow.implement(() => Effect.never)
     const { provide } = deployment()
     const ended: [string, number, AttemptResult][] = []
 
@@ -281,7 +277,14 @@ describe('instrumentation', () => {
         yield* Client.start(Flaky, 'a')
         yield* Client.start(Broken, 'b')
         yield* Client.start(Slow, 'c')
-        yield* serve({ tasks: [Flaky, Broken, Slow] })
+        yield* serve({
+          tasks: [Flaky, Broken, Slow],
+          implementations: [
+            FlakyImplementation,
+            BrokenImplementation,
+            SlowImplementation,
+          ],
+        })
 
         const of = (name: string) =>
           ended
@@ -345,20 +348,15 @@ describe('instrumentation', () => {
       // The store fails the commit after the handler's first run once: the
       // outcome it would have settled.
       let failNext = false
-      const Endless = task({
-        ...io,
-        name: 'endless',
-        handler: () => Effect.never,
-      })
-      const Echo = task({
-        ...io,
-        name: 'echo',
-        handler: (input, { deliveries }) =>
-          Effect.sync(() => {
-            if (deliveries === 1) failNext = true
-            return input
-          }),
-      })
+      const Endless = Task.make('endless', io)
+      const EndlessImplementation = Endless.implement(() => Effect.never)
+      const Echo = Task.make('echo', io)
+      const EchoImplementation = Echo.implement((input, { deliveries }) =>
+        Effect.sync(() => {
+          if (deliveries === 1) failNext = true
+          return input
+        }),
+      )
       const { provide, store } = deployment()
       const broken = Store.of({
         ...store,
@@ -376,7 +374,13 @@ describe('instrumentation', () => {
           yield* Client.start(Endless, 'a')
           yield* Client.start(Echo, 'b')
           // Execution workers alone: no sweep commits in between.
-          yield* execute({ tasks: [Endless, Echo] }, 5_000)
+          yield* execute(
+            {
+              tasks: [Endless, Echo],
+              implementations: [EndlessImplementation, EchoImplementation],
+            },
+            5_000,
+          )
 
           expect(ended).toMatchObject([
             ['echo', { kind: 'error', error: 'storage' }],
@@ -397,12 +401,10 @@ describe('instrumentation', () => {
   it.effect(
     'is told of an attempt its run stopped wanting, and changes nothing when it fails',
     () => {
-      const Endless = task({
-        ...io,
-        name: 'endless',
-        handler: () => Effect.never,
-      })
-      const Echo = task({ ...io, name: 'echo', handler: Effect.succeed })
+      const Endless = Task.make('endless', io)
+      const EndlessImplementation = Endless.implement(() => Effect.never)
+      const Echo = Task.make('echo', io)
+      const EchoImplementation = Echo.implement(Effect.succeed)
       const { provide } = deployment()
       const ended: AttemptResult[] = []
 
@@ -413,7 +415,10 @@ describe('instrumentation', () => {
           yield* Effect.forkChild(
             Effect.andThen(Effect.sleep(5_000), Client.cancel(endless.id)),
           )
-          yield* serve({ tasks: [Endless, Echo] })
+          yield* serve({
+            tasks: [Endless, Echo],
+            implementations: [EndlessImplementation, EchoImplementation],
+          })
 
           expect(ended).toStrictEqual([
             {

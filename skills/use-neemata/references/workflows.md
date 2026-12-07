@@ -15,11 +15,12 @@ The package README is the full guide; its examples run in
 
 Use package subpaths, not an umbrella `nmtjs` import:
 
-- `@nmtjs/workflows`: `task`, `workflow`, `durable`, `schedule`, `decodeRun`, the
-  `Client`, `Worker` and `InMemory` modules, the `Store` and
-  `Instrumentation` services, tagged errors, record types (`Headers`,
-  `AttemptInfo`, `AttemptResult`, `StartRequest`) and `InputOf` /
-  `OutputOf` / `Services`.
+- `@nmtjs/workflows`: `Task`, `Activity`, `StaticWorkflow`,
+  `DynamicWorkflow`, `Durable`, `schedule`, `decodeRun`, the `Client`,
+  `Worker` and `InMemory` modules, the `Store` and `Instrumentation`
+  services, tagged errors, record types (`Headers`, `AttemptInfo`,
+  `AttemptResult`, `StartRequest`) and `InputOf` / `OutputOf` /
+  `ImplementationServices`.
 - `@nmtjs/workflows/postgres`: `layer`, `install`, `verify`, `migrateFrom4`;
   `/postgres/pg` and `/postgres/pglite`: their `notifications` layers;
   `/postgres/drizzle`: `createSchema`. See [PostgreSQL](postgres.md).
@@ -35,6 +36,43 @@ PostgreSQL; `drizzle-orm` for `/postgres/drizzle`; `@nmtjs/effect` for
 `/neem/worker`. Redis needs a driver that provides Effect's `Redis` service,
 such as `NodeRedis.layer` from `@effect/platform-node`.
 
+## Contracts and implementations
+
+Every task and workflow is declared in two parts:
+
+- The **contract** (`Task.make`, `StaticWorkflow.make`,
+  `DynamicWorkflow.make`): name, revision, pool, schemas, policies, keys and
+  a static workflow's graph, no handler. Clients, workers and other
+  contracts import it.
+- The **implementation**, the contract's `.implement(...)`: the task's handler,
+  a workflow's activity handlers and a dynamic body. Only workers import it.
+
+A module that starts runs therefore never imports the services its handlers
+need, and two contracts may use each other without an import cycle through
+their handlers. An implementation is a plain value, not a `Layer`; the
+services its handlers require are carried in its type and required by the
+worker that runs them, which is where you provide them.
+
+`Implementation.provide(layer)` gives the handlers of one implementation
+services of their own: `Report.implement(handler).pipe(
+Implementation.provide(ReplicaDb))`. It reads as `Effect.provide(layer)`
+around the handler, but the layer is built once by each execution worker
+that runs the handler, as it starts, and released when it has stopped. A
+coordinator builds none, and a worker given `pool` only those of its pool.
+The handler sees the layer's services before the worker's; what the layer
+requires, and its build error, become that worker's. One layer value given
+to several implementations, or also around the worker, is one instance per
+worker; a layer made by calling a function twice is two. Sharing follows
+Effect's memoization, by the layer and not by what it is fed: one `Db` layer
+given to two implementations with a configuration layer each is one `Db`,
+built from the first, so use `Layer.fresh(Db)` for one each. The attempt's
+own `Scope` and the span instrumentation opened around the handler are not
+replaced by a layer's, so a handler that requires the parent span still
+requires it of its worker. For a workflow the layer is its activities':
+nothing is built for one without any. A handler that provides the layer
+again inside itself builds another. A static workflow without activities
+has nothing to implement.
+
 ## Schemas and handlers
 
 Schemas are `effect/Schema`, decoding synchronously without services.
@@ -43,11 +81,13 @@ its encoded form, which must be JSON (`Schema.NumberFromString` is a number in
 code, text in the store). The engine fails the attempt, or refuses the start,
 when an encoded value is not JSON.
 
-A task or activity handler is `(input, attempt) => Effect<Output, unknown, R>`:
+A task or activity handler is `(input, attempt) => Effect<Output, unknown, R>`,
+given to the contract's `.implement`:
 
-- `R` is the services it yields; the execution worker that runs it must
-  provide them, and `Worker.execution`'s type requires it. Each attempt gets
-  its own `Scope`, so `Effect.acquireRelease` works directly.
+- `R` is the services it yields; the implementation carries it, the
+  execution worker that runs it must provide them, and `Worker.execution`'s
+  type requires it on the contract's pool. Each attempt gets its own `Scope`,
+  so `Effect.acquireRelease` works directly.
 - A failure or defect fails the attempt, which is retried under its policy.
 - Interruption tells a handler to stop: cancellation, attempt timeout,
   shutdown or a lost claim. There is no signal argument; use
@@ -64,162 +104,219 @@ A task or activity handler is `(input, attempt) => Effect<Output, unknown, R>`:
 ## Tasks
 
 ```ts
-import { task } from '@nmtjs/workflows'
+import { Task } from '@nmtjs/workflows'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-export const Decorate = task({
-  name: 'content.decorate',
+/** Formats text; the worker supplies it. */
+export class Formatter extends Context.Service<
+  Formatter,
+  { readonly decorate: (text: string) => Effect.Effect<string> }
+>()('content/Formatter') {}
+
+export const Decorate = Task.make('content.decorate', {
   pool: 'content',
   input: Schema.String,
   output: Schema.String,
   retry: { attempts: 3, backoff: 'exponential', delay: '1s' },
   timeout: '30s',
-  handler: (text) => Effect.succeed(`Prepared: ${text}`),
 })
-```
 
-Options: `name`, `pool` (required, no default pool), `input`, `output`,
-`handler`, `retry`, `timeout` (one attempt; units `ms`, `s`, `m`, `h`, `d`),
-`revision`, `tags: (input) => Record<string, string>`,
-`idempotency: (input) => unknown[]`, `unique` (a key function or
-`{ key, scope?, behavior? }`), `title`, `description`. `retry.attempts`
-counts every attempt, the first included; without `retry` the work runs once.
-
-## Workflows
-
-`workflow(options, body)` takes the task options except `handler` and `retry`;
-its `timeout` limits the whole run (`RunTimeout`), counted from creation or
-the last manual retry and enforced by a coordinator sweep. The body is a
-generator run once, at declaration: each `w.*` call describes a step, and
-`yield*` places it and returns a `Ref` to its output. The body returns the
-result, computed from references.
-
-```ts
-import { workflow } from '@nmtjs/workflows'
-
-export const Prepare = workflow(
-  {
-    name: 'content.prepare',
-    pool: 'content',
-    input: Schema.Struct({ text: Schema.String }),
-    output: Schema.Struct({ text: Schema.String }),
-  },
-  function* (w) {
-    const clean = yield* w.activity('clean', {
-      input: Schema.String,
-      output: Schema.String,
-      from: Effect.map(w.input, ({ text }) => text),
-      handler: (text) => Effect.succeed(text.trim()),
-    })
-    const decorated = yield* w.task('decorate', Decorate, { input: clean })
-    return Effect.map(decorated, (text) => ({ text }))
-  },
+// The handler, apart from the contract: only workers import this.
+export const DecorateImplementation = Decorate.implement((text) =>
+  Effect.flatMap(Formatter, (formatter) => formatter.decorate(text)),
 )
 ```
 
-Steps (`w` in the body, `p` in `cases` / `members`):
+`Task.make(name, options)`: `pool` (required, no default pool), `input`,
+`output`, `retry`, `timeout` (one attempt; units `ms`, `s`, `m`, `h`, `d`),
+`revision`, `error` (see below), `tags: (input) => Record<string, string>`
+(every run of the contract, child runs too), `idempotency: (input) =>
+unknown[]`, `unique` (a key function or `{ key, scope?, behavior? }`),
+`title`, `description`. `retry.attempts` counts every attempt, the first
+included; without `retry` the work runs once. A task name may not contain
+`#`, which names a dynamic workflow's activities.
 
-| Call                                  | Options                                                                    | Reference holds                               |
-| ------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------- |
-| `w.activity(name, opts)`              | `input`, `output` (schemas), `from`, `handler`, `retry?`, `timeout?`       | the output                                    |
-| `w.task(name, Task, opts)`            | `input`, `retry?`, `timeout?`                                              | the task's output                             |
-| `w.workflow(name, Workflow, opts)`    | `input`, `cancellation?`                                                   | the child's output                            |
-| `w.branch(name, opts)`                | `select`, `cases: (p) => ({ key: case })`                                  | the union of case outputs                     |
-| `w.parallel(name, opts)`              | `members: (p) => ({ key: member })`                                        | `{ [key]: member output }`                    |
-| `w.mapTask(name, Task, opts)`         | `item` (schema), `items`, `input: (item, index) => Effect`, `concurrency?` | `{ items: { item, index, runId, output }[] }` |
-| `w.mapWorkflow(name, Workflow, opts)` | the same, with `cancellation?` instead of `retry` / `timeout`              | the same                                      |
+### Declared failures
 
-`p.activity(opts)`, `p.task(Task, opts)` and `p.workflow(Workflow, opts)` are
-the unnamed forms. Every step and case also takes `title` / `description`
-(presentation only). `w.input` is the workflow input's `Ref`.
+`error: Schema.Union([CardDeclined, CardExpired])` (any `effect/Schema`,
+usually `Schema.TaggedError` classes) on a task or an activity declares the
+failures that are outcomes, not faults. A handler failure the schema takes
+is not retried, is stored encoded under the run's `error.declared`, and
+reaches callers typed: a dynamic body's `d.key(...)` fails with it (even
+under `onFailure: 'block'`; it never blocks), so `Effect.catchTags` works,
+and `C.wait` / `C.run` fail with it. A static step failing with one fails
+the run. Any other failure follows the retry policy as before.
 
-- On a task or workflow step, `input` is the value the target receives; an
-  activity names its value `from` because `input` / `output` are its schemas.
-  Always pass it: `{ input: w.input }` when the step takes the workflow input.
-- Activities run on the execution workers of the workflow's pool. Promote an
-  activity to a task when it needs another pool, reuse or its own run.
-- `retry` / `timeout` on a task step or `mapTask` replace the task's policy
-  whole, per item for a map: N failing items can make N × `attempts` calls.
+## Static workflows
+
+`StaticWorkflow.make(name, options, body)` takes the task options except
+`retry`, plus `uses` (the tasks and workflows its steps start) and
+`activities` (steps private to it, `Activity.make({ input, output, error?,
+retry?, timeout?, tags?, title?, description? })`), both by key; `tags` tag
+the activity's runs in a dynamic workflow. Its `timeout` limits the
+whole run (`RunTimeout`), counted from creation or the last manual retry and
+enforced by a coordinator sweep. The body is a generator run once, at
+declaration: `w` has a handle per key, each call describes a step named
+after the key, and `yield*` places it and returns a `Ref` to its output. The
+body returns the result, computed from references. `.implement(handlers)`
+gives the activities' handlers, by key.
+
+```ts
+import { Activity, StaticWorkflow } from '@nmtjs/workflows'
+
+export const Prepare = StaticWorkflow.make(
+  'content.prepare',
+  {
+    pool: 'content',
+    input: Schema.Struct({ text: Schema.String }),
+    output: Schema.Struct({ text: Schema.String }),
+    uses: { decorate: Decorate },
+    activities: {
+      clean: Activity.make({ input: Schema.String, output: Schema.String }),
+    },
+  },
+  function* (w) {
+    const clean = yield* w.clean({
+      input: Effect.map(w.input, ({ text }) => text),
+    })
+    const decorated = yield* w.decorate({ input: clean })
+    return Effect.map(decorated, (text) => ({ text }))
+  },
+)
+
+export const PrepareImplementation = Prepare.implement({
+  clean: (text) => Effect.succeed(text.trim()),
+})
+```
+
+Steps (`w` in the body, `p` in `cases` / `members`; `key` is a key of
+`activities` or `uses`):
+
+| Call                     | Options                                                                                                 | Reference holds                               |
+| ------------------------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `w.key(opts)`            | `input`, `name?`; `retry?`, `timeout?` for an activity or task; `cancellation?` for a workflow          | the activity's, task's or child's output      |
+| `w.key.map(opts)`        | `item` (schema), `items`, `input: (item, index) => Effect`, `concurrency?`, `name?`, the policies above | `{ items: { item, index, runId, output }[] }` |
+| `w.branch(name, opts)`   | `select`, `cases: (p) => ({ case: p.key(...) })`                                                        | the union of case outputs                     |
+| `w.parallel(name, opts)` | `members: (p) => ({ member: p.key(...) })`                                                              | `{ [member]: member output }`                 |
+| `p.key(opts)`            | as `w.key`, without `name`                                                                              |                                               |
+
+Every step and case also takes `title` / `description` (presentation only;
+an activity's own labels are its steps' unless the step gives others).
+`w.input` is the workflow input's `Ref`.
+
+- `input` is the value the activity or target receives. Always pass it:
+  `{ input: w.input }` when the step takes the workflow input.
+- A step is named after its key; a key placed more than once takes `name`
+  for its other steps. `input`, `branch` and `parallel` are not keys a
+  contract may use, and a key no step places is refused.
+- Activities run on the execution workers of the workflow's pool, as
+  attempts of the workflow's run. Make it a task when it needs another pool,
+  reuse across workflows or a run of its own.
+- `retry` / `timeout` on a step or map replace the activity's or task's
+  policy whole, per item for a map: N failing items can make N × `attempts`
+  calls.
 - Branch: `select` runs once per run and the choice is stored; a case is one
   activity, task or child workflow.
 - Parallel and maps wait for every member/item; a failure does not stop
-  siblings, and the step fails after all settle. A map's `items` is computed
-  once and stored through `item`; `concurrency` must be a positive integer.
-  An empty map completes with `{ items: [] }`.
+  siblings, and the step fails after all settle. Maps are of tasks and
+  workflows, not activities. A map's `items` is computed once and stored
+  through `item`; `concurrency` must be a positive integer. An empty map
+  completes with `{ items: [] }`.
 - `cancellation: 'propagate'` (default) cancels the child with its parent;
   `'detach'` lets it run on.
-- A multi-step case or member is a child workflow. Branches, parallels and
-  maps do not nest; a failed step fails the run; no loops or `if` on run
-  values (use `w.branch`); no signals, events or timers inside a run.
+- A multi-step case or member is a child workflow placed by key. Branches,
+  parallels and maps do not nest; a failed step fails the run; no loops or
+  `if` on run values (use `w.branch` or a dynamic workflow); no signals,
+  events or timers inside a static run.
 
-References are `Effect<A, never, Run>`. `input`, `from`, `items`, `select`
-and the result take Effects over references: `Effect.map(w.input, f)`,
+References are `Effect<A, never, Run>`. `input`, `items`, `select` and the
+result take Effects over references: `Effect.map(w.input, f)`,
 `Effect.all({ ... })`, `Effect.gen`, `Effect.succeed(constant)`. They run in
 the coordinator and must be pure and synchronous: the only allowed
 requirement is `Run`, the error type is `never`, waiting fails the step, and
 they may run more than once. A value reads only the input and earlier steps.
 Never branch on a `Ref` in the body: it is always truthy.
 
-Build-time errors throw from `task` / `workflow`: invalid or duplicate node
-names (`input`, `__proto__`, `constructor`, `prototype` are reserved), a
-missing `yield*`, references of another workflow, a map `concurrency` that is
-not a positive integer, a versioned workflow using unversioned targets.
+Build-time errors throw from the `make` calls and `.implement`: invalid or
+duplicate node names (`input`, `__proto__`, `constructor`, `prototype` are
+reserved), invalid or reserved keys, one key in both `activities` and
+`uses`, a key no step places, a task name with `#`, a missing `yield*`,
+references of another workflow, a map `concurrency` that is not a positive
+integer, a versioned workflow using unversioned targets, and `.implement`
+with a missing activity handler or one for no activity.
 
 `Prepare.workflows` is the workflow with every child workflow it can start;
-`Prepare.tasks` every task they can start. Workers take those lists.
+`Prepare.tasks` every task they can start. Workers compute the same from
+their roots (`Worker.closure`), so these lists are for catalogs and checks.
 
-## Durable workflows
+## Dynamic workflows
 
-`durable(options, body)` declares a workflow whose steps are decided as a run
-goes. The body is ordinary Effect code, with loops, `if` and `Effect.all` on
-real values, that the coordinator **replays from the start on every pass**
-against the run's stored operations. Use it when what happens next depends on
-earlier results; use `workflow` for a fixed graph or a map of thousands.
+`DynamicWorkflow.make(name, options)` declares a workflow whose steps are
+decided as a run goes. Its body, given to `.implement`, is ordinary Effect
+code, with loops, `if` and `Effect.all` on real values, that the coordinator
+**replays from the start on every pass** against the run's stored
+operations. Use it when what happens next depends on earlier results; use a
+static workflow for a fixed graph or a map of thousands.
 
 ```ts
-import { durable } from '@nmtjs/workflows'
+import { Activity, Durable, DynamicWorkflow } from '@nmtjs/workflows'
 
-export const Document = durable(
-  {
-    name: 'docs.document',
-    revision: 'v1', // required
-    pool: 'docs',
-    input: Schema.Struct({ sections: Schema.Array(Section) }),
-    output: Schema.Array(Schema.String),
-    tasks: [DraftSection], // everything the body may start, each versioned
-  },
-  ({ sections }, d) =>
-    Effect.gen(function* () {
-      const drafts: string[] = []
-      for (const section of sections) {
-        const draft = yield* d.task(
-          `draft:${section.id}`,
-          DraftSection,
-          section,
-        )
-        drafts.push(draft.text)
-        if (!draft.ok) yield* d.sleep(`cool-off:${section.id}`, '1h')
-      }
-      return drafts
+export const Document = DynamicWorkflow.make('docs.document', {
+  revision: 'v1', // required
+  pool: 'docs',
+  input: Schema.Struct({ sections: Schema.Array(Section) }),
+  output: Schema.String,
+  uses: { draft: DraftSection }, // everything the body may start, each versioned
+  activities: {
+    assemble: Activity.make({
+      input: Schema.Array(Schema.String),
+      output: Schema.String,
     }),
+  },
+})
+
+export const DocumentImplementation = Document.implement(
+  { assemble: (drafts) => Effect.succeed(drafts.join('\n')) },
+  // `.body` types the body from the contract, without annotations.
+  Document.body(function* ({ sections }, d) {
+    const drafts: string[] = []
+    for (const section of sections) {
+      const draft = yield* d.draft(section, { name: `draft:${section.id}` })
+      drafts.push(draft.text)
+      if (!draft.ok) yield* Durable.sleep(`cool-off:${section.id}`, '1h')
+    }
+    // Called once, so named after its key: `assemble`.
+    return yield* d.assemble(drafts)
+  }),
 )
 ```
 
-| Operation                                                          | Gives                                                                 |
-| ------------------------------------------------------------------ | --------------------------------------------------------------------- |
-| `d.task(name, Task, input, { retry?, timeout?, onFailure? })`      | the task's output; on failure it blocks the run, or `OperationFailed` |
-| `d.workflow(name, Workflow, input, { cancellation?, onFailure? })` | a static or durable child's output                                    |
-| `d.sleep(name, '1h')`                                              | `void`, the duration after first reaching it                          |
-| `d.now(name)`                                                      | Unix ms when first reached, the same on every replay                  |
-| `d.input(family, key)`                                             | the value sent with `Client.send`, however long it takes              |
-| `d.input(family, key, { timeout: '7d' })`                          | `{ _tag: 'Received', value }` or `{ _tag: 'TimedOut' }`               |
+`.implement(handlers, body)` gives the activities' handlers and the body;
+`.implement(body)` when it has no activities. A body is
+`(input, d) => Effect`, or a generator through `Document.body`.
 
-Options are `workflow`'s plus `revision` (required), `tasks`, `workflows` and
-`inputs` (`{ family: Schema }`) and `onFailure` (`'block'` by default): every
-target must be versioned and declared
-once, at one revision; a family is an identifier (`[a-zA-Z_$][\w$-]*`). Serve
-`Document.workflows` / `Document.tasks` as for any workflow.
+| Operation                                               | Gives                                                                              |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `d.key(input, { name?, retry?, timeout?, onFailure? })` | an activity's or task's output; on failure it blocks the run, or `OperationFailed` |
+| `d.key(input, { name?, cancellation?, onFailure? })`    | a static or dynamic child workflow's output                                        |
+| `Durable.sleep(name, '1h')`                             | `void`, the duration after first reaching it                                       |
+| `Durable.now(name)`                                     | Unix ms when first reached, the same on every replay                               |
+| `Durable.sleepUntil(name, at)`                          | `void`, at `at` (`Date` or Unix ms); a past time ends it at once                   |
+| `d.input(family, key)`                                  | the value sent with `send`, however long it takes                                  |
+| `d.input(family, key, { timeout: '7d' })`               | `{ _tag: 'Received', value }` or `{ _tag: 'TimedOut' }`                            |
+
+A `d.key` call's operation is named after its key when `name` is omitted.
+`Durable.sleep` and `Durable.now` need nothing of a contract, so a helper
+may call them without `d`.
+
+Options are the static workflow's (but the body) plus `revision`
+(required), `inputs` (`{ family: Schema }`) and `onFailure` (`'block'` by
+default): every target in `uses` must be versioned and appear once, at one
+revision; a family is an identifier (`[a-zA-Z_$][\w$-]*`). An activity runs
+as a run of a task of its own, `<workflow>#<key>`, pinned to the workflow's
+revision. Serve `Document` as a root like any workflow.
 
 ### Operation names
 
@@ -239,22 +336,25 @@ The app chooses each operation's name, and **the name is its identity**.
   runs of the revision are in flight, across deploys**. Build them from
   stable ids the run already holds, its input or earlier outputs:
   `` `draft:${section.id}` ``. Never from a changing list's index, a
-  timestamp, a random value or anything read outside `d.*`. Use a literal for
-  a one-off (`'approve'`) and put the round in a repeated one
-  (`` `review:${id}:round-${n}` ``, with `n` counted from stored results).
+  timestamp, a random value or anything read outside `d` and `Durable`. A
+  key called once may keep its default name; put the round in a repeated
+  one (`` `review:${id}:round-${n}` ``, with `n` counted from stored
+  results). A key called twice without a `name` of its own asks for one name
+  twice: `ReplayMismatch`.
 - Names starting with `@` are the engine's (inputs are stored as
-  `@family:key`), so `d.task('@x', ...)` throws.
+  `@family:key`), so `d.draft(section, { name: '@x' })` throws.
 - Only operations the replay reaches are compared: a call the code no longer
   makes leaves its node unused, unnoticed. Renaming, removing or changing an
-  operation that runs in flight have stored is a **new revision**, served
-  beside the old one until its runs end.
+  operation that runs in flight have stored, or renaming or adding an
+  activity, is a **new revision**, served beside the old one until its runs
+  end. Keep the order of `uses` too: it is the order of the saved definition.
 
 ### Replay rules
 
 - The body may require only `Durable` (a handler's service is a type error)
-  and must be pure and synchronous: no clock (use `d.now`), no random, no
-  I/O; side effects go in tasks. Waiting on anything but `d.*`, a promise or
-  `Effect.sleep`, fails the run.
+  and must be pure and synchronous: no clock (use `Durable.now`), no random,
+  no I/O; side effects go in activities or tasks. Waiting on anything but
+  its operations, a promise or `Effect.sleep`, fails the run.
 - `Effect.all` / `Effect.forEach` with `concurrency` open several operations
   in one pass. A run whose body ended with abandoned operations still open
   ends once they are stopped.
@@ -264,20 +364,18 @@ The app chooses each operation's name, and **the name is its identity**.
   [Blocking and resuming](#blocking-and-resuming).
 - Each pass replays everything the run has done: plan for tens or hundreds of
   operations per run, not thousands.
-- `Client.retry` refuses a failed durable run (`RunNotRetryable`), since its
-  body may have decided from the failure; use `Client.restart`.
+- `Client.retry` refuses a failed dynamic run (`RunNotRetryable`), since its
+  body may have decided from the failure; use `restart`.
 
 ### Inputs
 
 A body waits for a value from outside with `d.input(family, key)`; the app
-sends it with `Client.send`, by run id or by the unique key the run holds, in
-its own transaction when it is in one:
+sends it with the contract's `send`, by run id or by the unique key the run
+holds, in its own transaction when it is in one:
 
 ```ts
 const decide = (id: string, section: string, approved: boolean) =>
-  Client.send(Review, { unique: ['review', id] }, 'verdict', section, {
-    approved,
-  })
+  Review.send({ unique: ['review', id] }, 'verdict', section, { approved })
 // Receipt: { runId, input: '@verdict:<section>', receivedAt, duplicate }
 ```
 
@@ -304,8 +402,8 @@ const decide = (id: string, section: string, approved: boolean) =>
 ### Blocking and resuming
 
 A run that waits days for people should not end because one provider call
-failed. Under `onFailure: 'block'` (the default; per operation or on the
-declaration) work that failed with its retries spent blocks the run instead:
+failed. Under `onFailure: 'block'` (the default; per call or on the
+contract) work that failed with its retries spent blocks the run instead:
 the body never sees the failure, other branches go on, and the run's status
 is `blocked` until someone resumes it.
 
@@ -317,8 +415,8 @@ yield * Client.resume(runId, { blockers: ['publish:intro'] }) // only these
 
 - Use `onFailure: 'fail'` where the body handles a failure itself (a
   fallback provider): a blocking operation never reaches its `catch`. A
-  durable child's failure is one its body decided, so `d.workflow` on a
-  durable child always fails and may not block.
+  dynamic child's failure is one its body decided, so a call of a dynamic
+  child always fails and may not block.
 - Resume reruns the same work as the same run: completed work kept, a fresh
   retry budget, the operation's own limits, the same
   `attempt.idempotencyKey`. A mismatch-blocked run is replayed by the code
@@ -331,37 +429,54 @@ yield * Client.resume(runId, { blockers: ['publish:intro'] }) // only these
   is still ending, so it never runs twice.
 - What blocks is what the body waits on: an operation it let go of (a lost
   race) no longer blocks.
+- A declared failure never blocks: the body gets it typed.
 - Find blocked runs with `Client.list({ status: ['blocked'], rootRunId? })`.
 
 ## Client
 
-`Client.*` are Effects requiring `Store`; none retries, and any may fail with
-`StorageError`.
+A contract carries the calls on its own runs, typed by it; `Client.*` holds
+the calls by run id alone, as an operator makes them, and the generic forms
+of the contract's own. All are Effects requiring `Store`; none retries, and
+any may fail with `StorageError`.
 
 ```ts
-import { Client, decodeRun, InMemory } from '@nmtjs/workflows'
-import * as Stream from 'effect/Stream'
+import { InMemory } from '@nmtjs/workflows'
 
 // Nothing completes until workers serve the store; see Workers.
 const program = Effect.gen(function* () {
-  const run = yield* Client.start(
-    Prepare,
+  const run = yield* Prepare.start(
     { text: ' hello ' },
     { tags: { documentId: 'd1' }, idempotencyKey: ['prepare', 'd1'] },
   )
-  yield* Stream.runDrain(Client.watch(run.id))
-  const records = yield* Client.get(run.id)
-  return decodeRun(Prepare, records!.run).output
+  return yield* Prepare.wait(run.id) // { text: 'Prepared: hello' }
 }).pipe(Effect.provide(InMemory.layer()))
 ```
 
-Start options replace what the declaration's builders give: `tags`,
+On the contract `C`:
+
+- `C.start(input, options?)`: starts a run, or answers with the run its keys
+  name; `Client.start(C, input, options?)` for code generic over contracts.
+- `C.wait(runId, options?)`: waits for the run to end and has its output; a
+  `failed` run fails it with `RunFailed`, a `cancelled` one with
+  `RunCancelled`; a failure `C` declares fails it typed instead of
+  `RunFailed`. A `blocked` run has not ended, so bound the wait with
+  `Effect.timeout`. Never wait inside the transaction that started the run.
+- `C.run(input, options?)`: `start`, then `wait`.
+- `C.get(runId)` (decoded, `undefined` when missing), `C.list(filter?)`,
+  `C.listSummaries(filter?)` (runs of `C`'s revision).
+- `C.restart(runId, options?)`, `C.send(to, family, key, value)` (dynamic
+  workflows) and `C.idempotencyKey(input)`: see below.
+- `get`, `wait` and `restart` fail with `WrongRun` for a run of another task,
+  workflow or revision.
+
+Start options replace what the contract's builders give: `tags`,
 `idempotencyKey`, `unique: { key, scope?, behavior? }`, and `startAt` (Unix
 ms; the run exists at once and is worked from then). `headers` is a string
 map (at most 8 KiB as JSON) kept with the run for instrumentation: not
 compared by keys, not indexed, fixed for the run's life and copied to the
-runs it starts; put a `traceparent` here, never in `tags`. `start` answers with the
-decoded run, written in one commit with its command and saved definition.
+runs it starts; put a `traceparent` here, never in `tags`. `start` answers
+with the decoded run, written in one commit with its command and saved
+definition.
 
 - Idempotency key: the same kind, name, revision and input answer with the
   holder; anything else fails with `IdempotencyConflict` (`runId`). Held for
@@ -369,32 +484,36 @@ decoded run, written in one commit with its command and saved definition.
 - Unique key: `scope: 'active'` (default) holds it until the run ends,
   `'all'` while the run exists; `behavior: 'reject'` (default) fails with
   `RunConflict` (`runId`, `status`), `'join'` answers with the holder.
-- `DefinitionConflict` when the declaration differs from what is saved for
+- `DefinitionConflict` when the contract differs from what is saved for
   its revision. A non-encodable input or throwing builder is a defect.
 - Errors are tagged; handle them with `Effect.catchTag('RunConflict', ...)`.
 
 Other calls:
 
-- `send(Durable | [revisions], runId | { unique, scope? }, family, key,
-  value)`: an input for a durable run, see [Inputs](#inputs). Fails with
-  `InputRefused` (`reason`, `input`, `runId?`, `found?`).
-- `resume(runId, { expectedVersion?, blockers? })`: unblocks a blocked
-  durable run, see [Blocking and resuming](#blocking-and-resuming).
+- `C.send(runId | { unique, scope? }, family, key, value)`, or
+  `Client.send(C | [revisions], ...)`: an input for a dynamic run, see
+  [Inputs](#inputs). Fails with `InputRefused` (`reason`, `input`, `runId?`,
+  `found?`).
+- `Client.resume(runId, { expectedVersion?, blockers? })`: unblocks a blocked
+  dynamic run, see [Blocking and resuming](#blocking-and-resuming).
 
-- `cancel(runId)`: the run or `undefined`. A task run is cancelled at once; a
-  workflow run becomes `cancelling` until its next coordination pass cancels
-  what is in flight (detached children excepted). Handlers are interrupted.
-- `retry(runId, { expectedVersion? })`: reopens a failed root in place,
+- `Client.cancel(runId)`: the run or `undefined`. A task run is cancelled at
+  once; a workflow run becomes `cancelling` until its next coordination pass
+  cancels what is in flight (detached children excepted). Handlers are
+  interrupted.
+- `Client.retry(runId, { expectedVersion? })`: reopens a failed root in place,
   rerunning only what failed with a fresh retry budget; keeps id, input, tags
   and keys. Fails with `RunNotFound`, `RunNotRoot`, `RunNotFailed`,
   `StaleRunVersion`, `RunConflict` or `RunBusy` (family still in flight).
-- `restart(runId, { definitions, ...startOptions })`: a new root from the
-  stored input, resolved to the declaration with the same kind, name and
-  revision. The declaration's `idempotency` builder still applies: pass a
-  fresh `idempotencyKey` for a genuinely new run. Adds `RunNotTerminal` and
-  `UnknownDefinition`.
-- Reads: `get` (`{ run, nodes, children, attempts }` with payloads),
-  `getDetail` (payload-free, with `childRuns`), `getNode`, `getFamily`,
+- `C.restart(runId, startOptions?)`: a new root from an ended run's stored
+  input, tags and unique key; `Client.restart(runId, { definitions,
+  ...startOptions })` resolves the run to the contract with the same kind,
+  name and revision, for a caller that restarts runs of several. The
+  contract's `idempotency` builder still applies: pass a fresh
+  `idempotencyKey` for a genuinely new run. Adds `RunNotTerminal`, and
+  `WrongRun` on a contract or `UnknownDefinition` on `Client`.
+- Reads by run id: `Client.get` (`{ run, nodes, children, attempts }` with
+  payloads), `getDetail` (payload-free, with `childRuns`), `getNode`, `getFamily`,
   `list` / `listSummaries` (`{ runs, nextCursor? }`, newest first),
   `inspect` (`{ detail, definition }`); `getDetail` and `inspect` take
   `{ children: true }` to add `childDetails` (one level, with attempts),
@@ -402,9 +521,9 @@ Other calls:
   revision })`. Filters: `kind`, `name`, `revision` (`null` = unversioned),
   `status`, `parentRunId` (`null` = roots), `rootRunId`, `tags`, `input`
   (JSON containment), `createdBefore`, `activeBefore`, `limit` (100),
-  `cursor`. Records are stored JSON with Unix-ms times; `decodeRun(decl, run)`
-  types one.
-- `watch(runId, { pollIntervalMs?, wake?, debounceMs? })`: a `Stream` of
+  `cursor`. Records are stored JSON with Unix-ms times; `decodeRun(C, run)`
+  types one, and throws `WrongRun` for a run of another contract.
+- `Client.watch(runId, { pollIntervalMs?, wake?, debounceMs? })`: a `Stream` of
   `{ kind: 'run', status, error? }` ending with the final status; `wake`
   adds coarse, best-effort `{ kind: 'change' }` hints. A retried run needs a
   new watch.
@@ -417,31 +536,45 @@ Other calls:
 - `schedules.list()`, `schedules.trigger(name)`,
   `schedules.setEnabled(name, on)`; the last two fail with `UnknownSchedule`.
 
-Run statuses: `queued`, `running`, `waiting`, `blocked` (durable runs only),
+Run statuses: `queued`, `running`, `waiting`, `blocked` (dynamic runs only),
 `cancelling`, then `completed`, `failed` or `cancelled`.
 
 ## Workers
 
-Both workers run until interrupted and require `Store`:
+Both workers run until interrupted and require `Store`. Both take **roots**
+and **implementations**: `workflows` and `tasks` are roots, and every child
+workflow and task a root can start is served with it, so a task is listed
+only when runs of it are started on their own. `implementations` are what
+`.implement` returned, one per contract with handlers. They are plain values,
+not Effect layers: give the handlers' services to the worker instead.
 
 ```ts
 import { Worker } from '@nmtjs/workflows'
 
-const served = { workflows: Prepare.workflows, tasks: Prepare.tasks }
-// Throws unless every target and schedule runnable is served, once, and
-// every pool a declaration names is listed.
+const served = {
+  workflows: [Prepare],
+  implementations: [PrepareImplementation, DecorateImplementation],
+}
+// Throws unless every contract a root can start, and every schedule's
+// runnable, has one implementation, and every pool a contract names is
+// listed.
 Worker.verify({ ...served, pools: ['content'] })
 
 const workers = Effect.all(
   [
     Worker.coordinator({
-      workflows: served.workflows,
+      ...served,
       concurrency: 4,
       retention: { olderThan: '30d', statuses: ['completed'] },
     }),
+    // Decorate runs here, so this worker requires Formatter.
     Worker.execution({ ...served, pool: 'content', concurrency: 8 }),
   ],
   { concurrency: 'unbounded', discard: true },
+).pipe(
+  Effect.provideService(Formatter, {
+    decorate: (text) => Effect.succeed(`Prepared: ${text}`),
+  }),
 )
 ```
 
@@ -451,15 +584,23 @@ const workers = Effect.all(
   Each sweep takes `everyMs` / `batchSize`; `false` turns reaping or run
   timeouts off. A deployment needs at least one coordinator.
 - `Worker.execution` runs task and activity handlers, of one `pool` or of all
-  given; its type requires exactly those handlers' services. Provide them to
-  the worker Effect. `cleanupTimeoutMs` (5,000) bounds an interrupted
-  handler; an overrun fails the worker with `CleanupTimeout` so the process
-  is replaced.
+  given; its type requires exactly the services those handlers'
+  implementations carry. Provide them to the worker Effect.
+  `cleanupTimeoutMs` (5,000) bounds an interrupted handler; an overrun fails
+  the worker with `CleanupTimeout` so the process is replaced.
 - Both take `concurrency` (1, per worker, not deployment-wide), `leaseMs`
   (30,000; renewed every third) and `pollMs` (250). Store hints wake idle
   workers early; polling is the guarantee.
-- Workers take partial lists, so a missing declaration is silent: queued
-  commands wait. Run `Worker.verify` with everything a deployment serves.
+- A contract served without its implementation is silent: its queued
+  commands wait. Run `Worker.verify({ workflows, tasks, implementations,
+  schedules?, pools? })` once at startup with everything a deployment
+  serves; it also refuses an implementation given twice, one for a contract
+  no root reaches, and anything `.implement` did not return.
+- `Worker.serve({ workflows, tasks, implementations, schedules?,
+  coordinator?, execution? })` runs a coordinator and an execution worker of
+  every pool in one Effect, after `Worker.verify`: for tests and
+  single-process apps. `Worker.closure({ workflows, tasks })` lists every
+  contract the roots can start.
 - Storage failures of one command or sweep are logged and retried; a worker
   fails with `StorageError` only before it holds anything.
 - Tracing, metrics and logs of runs are the application's: see
@@ -471,7 +612,7 @@ The engine emits no spans or metrics, and logs only its own failures; the
 application plugs in whatever tracer and metrics it uses. Two pieces:
 
 **Headers**: an opaque `Record<string, string>` kept with a run
-(`Client.start(decl, input, { headers })`). Rules:
+(`C.start(input, { headers })`). Rules:
 
 - Never compared by idempotency or unique keys: a keyed start repeated with
   other headers joins the run, which keeps its own (`created: false`).
@@ -491,7 +632,7 @@ the others.
 
 | Hook                            | Runs                                                                                  |
 | ------------------------------- | ------------------------------------------------------------------------------------- |
-| `start(request, next)`          | around `Client.start` / `restart`; `next(headers)` makes the start, `Started.created` |
+| `start(request, next)`          | around every `start` / `restart`; `next(headers)` makes the start, `Started.created`  |
 | `handler(attempt, run)`         | around each handler, in the handler's fiber: a span opened here parents the handler's |
 | `attemptEnded(attempt, result)` | once per delivery of an attempt that began, after its worker is done; `Effect<void>`  |
 
@@ -568,7 +709,7 @@ export const Tracing = Layer.succeed(Instrumentation, {
   `attempt.stopReason` there for why it was stopped; `retrying` / `stale`
   reach only `attemptEnded`.
 - Keep metric labels bounded (name, kind, outcome; never run ids).
-- For long durable families, prefer a span link to `parentOf(...)` over a
+- For long dynamic families, prefer a span link to `parentOf(...)` over a
   parent, so one trace does not span days.
 - Not covered: coordination passes, run-level events (a run ended) and
   backlog; read those from the store or `Client`.
@@ -598,7 +739,9 @@ Without `revision`, a run is identified by name and runs whatever code is
 deployed when a command is claimed. A `revision` (an opaque non-empty string)
 pins a run, and everything it starts, to that code: work is routed by kind,
 name and revision, and unversioned code never runs versioned runs or the
-reverse. A versioned workflow may use only versioned targets.
+reverse. A versioned workflow may use only versioned targets, and a dynamic
+workflow must have a revision. Which revision new runs get is decided by the
+contract code starts.
 
 - Starting a run saves its graph (`graphHash`, SHA-256 of step names, kinds
   and order) and, for versioned runs, a manifest of target revisions.
@@ -606,7 +749,10 @@ reverse. A versioned workflow may use only versioned targets.
   `DefinitionConflict`; handler, schema and policy changes are not detected.
 - A revision no worker serves leaves its commands queued untouched and its
   runs untimed until it is served again. Runs never move revision.
-- Deploy a new revision by serving both, waiting until
+- A dynamic workflow's activities run as tasks of its definition, so
+  renaming or adding one is a new revision.
+- Deploy a new revision by serving both (each with its own contract and
+  implementation), waiting until
   `Client.list({ name, revision: old, status: [active statuses] })` is empty,
   then removing the old code. Idempotency replays and `join` match only the
   same revision.
@@ -634,17 +780,18 @@ cluster keeps the store in one slot. A failure during a script leaves its
 outcome unknown: retry the high-level operation with the same identity.
 
 `@nmtjs/workflows/inspector` imports no Node API. Serve
-`serializeWorkflowGraph(declaration)` / `serializeWorkflowCatalog({
-workflows, tasks })` for the deployed definitions and `Client.inspect(runId)`
-for a run's saved graph; in the browser, `renderWorkflowGraph(structure,
-presentation)` and `nodeUnits(detail, nodeName)` join a step's children,
-attempts and child runs. Child keys are `$self`, `case:<key>`,
+`serializeWorkflowGraph(contract)` / `serializeWorkflowCatalog({ workflows:
+Root.workflows, tasks: Root.tasks })` for the deployed definitions and
+`Client.inspect(runId)` for a run's saved graph; in the browser,
+`renderWorkflowGraph(structure, presentation)` and
+`nodeUnits(detail, nodeName)` join a step's children, attempts and child
+runs. Child keys are `$self`, `case:<key>`,
 `member:<key>` and `item:<index>`. When `definition.source` is `'observed'`,
 no trustworthy graph exists for the run; do not fill one in from current code.
 
-A durable run has no graph: serve `Client.inspect(runId, { children: true })`
-and build its view in the browser with `durableView(inspection)`
-(`undefined` for a static run):
+A dynamic (durable) run has no graph: serve `Client.inspect(runId, {
+children: true })` and build its view in the browser with
+`durableView(inspection)` (`undefined` for a static run):
 
 - `operations`, in the order the run admitted them (an input sent early comes
   before the work it answers): task/workflow with `target`, `childRun`,
@@ -694,8 +841,10 @@ import { defineWorkflowsWorker } from '@nmtjs/workflows/neem/worker'
 import * as Postgres from '@nmtjs/workflows/postgres'
 
 export default defineWorkflowsWorker({
-  workflows: Prepare.workflows,
-  tasks: Prepare.tasks,
+  // The roots; every child workflow and task they start is served with them.
+  workflows: [Prepare],
+  // What their contracts' `.implement` returned.
+  implementations: [PrepareImplementation, DecorateImplementation],
   schedules: [Nightly],
   store: () => Postgres.layer().pipe(Layer.provide(database)),
   layer: (ctx) => Layer.succeed(Formatter, formatter(ctx.logger)),
@@ -705,29 +854,69 @@ export default defineWorkflowsWorker({
 - The plan's `coordinator` and each pool take `threads` (1) plus the worker
   options above (`concurrency`, `leaseMs`, `pollMs`; `cleanupTimeoutMs` for
   pools; maintenance options for the coordinator). At least one pool is
-  required, and every pool a declaration names must be planned. Schedules
+  required, and every pool a contract names must be planned. Schedules
   belong to the worker, not the plan.
 - `store(ctx)` and `layer(ctx)` are called each time a thread starts,
   including dev reloads. Threads share runs only through a durable store;
   `InMemory.layer()` would give each thread its own.
-- `layer` must provide every handler service of the whole definition (the
-  type requires it; optional when there are none). It may use the store and
-  is built only in execution threads. Merge `Instrumentation` into it to
-  instrument the thread's handlers.
+- `layer` must provide the services every implementation carries, whatever
+  pool runs it (the type requires it; optional when there are none). It may
+  use the store and is built only in execution threads. Merge
+  `Instrumentation` into it to instrument the thread's handlers.
+- A layer given with `Implementation.provide` is built after them, in the
+  execution threads of its implementation's pool, from the services of
+  `layer`. A thread is ready once these are built; one that cannot build
+  them fails to start and releases what it built.
 - A thread starts only if `Worker.verify` accepts what is served, scheduled
   and planned. `Effect.log*` goes to `ctx.logger`.
 - Stopping interrupts handlers, gives their commands back, then releases the
   handler services and the store, within Neem's stop deadline. A
   `CleanupTimeout` fails the thread without releasing services still in use.
 
-## Upgrading from the Promise engine
+## Upgrading
+
+### From 0.19
+
+0.20 splits every declaration into a contract and an implementation; the
+engine, the stores and what they hold are unchanged. Follow the README's
+"Upgrading → From 0.19" table. In short:
+
+- `task({ name, ..., handler })` becomes `Task.make(name, { ... })` plus
+  `.implement(handler)`.
+- `workflow({ name, ... }, body)` becomes `StaticWorkflow.make(name, {
+  ..., uses, activities }, body)`: `w.task('step', T, opts)` /
+  `w.workflow('step', W, opts)` become `uses: { step: T }` and
+  `w.step(opts)`; `w.activity('step', { input, output, from, handler })`
+  becomes `activities: { step: Activity.make({ input, output }) }`,
+  `w.step({ input: from })` and the handler in `.implement({ step })`;
+  `w.mapTask` / `w.mapWorkflow` become `w.key.map`; `p.task` / `p.workflow`
+  / `p.activity` become `p.key`.
+- `durable({ name, tasks, workflows, ... }, body)` becomes
+  `DynamicWorkflow.make(name, { ..., uses })` plus `.implement(body)`:
+  `d.task('op', T, input)` becomes `d.key(input, { name: 'op' })`, and
+  `d.sleep` / `d.now` become `Durable.sleep` / `Durable.now`.
+- `Client.start(C, ...)`, `Client.send(C, ...)` and `Client.restart(runId, {
+  definitions: [C] })` become `C.start`, `C.send` and `C.restart` (the
+  `Client` forms stay); watch-then-`get`-then-`decodeRun` becomes `C.wait`
+  or `C.run`.
+- Workers and `defineWorkflowsWorker` take roots plus `implementations`
+  instead of every child and task listed.
+- An outcome signalled by `onFailure: 'fail'` and an `OperationFailed`
+  check becomes a declared `error` on the task or activity.
+
+Runs in flight continue when each definition saves the same graph: give
+each static step a key equal to its old name (or pass `name`), and list a
+dynamic workflow's old `tasks` then `workflows`, in order, in `uses`, with no
+activities; turning a started task into an activity is a new revision.
+
+### From the Promise engine
 
 `@nmtjs/workflows` up to `0.18.0-alpha.4` was a Promise engine
 (`defineTask` / `implementTask`, `createWorkflowRuntimeClient`,
 `/effect`, `/runtime`, Standard Schema, `lifecycle.signal`). Its code does not
-carry over: follow the README's "Upgrading from the Promise engine" tables.
-Runs in flight are never converted: drain and stop the old engine first.
-PostgreSQL then migrates schema generation 4, which `0.18.0-alpha.4`
-installs, to 7 (`Postgres.migrateFrom4` or `MIGRATION_FROM_4_SQL`, which
-refuse while runs or commands are in flight; old runs stay unversioned);
-Redis starts empty.
+carry over: follow the README's "Upgrading → From the Promise engine" tables
+to 0.19's API, then "From 0.19". Runs in flight are never converted: drain
+and stop the old engine first. PostgreSQL then migrates schema generation 4,
+which `0.18.0-alpha.4` installs, to 8 (`Postgres.migrateFrom4` or
+`MIGRATION_FROM_4_SQL`, which refuse while runs or commands are in flight;
+old runs stay unversioned); Redis starts empty.

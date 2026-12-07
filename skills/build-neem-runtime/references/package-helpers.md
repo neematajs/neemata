@@ -65,25 +65,36 @@ in the host runner, without loading application declarations, and returns
 
 ## Workflows: worker definition and resource ownership
 
-`defineWorkflowsWorker<const W = never, const T = never>(definition)` takes
-`{ workflows?, tasks?, schedules?, store, layer? }` and returns
-`defineEffectWorker(...)` from `@nmtjs/effect/neem/worker`, so it is a marked
-`NeemRuntimeWorker<WorkerData, undefined>` loaded inside each thread.
+`defineWorkflowsWorker<const L extends AnyImplementation = never>`
+takes `{ workflows?, tasks?, implementations?, schedules?, store, layer? }`
+and returns `defineEffectWorker(...)` from `@nmtjs/effect/neem/worker`, so
+it is a marked `NeemRuntimeWorker<WorkerData, undefined>` loaded inside each
+thread.
 
 - `store: (ctx) => Layer<Store, unknown>` and
   `layer: (ctx) => Layer<Services, unknown, Store>` are called with
   `NeemRuntimeWorkerContext<WorkerData, undefined>` on every thread start,
-  including dev reloads. `layer`'s type must provide the services of every
-  task and activity handler in the definition; it is optional only when there
-  are none, and is built only in execution threads.
-- Before acquiring anything, the thread deduplicates declarations and runs
-  `Worker.verify` with the planned `pools` and the schedules: missing child
-  workflows, tasks or schedule targets, conflicting declarations of one name
-  and revision, and undeclared pools fail startup. Worker data without a
-  `role` (no workflows planner) is rejected.
+  including dev reloads. `layer`'s type must provide the services every
+  implementation carries, whatever pool runs it; it is optional only when
+  there are none, and is built only in execution threads.
+- `workflows` and `tasks` are roots: every child workflow and task they can
+  start is served with them. `implementations` are what the contracts'
+  `.implement` returned; each thread takes the programs of its role and pool
+  from them.
+- Before acquiring anything, the thread deduplicates roots and
+  implementations and runs `Worker.verify` with the planned `pools` and the
+  schedules: a contract a root or schedule can start without an
+  implementation, an implementation given twice or for a contract no root
+  reaches, conflicting contracts of one name and revision, and undeclared
+  pools fail startup. Worker data without a `role` (no workflows planner) is
+  rejected.
 - A coordinator thread runs `Worker.coordinator` with the plan's options and
   the schedules; an execution thread runs `Worker.execution` for its pool. A
   coordinator never builds `layer`.
+- An execution thread also builds the layers its pool's implementations
+  were given with `Implementation.provide`, in the thread's scope, after
+  `store` and `layer` and with their services, and signals readiness only
+  after that. A failed build fails startup and releases what was built.
 - `Effect.log*` is routed to `ctx.logger` around everything the thread runs,
   layer construction included.
 - Stop interrupts the worker: handlers are interrupted and their commands

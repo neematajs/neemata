@@ -2,7 +2,7 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
 
-import { task, workflow } from '../../src/dsl/index.ts'
+import { Activity, StaticWorkflow, Task } from '../../src/dsl/index.ts'
 
 /** The carrier API; the worker supplies it. */
 export class Carriers extends Context.Service<
@@ -36,69 +36,80 @@ const Summary = Schema.Struct({
   note: Schema.String,
 })
 
-export const Screen = task({
-  name: 'fulfillment.screen',
+export const Screen = Task.make('fulfillment.screen', {
   pool: 'risk',
   input: Schema.String,
   output: Risk,
-  handler: (order) => Effect.succeed(order.startsWith('x') ? 'high' : 'low'),
 })
 
-export const Reserve = task({
-  name: 'fulfillment.reserve',
+export const ScreenImplementation = Screen.implement((order) =>
+  Effect.succeed(order.startsWith('x') ? 'high' : 'low'),
+)
+
+export const Reserve = Task.make('fulfillment.reserve', {
   pool: 'warehouse',
   input: Line,
   output: Reserved,
-  handler: ({ sku, quantity }) =>
-    Effect.succeed({ sku, bin: `bin-${quantity}` }),
 })
 
+export const ReserveImplementation = Reserve.implement(({ sku, quantity }) =>
+  Effect.succeed({ sku, bin: `bin-${quantity}` }),
+)
+
 /** One parcel. Its activity runs on the `shipping` pool and needs Carriers. */
-export const Ship = workflow(
-  { name: 'fulfillment.ship', pool: 'shipping', input: Parcel, output: Label },
+export const Ship = StaticWorkflow.make(
+  'fulfillment.ship',
+  {
+    pool: 'shipping',
+    input: Parcel,
+    output: Label,
+    activities: {
+      label: Activity.make({
+        input: Parcel,
+        output: Label,
+        retry: { attempts: 3 },
+        timeout: '30s',
+      }),
+    },
+  },
   function* (w) {
-    return yield* w.activity('label', {
-      input: Parcel,
-      output: Label,
-      from: w.input,
-      retry: { attempts: 3 },
-      timeout: '30s',
-      handler: ({ order, sku }) =>
-        Effect.gen(function* () {
-          const carriers = yield* Carriers
-          const tracking = yield* carriers.book(order, sku)
-          return { sku, tracking }
-        }),
-    })
+    return yield* w.label({ input: w.input })
   },
 )
 
-export const Fulfillment = workflow(
+export const ShipImplementation = Ship.implement({
+  label: ({ order, sku }) =>
+    Effect.gen(function* () {
+      const carriers = yield* Carriers
+      const tracking = yield* carriers.book(order, sku)
+      return { sku, tracking }
+    }),
+})
+
+export const Fulfillment = StaticWorkflow.make(
+  'fulfillment',
   {
-    name: 'fulfillment',
     pool: 'fulfillment',
     input: Order,
     output: Summary,
+    activities: {
+      units: Activity.make({ input: Lines, output: Schema.Number }),
+      gift: Activity.make({ input: Schema.String, output: Schema.String }),
+      plain: Activity.make({ input: Schema.Number, output: Schema.String }),
+    },
+    uses: { screen: Screen, reserve: Reserve, ship: Ship },
   },
   function* (w) {
     // Both members run; neither can read the other.
     const checks = yield* w.parallel('checks', {
       members: (p) => ({
-        units: p.activity({
-          input: Lines,
-          output: Schema.Number,
-          from: Effect.map(w.input, (order) => order.lines),
-          handler: (lines) =>
-            Effect.succeed(lines.reduce((sum, line) => sum + line.quantity, 0)),
-        }),
-        risk: p.task(Screen, {
-          input: Effect.map(w.input, (order) => order.id),
-        }),
+        units: p.units({ input: Effect.map(w.input, (order) => order.lines) }),
+        risk: p.screen({ input: Effect.map(w.input, (order) => order.id) }),
       }),
     })
 
     // One Reserve run per line, two at a time.
-    const reserved = yield* w.mapTask('reserve', Reserve, {
+    const reserved = yield* w.reserve.map({
       item: Line,
       items: Effect.map(w.input, (order) => order.lines),
       input: (line) => Effect.succeed(line),
@@ -106,7 +117,7 @@ export const Fulfillment = workflow(
     })
 
     // One Ship child workflow per reserved line.
-    const shipped = yield* w.mapWorkflow('ship', Ship, {
+    const shipped = yield* w.ship.map({
       item: Reserved,
       items: Effect.map(reserved, ({ items }) =>
         items.map(({ output }) => output),
@@ -118,18 +129,8 @@ export const Fulfillment = workflow(
     const note = yield* w.branch('wrap', {
       select: Effect.map(w.input, (order) => (order.gift ? 'gift' : 'plain')),
       cases: (p) => ({
-        gift: p.activity({
-          input: Schema.String,
-          output: Schema.String,
-          from: Effect.map(w.input, (order) => order.id),
-          handler: (order) => Effect.succeed(`gift receipt for ${order}`),
-        }),
-        plain: p.activity({
-          input: Schema.Number,
-          output: Schema.String,
-          from: Effect.map(checks, ({ units }) => units),
-          handler: (units) => Effect.succeed(`${units} units`),
-        }),
+        gift: p.gift({ input: Effect.map(w.input, (order) => order.id) }),
+        plain: p.plain({ input: Effect.map(checks, ({ units }) => units) }),
       }),
     })
 
@@ -147,3 +148,18 @@ export const Fulfillment = workflow(
     })
   },
 )
+
+export const FulfillmentImplementation = Fulfillment.implement({
+  units: (lines) =>
+    Effect.succeed(lines.reduce((sum, line) => sum + line.quantity, 0)),
+  gift: (order) => Effect.succeed(`gift receipt for ${order}`),
+  plain: (units) => Effect.succeed(`${units} units`),
+})
+
+/** Every implementation fulfillment needs, for a worker to be given. */
+export const FulfillmentImplementations = [
+  FulfillmentImplementation,
+  ShipImplementation,
+  ScreenImplementation,
+  ReserveImplementation,
+] as const

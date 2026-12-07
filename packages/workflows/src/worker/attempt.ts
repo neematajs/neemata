@@ -2,7 +2,6 @@ import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
-import * as Formatter from 'effect/Formatter'
 import * as Option from 'effect/Option'
 
 import type { AttemptResult } from '../instrumentation.ts'
@@ -11,16 +10,14 @@ import type { AttemptInfo, Registry, StopReason } from '../program.ts'
 import type { Claim } from '../store.ts'
 import { begin, settle } from '../engine.ts'
 import { CleanupTimeout, StaleClaim, StorageError } from '../errors.ts'
+import { storedCause, storedFailure } from '../failure.ts'
 import { Instrumentation } from '../instrumentation.ts'
-import { errorLike, parseDurationMs, storedError } from '../model.ts'
+import { parseDurationMs } from '../model.ts'
 import { ending } from '../plan/attempt.ts'
 import { stopTopic } from '../plan/draft.ts'
+import { DeclaredFailure } from '../program.ts'
 import { Store } from '../store.ts'
 import { backoffMs, surviving } from './pool.ts'
-
-/** What a failure said, when it does not read as an error with a message. */
-const said = (error: unknown) =>
-  typeof error === 'string' ? error : Formatter.formatJson(error)
 
 /**
  * What a handler failed with, as it is stored. One failure or one defect is
@@ -32,13 +29,14 @@ function failure(cause: Cause.Cause<unknown>): StoredError {
   const [reason, ...others] = cause.reasons
   const single = others.length === 0 && reason !== undefined
   if (!single || Cause.isInterruptReason(reason)) {
-    return { name: 'WorkflowHandlerError', message: Cause.pretty(cause) }
+    return storedCause(cause)
   }
   const error = Cause.isFailReason(reason) ? reason.error : reason.defect
-  if (!errorLike(error)) return { message: said(error) }
-  const stored = storedError(error)
-  // A tagged error says what happened in its fields, and has no message.
-  return stored.message === '' ? { ...stored, message: said(error) } : stored
+  // A failure the contract declares keeps its encoding, for the caller.
+  if (error instanceof DeclaredFailure) {
+    return { ...failure(Cause.fail(error.error)), declared: error.encoded }
+  }
+  return storedFailure(error)
 }
 
 /**

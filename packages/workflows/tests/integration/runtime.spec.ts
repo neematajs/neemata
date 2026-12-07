@@ -1,4 +1,13 @@
-import { Client, Store, task, Worker, workflow } from '@nmtjs/workflows'
+import type { AnyStaticWorkflow } from '@nmtjs/workflows'
+import {
+  Activity,
+  Client,
+  registry,
+  StaticWorkflow,
+  Store,
+  Task,
+  Worker,
+} from '@nmtjs/workflows'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -8,7 +17,13 @@ import * as Scope from 'effect/Scope'
 import { describe, expect } from 'vitest'
 
 import type { OrderInput } from './fixtures/app.ts'
-import { Order, orderOutput, Pack, Stamp } from './fixtures/app.ts'
+import {
+  Order,
+  OrderImplementations,
+  orderOutput,
+  Pack,
+  Stamp,
+} from './fixtures/app.ts'
 import {
   ended,
   reached,
@@ -53,6 +68,14 @@ const queued = (names: readonly string[]) =>
     })
   })
 
+/**
+ * The programs of these workflows alone, none of the children they start: a
+ * worker given contracts serves everything they reach. Each needs no
+ * implementation, having no activities.
+ */
+const only = (...workflows: readonly AnyStaticWorkflow[]) =>
+  registry(workflows.flatMap(({ builtIn }) => builtIn!.programs))
+
 for (const target of targets) {
   describe.skipIf(!target.url)(`the runtime on ${target.name}`, () => {
     scenario(
@@ -66,9 +89,17 @@ for (const target of targets) {
             express: true,
             hold: 'none',
           }
-          const served = { workflows: [Order, Pack], tasks: [Stamp] }
+          const served = {
+            workflows: [Order, Pack],
+            tasks: [Stamp],
+            implementations: OrderImplementations,
+          }
           yield* serve(
-            Worker.coordinator({ workflows: served.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: served.workflows,
+              implementations: served.implementations,
+              ...fast,
+            }),
             Worker.execution({ ...served, pool: 'orders', ...fast }),
           )
           const run = yield* Client.start(Order, input)
@@ -161,22 +192,16 @@ for (const target of targets) {
                 active -= 1
                 return item.toUpperCase()
               })
-            const Item = task({
-              ...text,
-              name: 'map.item',
-              pool: 'p',
-              handler: hold,
-            })
-            const Child = workflow(
-              { ...text, name: 'map.child', pool: 'p' },
+            const Item = Task.make('map.item', { ...text, pool: 'p' })
+            const ItemImplementation = Item.implement(hold)
+            const Child = StaticWorkflow.make(
+              'map.child',
+              { ...text, pool: 'p', activities: { work: Activity.make(text) } },
               function* (w) {
-                return yield* w.activity('work', {
-                  ...text,
-                  from: w.input,
-                  handler: hold,
-                })
+                return yield* w.work({ input: w.input })
               },
             )
+            const ChildImplementation = Child.implement({ work: hold })
             const options = {
               item: Schema.String,
               items: Effect.map(Effect.succeed(total), (count) =>
@@ -185,27 +210,45 @@ for (const target of targets) {
               input: (item: string) => Effect.succeed(item),
               concurrency: limit,
             }
-            const Mapped = workflow(
-              {
-                name: 'map.parent',
-                pool: 'p',
-                input: Schema.Null,
-                output: Schema.Array(Schema.String),
-              },
-              function* (w) {
-                const mapped =
-                  kind === 'mapTask'
-                    ? yield* w.mapTask('items', Item, options)
-                    : yield* w.mapWorkflow('items', Child, options)
-                return Effect.map(mapped, ({ items }) =>
-                  items.map(({ output }) => output),
-                )
-              },
-            )
-            const served = { workflows: [Mapped, Child], tasks: [Item] }
+            const parent = {
+              pool: 'p',
+              input: Schema.Null,
+              output: Schema.Array(Schema.String),
+            }
+            const Mapped =
+              kind === 'mapTask'
+                ? StaticWorkflow.make(
+                    'map.parent',
+                    { ...parent, uses: { items: Item } },
+                    function* (w) {
+                      const mapped = yield* w.items.map(options)
+                      return Effect.map(mapped, ({ items }) =>
+                        items.map(({ output }) => output),
+                      )
+                    },
+                  )
+                : StaticWorkflow.make(
+                    'map.parent',
+                    { ...parent, uses: { items: Child } },
+                    function* (w) {
+                      const mapped = yield* w.items.map(options)
+                      return Effect.map(mapped, ({ items }) =>
+                        items.map(({ output }) => output),
+                      )
+                    },
+                  )
+            const served = {
+              workflows: [Mapped, Child],
+              tasks: [Item],
+              implementations: [ChildImplementation, ItemImplementation],
+            }
             // More room on the workers than the map may use.
             yield* serve(
-              Worker.coordinator({ workflows: served.workflows, ...fast }),
+              Worker.coordinator({
+                workflows: served.workflows,
+                implementations: served.implementations,
+                ...fast,
+              }),
               Worker.execution({ ...served, ...fast }),
               Worker.execution({ ...served, ...fast }),
             )
@@ -257,35 +300,56 @@ for (const target of targets) {
                   ? Effect.fail(new Error(`declined ${attempt.attemptNumber}`))
                   : Effect.succeed(`${input}!`)
               })
-          const Flaky = task({
+          const Flaky = Task.make('retry.task', {
             ...text,
-            name: 'retry.task',
             pool: 'p',
             retry: { attempts: 4, backoff: 'exponential', delay: '200ms' },
-            handler: failing(4),
           })
-          const Retried = workflow(
-            { ...text, name: 'retry.flow', pool: 'p' },
+          const FlakyImplementation = Flaky.implement(failing(4))
+          const Retried = StaticWorkflow.make(
+            'retry.flow',
+            {
+              ...text,
+              pool: 'p',
+              activities: {
+                steady: Activity.make({
+                  ...text,
+                  retry: { attempts: 3, delay: '150ms' },
+                }),
+              },
+              uses: { flaky: Flaky },
+            },
             function* (w) {
-              const steady = yield* w.activity('steady', {
-                ...text,
-                from: w.input,
-                retry: { attempts: 3, delay: '150ms' },
-                handler: failing(3),
-              })
-              return yield* w.task('flaky', Flaky, { input: steady })
+              const steady = yield* w.steady({ input: w.input })
+              return yield* w.flaky({ input: steady })
             },
           )
-          const Hopeless = task({
+          const RetriedImplementation = Retried.implement({
+            steady: failing(3),
+          })
+          const Hopeless = Task.make('retry.hopeless', {
             ...text,
-            name: 'retry.hopeless',
             pool: 'p',
             retry: { attempts: 2, delay: '100ms' },
-            handler: failing(Number.POSITIVE_INFINITY),
           })
-          const served = { workflows: [Retried], tasks: [Flaky, Hopeless] }
+          const HopelessImplementation = Hopeless.implement(
+            failing(Number.POSITIVE_INFINITY),
+          )
+          const served = {
+            workflows: [Retried],
+            tasks: [Flaky, Hopeless],
+            implementations: [
+              RetriedImplementation,
+              FlakyImplementation,
+              HopelessImplementation,
+            ],
+          }
           yield* serve(
-            Worker.coordinator({ workflows: served.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: served.workflows,
+              implementations: served.implementations,
+              ...fast,
+            }),
             Worker.execution({ ...served, ...fast }),
           )
 
@@ -351,34 +415,46 @@ for (const target of targets) {
       () =>
         Effect.gen(function* () {
           const seen: string[] = []
-          const Slow = workflow(
-            { ...text, name: 'timeout.flow', pool: 'p' },
+          const Slow = StaticWorkflow.make(
+            'timeout.flow',
+            {
+              ...text,
+              pool: 'p',
+              activities: {
+                slow: Activity.make({
+                  ...text,
+                  timeout: '400ms',
+                  retry: { attempts: 2 },
+                }),
+              },
+            },
             function* (w) {
-              return yield* w.activity('slow', {
-                ...text,
-                from: w.input,
-                timeout: '400ms',
-                retry: { attempts: 2 },
-                handler: (input, attempt) =>
-                  Effect.gen(function* () {
-                    // The scope of an attempt ends with it, however it ends.
-                    yield* Effect.addFinalizer(() =>
-                      Effect.sync(() =>
-                        seen.push(`released ${attempt.attemptNumber}`),
-                      ),
-                    )
-                    if (attempt.attemptNumber > 1) return `${input} in time`
-                    seen.push('started 1')
-                    return yield* Effect.onInterrupt(Effect.never, () =>
-                      Effect.sync(() => seen.push('interrupted 1')),
-                    )
-                  }),
-              })
+              return yield* w.slow({ input: w.input })
             },
           )
+          const SlowImplementation = Slow.implement({
+            slow: (input, attempt) =>
+              Effect.gen(function* () {
+                // The scope of an attempt ends with it, however it ends.
+                yield* Effect.addFinalizer(() =>
+                  Effect.sync(() =>
+                    seen.push(`released ${attempt.attemptNumber}`),
+                  ),
+                )
+                if (attempt.attemptNumber > 1) return `${input} in time`
+                seen.push('started 1')
+                return yield* Effect.onInterrupt(Effect.never, () =>
+                  Effect.sync(() => seen.push('interrupted 1')),
+                )
+              }),
+          })
+          const slow = {
+            workflows: [Slow],
+            implementations: [SlowImplementation],
+          }
           yield* serve(
-            Worker.coordinator({ workflows: [Slow], ...fast }),
-            Worker.execution({ workflows: [Slow], ...fast }),
+            Worker.coordinator({ ...slow, ...fast }),
+            Worker.execution({ ...slow, ...fast }),
           )
           const run = yield* Client.start(Slow, 'a')
 
@@ -411,26 +487,35 @@ for (const target of targets) {
       () =>
         Effect.gen(function* () {
           const interrupted = yield* Deferred.make<void>()
-          const Limited = workflow(
-            { ...text, name: 'limit.flow', pool: 'p', timeout: '1s' },
+          const Limited = StaticWorkflow.make(
+            'limit.flow',
+            {
+              ...text,
+              pool: 'p',
+              timeout: '1s',
+              activities: { endless: Activity.make(text) },
+            },
             function* (w) {
-              return yield* w.activity('endless', {
-                ...text,
-                from: w.input,
-                handler: () =>
-                  Effect.onInterrupt(Effect.never, () =>
-                    Deferred.succeed(interrupted, undefined),
-                  ),
-              })
+              return yield* w.endless({ input: w.input })
             },
           )
+          const LimitedImplementation = Limited.implement({
+            endless: () =>
+              Effect.onInterrupt(Effect.never, () =>
+                Deferred.succeed(interrupted, undefined),
+              ),
+          })
+          const limited = {
+            workflows: [Limited],
+            implementations: [LimitedImplementation],
+          }
           yield* serve(
             Worker.coordinator({
-              workflows: [Limited],
+              ...limited,
               ...fast,
               runTimeouts: { everyMs: 200 },
             }),
-            Worker.execution({ workflows: [Limited], ...fast }),
+            Worker.execution({ ...limited, ...fast }),
           )
           const run = yield* Client.start(Limited, 'a')
 
@@ -459,42 +544,47 @@ for (const target of targets) {
                 Effect.sync(() => interrupted.push(name)),
               )
             })
-          const Endless = task({
+          const Endless = Task.make('cancel.task', {
             ...text,
-            name: 'cancel.task',
             pool: 'p',
             retry: { attempts: 3 },
-            handler: () => endless('task'),
           })
-          const Child = workflow(
-            { ...text, name: 'cancel.child', pool: 'p' },
-            function* (w) {
-              const slow = yield* w.activity('slow', {
-                ...text,
-                from: w.input,
-                retry: { attempts: 3 },
-                handler: () => endless('activity'),
-              })
-              return yield* w.task('never', Endless, { input: slow })
-            },
-          )
-          const Detached = workflow(
-            { ...text, name: 'cancel.detached', pool: 'p' },
-            function* (w) {
-              return yield* w.activity('work', {
-                ...text,
-                from: w.input,
-                handler: (input) =>
-                  Effect.suspend(() => {
-                    started.detached += 1
-                    return Effect.as(Deferred.await(finish), `${input} done`)
-                  }),
-              })
-            },
-          )
-          const Parent = workflow(
+          const EndlessImplementation = Endless.implement(() => endless('task'))
+          const Child = StaticWorkflow.make(
+            'cancel.child',
             {
-              name: 'cancel.parent',
+              ...text,
+              pool: 'p',
+              activities: {
+                slow: Activity.make({ ...text, retry: { attempts: 3 } }),
+              },
+              uses: { never: Endless },
+            },
+            function* (w) {
+              const slow = yield* w.slow({ input: w.input })
+              return yield* w.never({ input: slow })
+            },
+          )
+          const ChildImplementation = Child.implement({
+            slow: () => endless('activity'),
+          })
+          const Detached = StaticWorkflow.make(
+            'cancel.detached',
+            { ...text, pool: 'p', activities: { work: Activity.make(text) } },
+            function* (w) {
+              return yield* w.work({ input: w.input })
+            },
+          )
+          const DetachedImplementation = Detached.implement({
+            work: (input) =>
+              Effect.suspend(() => {
+                started.detached += 1
+                return Effect.as(Deferred.await(finish), `${input} done`)
+              }),
+          })
+          const Parent = StaticWorkflow.make(
+            'cancel.parent',
+            {
               pool: 'p',
               input: Schema.String,
               output: Schema.Struct({
@@ -502,16 +592,14 @@ for (const target of targets) {
                 task: Schema.String,
                 free: Schema.String,
               }),
+              uses: { child: Child, endless: Endless, detached: Detached },
             },
             function* (w) {
               return yield* w.parallel('all', {
                 members: (p) => ({
-                  bound: p.workflow(Child, { input: w.input }),
-                  task: p.task(Endless, { input: w.input }),
-                  free: p.workflow(Detached, {
-                    input: w.input,
-                    cancellation: 'detach',
-                  }),
+                  bound: p.child({ input: w.input }),
+                  task: p.endless({ input: w.input }),
+                  free: p.detached({ input: w.input, cancellation: 'detach' }),
                 }),
               })
             },
@@ -519,9 +607,18 @@ for (const target of targets) {
           const served = {
             workflows: [Parent, Child, Detached],
             tasks: [Endless],
+            implementations: [
+              ChildImplementation,
+              DetachedImplementation,
+              EndlessImplementation,
+            ],
           }
           yield* serve(
-            Worker.coordinator({ workflows: served.workflows, ...fast }),
+            Worker.coordinator({
+              workflows: served.workflows,
+              implementations: served.implementations,
+              ...fast,
+            }),
             Worker.execution({ ...served, ...fast }),
           )
           const run = yield* Client.start(Parent, 'a')
@@ -591,38 +688,45 @@ for (const target of targets) {
       () =>
         Effect.gen(function* () {
           const running = yield* Deferred.make<void>()
-          const Leaf = workflow(
-            { ...text, name: 'nest.leaf', pool: 'p' },
+          const Leaf = StaticWorkflow.make(
+            'nest.leaf',
+            { ...text, pool: 'p', activities: { block: Activity.make(text) } },
             function* (w) {
-              return yield* w.activity('block', {
-                ...text,
-                from: w.input,
-                handler: () =>
-                  Deferred.succeed(running, undefined).pipe(
-                    Effect.andThen(Effect.never),
-                  ),
-              })
+              return yield* w.block({ input: w.input })
             },
           )
-          const Mid = workflow(
-            { ...text, name: 'nest.mid', pool: 'p' },
+          const LeafImplementation = Leaf.implement({
+            block: () =>
+              Deferred.succeed(running, undefined).pipe(
+                Effect.andThen(Effect.never),
+              ),
+          })
+          const leafServed = {
+            workflows: [Leaf],
+            implementations: [LeafImplementation],
+          }
+          const Mid = StaticWorkflow.make(
+            'nest.mid',
+            { ...text, pool: 'p', uses: { leaf: Leaf } },
             function* (w) {
-              return yield* w.workflow('leaf', Leaf, { input: w.input })
+              return yield* w.leaf({ input: w.input })
             },
           )
-          const Root = workflow(
-            { ...text, name: 'nest.root', pool: 'p' },
+          const Root = StaticWorkflow.make(
+            'nest.root',
+            { ...text, pool: 'p', uses: { mid: Mid } },
             function* (w) {
-              return yield* w.workflow('mid', Mid, { input: w.input })
+              return yield* w.mid({ input: w.input })
             },
           )
+          // Given Root, a coordinator would serve the leaf it reaches too.
           yield* serve(
-            Worker.coordinator({ workflows: [Root, Mid], ...fast }),
-            Worker.execution({ workflows: [Leaf], ...fast }),
+            Worker.coordinator({ registry: only(Root, Mid), ...fast }),
+            Worker.execution({ ...leafServed, ...fast }),
           )
           // The leaf's passes are coordinated apart, to be held back below.
           const leafScope = yield* Scope.make()
-          yield* serve(Worker.coordinator({ workflows: [Leaf], ...fast })).pipe(
+          yield* serve(Worker.coordinator({ ...leafServed, ...fast })).pipe(
             Scope.provide(leafScope),
           )
           const run = yield* Client.start(Root, 'a')
@@ -646,7 +750,7 @@ for (const target of targets) {
             'nest.leaf': 'cancelling',
           })
 
-          yield* serve(Worker.coordinator({ workflows: [Leaf], ...fast }))
+          yield* serve(Worker.coordinator({ ...leafServed, ...fast }))
           // The family is read after the root ended: every run under it
           // ended before the root could.
           yield* ended(run.id)
@@ -665,27 +769,35 @@ for (const target of targets) {
         Effect.gen(function* () {
           const running = yield* Deferred.make<void>()
           const finish = yield* Deferred.make<void>()
-          const Late = workflow(
-            { ...text, name: 'late.flow', pool: 'p' },
+          const Late = StaticWorkflow.make(
+            'late.flow',
+            {
+              ...text,
+              pool: 'p',
+              activities: { stubborn: Activity.make(text) },
+            },
             function* (w) {
-              return yield* w.activity('stubborn', {
-                ...text,
-                from: w.input,
-                // It does not yield to interruption, and ends when it will.
-                handler: (input) =>
-                  Effect.uninterruptible(
-                    Deferred.succeed(running, undefined).pipe(
-                      Effect.andThen(Deferred.await(finish)),
-                      Effect.as(`late ${input}`),
-                    ),
-                  ),
-              })
+              return yield* w.stubborn({ input: w.input })
             },
           )
+          const LateImplementation = Late.implement({
+            // It does not yield to interruption, and ends when it will.
+            stubborn: (input) =>
+              Effect.uninterruptible(
+                Deferred.succeed(running, undefined).pipe(
+                  Effect.andThen(Deferred.await(finish)),
+                  Effect.as(`late ${input}`),
+                ),
+              ),
+          })
+          const late = {
+            workflows: [Late],
+            implementations: [LateImplementation],
+          }
           yield* serve(
-            Worker.coordinator({ workflows: [Late], ...fast }),
+            Worker.coordinator({ ...late, ...fast }),
             Worker.execution({
-              workflows: [Late],
+              ...late,
               ...fast,
               cleanupTimeoutMs: 20_000,
             }),
@@ -717,27 +829,31 @@ for (const target of targets) {
         Effect.gen(function* () {
           const running = yield* Deferred.make<void>()
           const interrupted = yield* Deferred.make<number>()
-          const Held = workflow(
-            { ...text, name: 'prompt.flow', pool: 'p' },
+          const Held = StaticWorkflow.make(
+            'prompt.flow',
+            { ...text, pool: 'p', activities: { hold: Activity.make(text) } },
             function* (w) {
-              return yield* w.activity('hold', {
-                ...text,
-                from: w.input,
-                handler: () =>
-                  Deferred.succeed(running, undefined).pipe(
-                    Effect.andThen(Effect.never),
-                    Effect.onInterrupt(() =>
-                      Deferred.succeed(interrupted, Date.now()),
-                    ),
-                  ),
-              })
+              return yield* w.hold({ input: w.input })
             },
           )
+          const HeldImplementation = Held.implement({
+            hold: () =>
+              Deferred.succeed(running, undefined).pipe(
+                Effect.andThen(Effect.never),
+                Effect.onInterrupt(() =>
+                  Deferred.succeed(interrupted, Date.now()),
+                ),
+              ),
+          })
+          const held = {
+            workflows: [Held],
+            implementations: [HeldImplementation],
+          }
           // A renewal every 100 seconds: only a hint explains a prompt stop.
           const leaseMs = 300_000
           yield* serve(
-            Worker.coordinator({ workflows: [Held], ...fast }),
-            Worker.execution({ workflows: [Held], ...fast, leaseMs }),
+            Worker.coordinator({ ...held, ...fast }),
+            Worker.execution({ ...held, ...fast, leaseMs }),
           )
           const run = yield* Client.start(Held, 'a')
           yield* Deferred.await(running)
@@ -759,28 +875,28 @@ for (const target of targets) {
         Effect.gen(function* () {
           let calls = 0
           const leaseMs = 1_500
-          const Long = workflow(
-            { ...text, name: 'long.flow', pool: 'p' },
+          const Long = StaticWorkflow.make(
+            'long.flow',
+            { ...text, pool: 'p', activities: { long: Activity.make(text) } },
             function* (w) {
-              return yield* w.activity('long', {
-                ...text,
-                from: w.input,
-                handler: (input) =>
-                  Effect.suspend(() => {
-                    calls += 1
-                    // Three leases long.
-                    return Effect.as(Effect.sleep(leaseMs * 3), `${input} done`)
-                  }),
-              })
+              return yield* w.long({ input: w.input })
             },
           )
-          const worker = Worker.execution({
-            workflows: [Long],
-            pollMs: 25,
-            leaseMs,
+          const LongImplementation = Long.implement({
+            long: (input) =>
+              Effect.suspend(() => {
+                calls += 1
+                // Three leases long.
+                return Effect.as(Effect.sleep(leaseMs * 3), `${input} done`)
+              }),
           })
+          const long = {
+            workflows: [Long],
+            implementations: [LongImplementation],
+          }
+          const worker = Worker.execution({ ...long, pollMs: 25, leaseMs })
           yield* serve(
-            Worker.coordinator({ workflows: [Long], ...fast }),
+            Worker.coordinator({ ...long, ...fast }),
             worker,
             worker,
             worker,
@@ -805,17 +921,22 @@ for (const target of targets) {
       () =>
         Effect.gen(function* () {
           let calls = 0
-          const Once = workflow(
-            { ...text, name: 'once.flow', pool: 'p' },
+          const Once = StaticWorkflow.make(
+            'once.flow',
+            { ...text, pool: 'p', activities: { work: Activity.make(text) } },
             function* (w) {
-              return yield* w.activity('work', {
-                ...text,
-                from: w.input,
-                handler: (input) => Effect.sync(() => `${input} ${++calls}`),
-              })
+              return yield* w.work({ input: w.input })
             },
           )
-          const worker = { workflows: [Once], pollMs: 25, concurrency: 2 }
+          const OnceImplementation = Once.implement({
+            work: (input) => Effect.sync(() => `${input} ${++calls}`),
+          })
+          const worker = {
+            workflows: [Once],
+            implementations: [OnceImplementation],
+            pollMs: 25,
+            concurrency: 2,
+          }
           yield* serve(
             ...Array.from({ length: 4 }, () => Worker.coordinator(worker)),
             ...Array.from({ length: 4 }, () => Worker.execution(worker)),
@@ -849,17 +970,20 @@ for (const target of targets) {
       () =>
         Effect.gen(function* () {
           let ranAt: number | undefined
-          const Delayed = task({
-            ...text,
-            name: 'delayed.task',
-            pool: 'p',
-            handler: (input) =>
-              Effect.sync(() => {
-                ranAt = Date.now()
-                return input
-              }),
-          })
-          yield* serve(Worker.execution({ tasks: [Delayed], ...fast }))
+          const Delayed = Task.make('delayed.task', { ...text, pool: 'p' })
+          const DelayedImplementation = Delayed.implement((input) =>
+            Effect.sync(() => {
+              ranAt = Date.now()
+              return input
+            }),
+          )
+          yield* serve(
+            Worker.execution({
+              tasks: [Delayed],
+              implementations: [DelayedImplementation],
+              ...fast,
+            }),
+          )
           // Idle workers must find it by polling: no hint says when it is due.
           const startAt = Date.now() + 2_000
           const run = yield* Client.start(Delayed, 'a', { startAt })

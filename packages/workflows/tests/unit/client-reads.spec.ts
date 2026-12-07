@@ -18,10 +18,10 @@ import {
   RunNotRoot,
   RunNotTerminal,
   start,
+  StaticWorkflow,
   Store,
-  task,
+  Task,
   UnknownDefinition,
-  workflow,
 } from '../../src/index.ts'
 import {
   completed,
@@ -46,24 +46,31 @@ type Order = typeof Order.Type
 /** One revision of a task and of a workflow that runs it. */
 function declare(revision?: string) {
   const io = { pool: 'test', input: Order, output: Schema.String, revision }
-  const Pay = task({
+  const Pay = Task.make('pay', {
     ...io,
-    name: 'pay',
     tags: (input) => ({ order: input.id }),
-    handler: (input) => Effect.succeed(`${input.cents} by ${revision}`),
   })
-  const Checkout = workflow(
+  const PayImplementation = Pay.implement((input) =>
+    Effect.succeed(`${input.cents} by ${revision}`),
+  )
+  const Checkout = StaticWorkflow.make(
+    'checkout',
     {
       ...io,
-      name: 'checkout',
       tags: (input) => ({ order: input.id }),
       unique: (input) => ['checkout', input.id],
+      uses: { pay: Pay },
     },
     function* (w) {
-      return yield* w.task('pay', Pay, { input: w.input })
+      return yield* w.pay({ input: w.input })
     },
   )
-  return { Pay, Checkout, all: { workflows: [Checkout], tasks: [Pay] } }
+  return {
+    Pay,
+    PayImplementation,
+    Checkout,
+    all: { workflows: [Checkout], implementations: [PayImplementation] },
+  }
 }
 
 describe('restart', () => {
@@ -181,7 +188,10 @@ describe('restart', () => {
           definitions: [v2.Pay, v1.Pay, v1.Checkout],
         })
         expect(again).toMatchObject({ kind: 'task', revision: 'v1' })
-        yield* serve({ tasks: [v1.Pay, v2.Pay] })
+        yield* serve({
+          tasks: [v1.Pay, v2.Pay],
+          implementations: [v1.PayImplementation, v2.PayImplementation],
+        })
         expect((yield* Client.get(again.id))!.run.output).toBe('5 by v1')
 
         // Not the workflow of that name, nor the task of another revision.

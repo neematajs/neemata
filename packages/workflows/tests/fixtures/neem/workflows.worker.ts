@@ -6,7 +6,16 @@ import { defineWorkflowsWorker } from '@nmtjs/workflows/neem/worker'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 
-import { Greeter, Greeting, Orphaned, Shout, Unplanned } from './app.ts'
+import {
+  Greeter,
+  Greeting,
+  GreetingImplementation,
+  Orphaned,
+  Shout,
+  ShoutImplementation,
+  Unplanned,
+  UnplannedImplementation,
+} from './app.ts'
 import { store } from './store.ts'
 
 const version = 'version-1'
@@ -43,7 +52,13 @@ const selfStarted = (name: string) =>
 
 export default defineWorkflowsWorker({
   workflows: [Greeting, ...(invalid === 'incomplete' ? [Orphaned] : [])],
+  // Shout is a root too: a thread starts runs of it on its own.
   tasks: [Shout, ...(invalid === 'undeclared-pool' ? [Unplanned] : [])],
+  implementations: [
+    GreetingImplementation,
+    ShoutImplementation,
+    ...(invalid === 'undeclared-pool' ? [UnplannedImplementation] : []),
+  ],
   // Every thread records the life of its store, the coordinators' too.
   store: ({ name, data }) =>
     Layer.merge(

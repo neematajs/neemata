@@ -89,6 +89,12 @@ export type StoredError = {
   readonly message: string
   readonly stack?: string
   readonly cause?: StoredError
+  /**
+   * Set when the failure is one the contract declares: the error as its
+   * error schema encodes it. A declared failure is an outcome of the work,
+   * so it is never tried again, and it reaches a caller typed.
+   */
+  readonly declared?: unknown
 }
 
 /** User payloads in stored records are JSON, never decoded values. */
@@ -193,6 +199,12 @@ export type StoredOperation = {
    * again.
    */
   readonly blocked?: true
+  /**
+   * A `task` or `workflow` node whose run could not be started, its tags
+   * having thrown: it fails the body whatever `onFailure` says, as there is
+   * no run for `Client.resume` to run again.
+   */
+  readonly unstarted?: true
   /**
    * What the operation overrode of its task's limits, so the work can be
    * run again from what is stored, without the body's code.
@@ -518,13 +530,34 @@ export function errorLike(value: unknown): value is {
   )
 }
 
+/** What is stored of a failure whose own code threw as it was read. */
+export const UNREADABLE = 'A failure that could not be read'
+
 /**
  * An error as it is stored: the fields of whatever reads as one, and the
  * text of anything else. Its causes are followed only so far: a chain that
  * comes back to itself would never end, and a failure that cannot be
  * recorded is a command delivered again instead of a run that failed.
+ *
+ * For the same reason it never throws. Reading a failure runs its code: a
+ * getter of its message, the `toString` of its cause. Whichever of an error
+ * and its causes throws is stored as unreadable, and the others as they
+ * are.
  */
 export function storedError(error: unknown, depth = CAUSE_DEPTH): StoredError {
+  try {
+    return errorFields(error, depth)
+  } catch {
+    return { message: UNREADABLE }
+  }
+}
+
+/**
+ * What `storedError` stores, for a caller with more to say of a failure
+ * that cannot be read: it throws what reading the error's own fields does.
+ * Its causes are stored as `storedError` stores them.
+ */
+export function errorFields(error: unknown, depth = CAUSE_DEPTH): StoredError {
   if (!errorLike(error)) return { message: String(error) }
   const { name, message, stack, cause } = error
   return {

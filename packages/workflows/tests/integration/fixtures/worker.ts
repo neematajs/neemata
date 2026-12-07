@@ -1,4 +1,8 @@
-import type { AnyTask, ServedWorkflow } from '@nmtjs/workflows'
+import type {
+  AnyImplementation,
+  AnyTask,
+  AnyWorkflowContract,
+} from '@nmtjs/workflows'
 import * as NodeRuntime from '@effect/platform-node/NodeRuntime'
 import { Worker } from '@nmtjs/workflows'
 import * as Effect from 'effect/Effect'
@@ -9,10 +13,12 @@ import {
   generation,
   Host,
   Order,
+  OrderImplementations,
   Pack,
   revisionPools,
   Stamp,
   Tick,
+  TickImplementation,
 } from './app.ts'
 import { storeLayer } from './store.ts'
 
@@ -56,13 +62,26 @@ export type WorkerConfig = {
 const config: WorkerConfig = JSON.parse(process.env.WORKFLOWS_WORKER!)
 
 type Served = {
-  readonly workflows: readonly ServedWorkflow[]
+  readonly workflows: readonly AnyWorkflowContract[]
   readonly tasks: readonly AnyTask[]
+  readonly implementations: readonly AnyImplementation[]
 }
 
 const sets = config.served.map((name): Served => {
-  if (name === 'order') return { workflows: [Order, Pack], tasks: [Stamp] }
-  if (name === 'tick') return { workflows: [Tick], tasks: [] }
+  if (name === 'order') {
+    return {
+      workflows: [Order, Pack],
+      tasks: [Stamp],
+      implementations: OrderImplementations,
+    }
+  }
+  if (name === 'tick') {
+    return {
+      workflows: [Tick],
+      tasks: [],
+      implementations: [TickImplementation],
+    }
+  }
   const [revision, shape] = name.split(':') as [string, string | undefined]
   return generation(revision, revisionPools[revision]!, {
     reshaped: shape === 'reshaped',
@@ -71,6 +90,7 @@ const sets = config.served.map((name): Served => {
 const served = {
   workflows: sets.flatMap(({ workflows }) => workflows),
   tasks: sets.flatMap(({ tasks }) => tasks),
+  implementations: sets.flatMap(({ implementations }) => implementations),
 }
 
 const { schedules, ...coordinator } = config.coordinator || {}
@@ -81,6 +101,7 @@ const workers = [
         Worker.coordinator({
           ...coordinator,
           workflows: served.workflows,
+          implementations: served.implementations,
           ...(schedules ? { schedules: [EverySecond] } : {}),
         }),
       ]),

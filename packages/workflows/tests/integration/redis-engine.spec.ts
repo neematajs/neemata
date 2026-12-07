@@ -9,6 +9,7 @@ import { Client, Store, Worker } from '../../src/index.ts'
 import { isTerminal } from '../../src/model.ts'
 import {
   Billing,
+  BillingImplementations,
   ChargeCard,
   CreateInvoice,
   ManualBilling,
@@ -19,11 +20,17 @@ import {
 import {
   Carriers,
   Fulfillment,
+  FulfillmentImplementations,
   Reserve,
   Screen,
   Ship,
 } from '../fixtures/fulfillment.ts'
-import { Approval, Review } from '../fixtures/review.ts'
+import {
+  Approval,
+  ApprovalImplementation,
+  Review,
+  ReviewImplementations,
+} from '../fixtures/review.ts'
 import { client, provided, SERVERS } from '../redis-support.ts'
 
 /**
@@ -49,6 +56,12 @@ const served = {
     RecordPayment,
     Screen,
     Reserve,
+  ],
+  implementations: [
+    ...BillingImplementations,
+    ...FulfillmentImplementations,
+    ...ReviewImplementations,
+    ApprovalImplementation,
   ],
 }
 
@@ -81,6 +94,7 @@ const work = (
       yield* Effect.forkScoped(
         Worker.coordinator({
           workflows: served.workflows,
+          implementations: served.implementations,
           pollMs,
           concurrency: 4,
         }),

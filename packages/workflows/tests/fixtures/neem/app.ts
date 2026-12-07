@@ -1,6 +1,6 @@
 import { threadId } from 'node:worker_threads'
 
-import { task, workflow } from '@nmtjs/workflows'
+import { Activity, StaticWorkflow, Task } from '@nmtjs/workflows'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Schema from 'effect/Schema'
@@ -16,37 +16,33 @@ export class Greeter extends Context.Service<
 const Step = Schema.Struct({ text: Schema.String, thread: Schema.Number })
 const text = { input: Schema.String, output: Schema.String }
 
-export const Shout = task({
-  name: 'neem.shout',
+export const Shout = Task.make('neem.shout', {
   pool: 'heavy',
   input: Schema.String,
   output: Step,
-  handler: (text) =>
-    Effect.as(Effect.logInfo(`shouting ${text}`), {
-      text: text.toUpperCase(),
-      thread: threadId,
-    }),
 })
 
-export const Greeting = workflow(
+export const ShoutImplementation = Shout.implement((text) =>
+  Effect.as(Effect.logInfo(`shouting ${text}`), {
+    text: text.toUpperCase(),
+    thread: threadId,
+  }),
+)
+
+export const Greeting = StaticWorkflow.make(
+  'neem.greeting',
   {
-    name: 'neem.greeting',
     pool: 'io',
     input: Schema.String,
     output: Schema.Struct({ greeted: Step, shouted: Step }),
+    activities: {
+      greet: Activity.make({ input: Schema.String, output: Step }),
+    },
+    uses: { shout: Shout },
   },
   function* (w) {
-    const greeted = yield* w.activity('greet', {
-      input: Schema.String,
-      output: Step,
-      from: w.input,
-      handler: (name) =>
-        Effect.gen(function* () {
-          const greeter = yield* Greeter
-          return { text: yield* greeter.greet(name), thread: threadId }
-        }),
-    })
-    const shouted = yield* w.task('shout', Shout, {
+    const greeted = yield* w.greet({ input: w.input })
+    const shouted = yield* w.shout({
       input: Effect.map(greeted, ({ text }) => text),
     })
 
@@ -56,25 +52,32 @@ export const Greeting = workflow(
   },
 )
 
+export const GreetingImplementation = Greeting.implement({
+  greet: (name) =>
+    Effect.gen(function* () {
+      const greeter = yield* Greeter
+      return { text: yield* greeter.greet(name), thread: threadId }
+    }),
+})
+
 /** Names a pool the planner does not declare. */
-export const Unplanned = task({
+export const Unplanned = Task.make('neem.unplanned', {
   ...text,
-  name: 'neem.unplanned',
   pool: 'unplanned',
-  handler: (text) => Effect.succeed(text),
 })
 
-const Unregistered = task({
-  ...text,
-  name: 'neem.unregistered',
-  pool: 'io',
-  handler: (text) => Effect.succeed(text),
-})
+export const UnplannedImplementation = Unplanned.implement((text) =>
+  Effect.succeed(text),
+)
 
-/** Starts a task that no worker is given. */
-export const Orphaned = workflow(
-  { ...text, name: 'neem.orphaned', pool: 'io' },
+/** Implemented nowhere. */
+const Unregistered = Task.make('neem.unregistered', { ...text, pool: 'io' })
+
+/** Starts a task that no worker is given an implementation of. */
+export const Orphaned = StaticWorkflow.make(
+  'neem.orphaned',
+  { ...text, pool: 'io', uses: { work: Unregistered } },
   function* (w) {
-    return yield* w.task('work', Unregistered, { input: w.input })
+    return yield* w.work({ input: w.input })
   },
 )

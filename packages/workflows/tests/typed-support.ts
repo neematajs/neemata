@@ -1,10 +1,9 @@
 import * as Effect from 'effect/Effect'
 
 import type {
-  AnyTask,
+  AnyImplementation,
   CleanupTimeout,
   DefinitionConflict,
-  ServedWorkflow,
   StorageError,
 } from '../src/index.ts'
 import { InMemory, Store, Worker } from '../src/index.ts'
@@ -29,12 +28,11 @@ export function deployment(options?: InMemory.InMemoryOptions) {
  * a second costs seconds on slow runners. The timers of these tests have a
  * minute or more of room for a later poll.
  */
-const during = <R>(
-  workers: (
-    pollMs: number,
-  ) => readonly Effect.Effect<
+const during = <E, R>(
+  workers: (pollMs: number) => readonly Effect.Effect<
     never,
-    CleanupTimeout | DefinitionConflict | StorageError,
+    // And what building a layer given to an implementation fails with.
+    CleanupTimeout | DefinitionConflict | StorageError | E,
     R
   >[],
   ms: number,
@@ -49,12 +47,14 @@ const during = <R>(
   )
 
 /** A coordinator of the workflows alone: nothing runs their handlers. */
-export const coordinate = (workflows: readonly ServedWorkflow[], ms = 0) =>
-  during((pollMs) => [Worker.coordinator({ workflows, pollMs })], ms)
+export const coordinate = <const L extends AnyImplementation = never>(
+  served: Omit<Worker.Served<L>, 'tasks'>,
+  ms = 0,
+) => during((pollMs) => [Worker.coordinator({ ...served, pollMs })], ms)
 
-/** An execution worker alone: nothing advances the runs. */
-export const execute = <W extends ServedWorkflow, T extends AnyTask>(
-  served: Worker.Served<W, T>,
+/** An execution worker alone, of one pool or of all: nothing advances the runs. */
+export const execute = <const L extends AnyImplementation = never>(
+  served: Worker.Served<L> & { readonly pool?: string },
   ms = 0,
 ) =>
   during(
@@ -66,13 +66,19 @@ export const execute = <W extends ServedWorkflow, T extends AnyTask>(
  * Both worker roles for what is served, long enough for any run of these
  * tests to end and for a command nobody may work to be given back often.
  */
-export const serve = <W extends ServedWorkflow, T extends AnyTask>(
-  served: Worker.Served<W, T>,
+export const serve = <const L extends AnyImplementation = never>(
+  served: Worker.Served<L>,
   ms = 20_000,
 ) =>
   during(
     (pollMs) => [
-      Worker.coordinator({ workflows: served.workflows ?? [], pollMs }),
+      Worker.coordinator({
+        workflows: served.workflows ?? [],
+        ...(served.implementations === undefined
+          ? {}
+          : { implementations: served.implementations }),
+        pollMs,
+      }),
       Worker.execution({ ...served, pollMs, concurrency: 8 }),
     ],
     ms,

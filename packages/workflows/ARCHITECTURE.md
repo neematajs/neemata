@@ -5,7 +5,8 @@ use it is [`README.md`](./README.md).
 
 The engine keeps the model of the Promise engine it replaced (`@nmtjs/workflows`
 up to `0.18.0-alpha.4`: a static graph declared up front, durable runs,
-attempts with retries) and none of its internals. Pinned revisions are new
+attempts with retries) and none of its internals. Pinned revisions, dynamic
+workflows, and contracts declared apart from their implementations are new
 to it.
 
 ## How it is built
@@ -164,6 +165,33 @@ A program is a workflow's steps or a task's handler as plain functions over
 **stored** values. The engine never sees a schema: the authoring layer
 (`src/dsl/`) builds programs whose functions decode what they read and encode
 what they return.
+
+The authoring layer splits what it declares in two. A **contract**
+(`Task.make`, `StaticWorkflow.make`, `DynamicWorkflow.make`) holds the
+route, the schemas, the policies and the description of its definition; a
+static workflow's graph is part of it, with every value its steps compute,
+because a start saves the graph it is pinned to (`src/client.ts`). An
+**implementation** (`.implement`, `src/dsl/implementation.ts`) is the
+programs: a task's handler, a static workflow's steps with its activities'
+handlers bound to them by key, a dynamic workflow's body and the task
+programs of its activities. It is a plain value, as a contract is: workers
+read it as `.implement` returned it, so what they serve is checked before
+anything is acquired (`src/worker/serve.ts`). One may carry a layer for its
+handlers alone (`Implementation.provide`): an execution worker builds the
+layers of the implementations it runs as it starts, under one memo map so a
+shared layer is one instance, and the registry gives each program's
+handlers the services built for it before the worker's own, less the
+`Scope`, parent span and memo map that are an attempt's
+(`src/worker/provided.ts`, `registry` in `src/program.ts`). The services a
+handler requires are a phantom of the implementation's type: invariant, so
+no annotation drops one, and required by the worker that runs the handler,
+on the contract's pool.
+
+A dynamic workflow's activity is a task of its own, `<workflow>#<key>`,
+pinned to the workflow's revision and listed in its definition's `uses`, so
+renaming one changes the definition. Its program comes with the workflow's
+implementation. `#` is refused in a declared task's name, so no route of a
+declared task is ever an activity's.
 
 A durable workflow's program is a `replay` instead of steps: its body, run
 whole and synchronously against a run's history in every pass, answering the

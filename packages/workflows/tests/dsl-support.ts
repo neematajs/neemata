@@ -3,31 +3,77 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 
-import type { InputOf } from '../src/dsl/index.ts'
-import type { AnyTask } from '../src/dsl/task.ts'
-import type { ServedWorkflow } from '../src/dsl/workflow.ts'
+import type {
+  AnyImplementation,
+  AnyStaticWorkflow,
+  AnyTask,
+  AnyWorkflowContract,
+  InputOf,
+} from '../src/dsl/index.ts'
 import type { RunRecords } from '../src/model.ts'
 import type { StartInput } from '../src/plan/start.ts'
-import type { Program } from '../src/program.ts'
+import type { Program, Registry } from '../src/program.ts'
+import type { PoolServices, Served } from '../src/worker/serve.ts'
 import { begin, coordinate, settle, start } from '../src/engine.ts'
 import { makeInMemoryStore } from '../src/memory.ts'
 import { isTerminal, storedError } from '../src/model.ts'
 import { registry } from '../src/program.ts'
 import { Store } from '../src/store.ts'
+import { serving, verify } from '../src/worker/serve.ts'
 
 const LEASE = 30_000
 const LIMIT = 100
 
 /**
- * Serves programs on an in-memory store of their own: coordination passes by
- * the engine, handlers run here with `context`, as a worker would.
+ * The context a worker of these implementations is given: required when
+ * their handlers require something, so a missing service is a type error.
  */
-export function serve<R = never>(
+type ContextOf<R> = [R] extends [never]
+  ? [context?: Context.Context<never>]
+  : [context: Context.Context<R>]
+
+/**
+ * Serves contracts on an in-memory store of their own, as a deployment
+ * would: checked with `verify`, then run by the programs their
+ * implementations give, handlers provided with `context`.
+ */
+export function serve<const L extends AnyImplementation = never>(
+  served: Served<L>,
+  ...[context]: ContextOf<PoolServices<L, string>>
+) {
+  verify(served)
+  return engine(serving(served), context ?? Context.empty())
+}
+
+/** Serves programs as they are, written by hand or taken from a contract. */
+export function servePrograms<R = never>(
   programs: readonly Program[],
   context: Context.Context<R> = Context.empty() as Context.Context<R>,
 ) {
+  return engine(registry(programs), context)
+}
+
+/**
+ * The one program a worker runs for a contract: its implementation's, or
+ * the one a static workflow without activities carries.
+ */
+export function programOf(
+  source: AnyImplementation | AnyStaticWorkflow,
+): Program {
+  const implementation = 'programs' in source ? source : source.builtIn
+  const [program, ...rest] = implementation?.programs ?? []
+  if (!program || rest.length > 0) {
+    throw new Error('Expected exactly one program')
+  }
+  return program
+}
+
+/**
+ * Coordination passes by the engine, handlers run here with `context`, as a
+ * worker would.
+ */
+function engine<R>(served: Registry, context: Context.Context<R>) {
   const { store, inspect } = makeInMemoryStore()
-  const served = registry(programs)
   const provide = <A, E>(effect: Effect.Effect<A, E, Store>) =>
     Effect.provideService(effect, Store, store)
 
@@ -64,7 +110,7 @@ export function serve<R = never>(
         const exit = yield* Effect.exit(
           Effect.provideContext(
             begun.executable.execute(claim.command.input, begun.attempt),
-            context,
+            context as Context.Context<never>,
           ),
         )
         yield* settle(
@@ -99,16 +145,16 @@ export function serve<R = never>(
     Effect.map(provide(start(input)), ({ run }) => run)
 
   /** Starts a run as a typed caller would: with the encoded input. */
-  const startTyped = <D extends AnyTask | ServedWorkflow>(
-    declaration: D,
+  const startTyped = <D extends AnyTask | AnyWorkflowContract>(
+    contract: D,
     input: InputOf<D>,
   ) => {
-    const { kind, name, revision } = declaration
+    const { kind, name, revision } = contract
     return startStored({
       kind,
       name,
       ...(revision === undefined ? {} : { revision }),
-      input: declaration.input.encode(input),
+      input: contract.input.encode(input),
     })
   }
 
@@ -121,10 +167,10 @@ export function serve<R = never>(
     start: startTyped,
     startStored,
     /** Starts a run and works it to its end. */
-    run: <D extends AnyTask | ServedWorkflow>(
-      declaration: D,
+    run: <D extends AnyTask | AnyWorkflowContract>(
+      contract: D,
       input: InputOf<D>,
-    ) => Effect.flatMap(startTyped(declaration, input), ({ id }) => drain(id)),
+    ) => Effect.flatMap(startTyped(contract, input), ({ id }) => drain(id)),
   }
 }
 
