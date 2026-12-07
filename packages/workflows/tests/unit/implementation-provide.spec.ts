@@ -6,6 +6,7 @@ import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
 
 import type {
+  AnyImplementation,
   DefinitionConflict,
   StorageError,
   Store,
@@ -264,6 +265,9 @@ describe('Implementation.provide', () => {
   it.effect('leaves an attempt the scope and the span that are its own', () =>
     Effect.gen(function* () {
       const finalized: string[] = []
+      // Provided around every attempt, and again inside the handler: found
+      // there as already built, by the memo map of the attempt.
+      const around = database('around')
       // Never closed: a finalizer added to it would never run.
       const other = yield* Scope.make()
       const Scoped = Task.make('provide.scoped', { ...io, pool: 'reports' })
@@ -272,6 +276,7 @@ describe('Implementation.provide', () => {
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => void finalized.push(text)),
           )
+          yield* Effect.provide(Effect.void, around.layer)
           return (yield* Effect.orDie(Effect.currentSpan)).name
         }),
       ).pipe(
@@ -292,13 +297,71 @@ describe('Implementation.provide', () => {
           })
           expect(yield* Scoped.wait(run.id)).toBe('the attempt’s')
           expect(finalized).toEqual(['x'])
+          expect(around.seen).toEqual({ built: 1, released: 1 })
         }),
       ).pipe(
         Effect.provideService(Instrumentation, {
-          handler: (_attempt, run) => Effect.withSpan(run, 'the attempt’s'),
+          handler: (_attempt, run) =>
+            Effect.provide(Effect.withSpan(run, 'the attempt’s'), around.layer),
         }),
       )
     }),
+  )
+
+  it.effect('is released after a handler it stopped has ended', () => {
+    const ended: string[] = []
+    const Long = Task.make('provide.long', { ...io, pool: 'reports' })
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        yield* Long.start('x')
+        // Stopped over a handler that is still running.
+        yield* serve({
+          tasks: [Long],
+          implementations: [
+            Long.implement(() =>
+              Effect.onInterrupt(Effect.never, () =>
+                Effect.sync(() => void ended.push('the handler')),
+              ),
+            ).pipe(
+              Implementation.provide(
+                Layer.effectDiscard(
+                  Effect.addFinalizer(() =>
+                    Effect.sync(() => void ended.push('its layer')),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        })
+        expect(ended).toEqual(['the handler', 'its layer'])
+      }),
+    )
+  })
+
+  it.effect(
+    'is one for each of two workers at once, which share what they both run in',
+    () => {
+      const outer = database('outer')
+      const own = database('own')
+      const served = {
+        tasks: [Report],
+        implementations: [
+          ReportImplementation.pipe(
+            Implementation.provide(Layer.merge(own.layer, outer.layer)),
+          ),
+        ],
+      }
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          yield* Effect.all([execute(served), execute(served)], {
+            concurrency: 2,
+          }).pipe(Effect.provide(outer.layer))
+          expect([own.seen.built, outer.seen.built]).toEqual([2, 1])
+        }),
+      )
+    },
   )
 
   it.effect('builds a layer that asks for the scope it is built in', () =>
@@ -413,6 +476,19 @@ describe('Implementation.provide', () => {
     expectTypeOf(
       Worker.execution({ tasks, implementations, ...maybe }),
     ).toEqualTypeOf<Worker<'no region', Store | Db | Config>>()
+    // A pool known only as a string is every pool, and both roles at once
+    // run every pool.
+    expectTypeOf(
+      Worker.execution({ tasks, implementations, pool: 'reports' as string }),
+    ).toEqualTypeOf<Worker<'no region', Store | Db | Config>>()
+    expectTypeOf(Worker.serve({ tasks, implementations })).toEqualTypeOf<
+      Worker<DefinitionConflict | 'no region', Store | Db | Config>
+    >()
+    // Erased, what they require and can fail with is not known.
+    const erased: readonly AnyImplementation[] = implementations
+    expectTypeOf(
+      Worker.execution({ tasks, implementations: erased }),
+    ).toEqualTypeOf<Effect.Effect<never, unknown, unknown>>()
     // A coordinator runs no handler: it requires and builds none of it.
     expectTypeOf(Worker.coordinator({ implementations })).toEqualTypeOf<
       Effect.Effect<never, DefinitionConflict | StorageError, Store>
