@@ -8,9 +8,12 @@ import type { AnyImplementation } from '../dsl/implementation.ts'
 import type { AnySchedule } from '../dsl/schedule.ts'
 import type { Store } from '../store.ts'
 import type { PoolServices, Served } from '../worker/index.ts'
+import type { Provided as Built } from '../worker/provided.ts'
 import type { WorkerData } from './plan.ts'
+import { registry } from '../program.ts'
 import { coordinator, execution, verify } from '../worker/index.ts'
-import { abandoned } from '../worker/provided.ts'
+import { abandoned, built } from '../worker/provided.ts'
+import { running } from '../worker/serve.ts'
 import { logging } from './logger.ts'
 
 /** `data` names the thread's role and pool; `logger` is the worker's logger. */
@@ -52,7 +55,10 @@ export type WorkflowsWorker<L extends AnyImplementation = AnyImplementation> =
  */
 type HandlerLayer<R> = Layer.Layer<R, unknown, Store>
 
-/** The worker of a thread's role. Throws for what must not start. */
+/**
+ * The worker of a thread's role, and the implementations whose layers it is
+ * to be given built. Throws for what must not start.
+ */
 function serve(
   {
     workflows = [],
@@ -61,7 +67,10 @@ function serve(
     schedules,
   }: Served & Pick<WorkflowsWorker, 'schedules'>,
   data: WorkerData,
-): Effect.Effect<never, unknown, unknown> {
+): {
+  readonly own: readonly AnyImplementation[]
+  readonly worker: (provided: Built) => Effect.Effect<never, unknown, unknown>
+} {
   // One contract may arrive through several module lists.
   const served = {
     workflows: Array.from(new Set(workflows)),
@@ -75,15 +84,31 @@ function serve(
   })
 
   switch (data.role) {
-    case 'coordinator':
-      return coordinator({
+    case 'coordinator': {
+      // A coordinator runs no handler, so it is given no layer of theirs.
+      const worker = coordinator({
         ...data.options,
         workflows: served.workflows,
         implementations: served.implementations,
         ...(schedules === undefined ? {} : { schedules }),
       })
-    case 'execution':
-      return execution({ ...data.options, ...served, pool: data.pool })
+      return { own: [], worker: () => worker }
+    }
+    case 'execution': {
+      const own = running(served, data.pool)
+      const programs = own.flatMap(({ programs }) => programs)
+      // What is served and the options are checked here, before anything
+      // is acquired.
+      void execution({ ...data.options, registry: registry(programs) })
+      return {
+        own,
+        worker: (provided) =>
+          execution({
+            ...data.options,
+            registry: registry(programs, provided),
+          }),
+      }
+    }
     default:
       throw new Error(
         'Workflows worker has no role: its runtime needs a planner made with defineWorkflowsPlanner',
@@ -95,7 +120,9 @@ function serve(
  * A Neem worker thread that is a coordinator or the execution worker of one
  * pool, as its planner decided. It starts only if what is served is complete
  * and names planned pools, and its options are valid; nothing is acquired
- * before that is known.
+ * before that is known. It is ready once its layers are built, those given
+ * to the implementations it runs among them: a thread that cannot run its
+ * handlers is not.
  *
  * Stopping interrupts the handlers, gives their commands back and then
  * releases the layers; Neem's stop deadline bounds all of it.
@@ -108,7 +135,7 @@ export function defineWorkflowsWorker<
     layer: logging(ctx.logger),
     main: (ready) =>
       Effect.suspend(() => {
-        const worker = serve(definition, ctx.data)
+        const { own, worker } = serve(definition, ctx.data)
         const store = definition.store(ctx)
         // A coordinator runs no handler.
         const services =
@@ -121,14 +148,13 @@ export function defineWorkflowsWorker<
           Scope.make(),
           (scope) =>
             Effect.flatMap(Layer.buildWithScope(services, scope), (context) =>
-              Effect.andThen(
-                ready(),
-                // The definition's type is what proves the layers provide
-                // what the handlers require: the worker's own is erased.
-                Effect.provide(
-                  worker as Effect.Effect<never, unknown>,
-                  context,
-                ),
+              // The definition's type is what proves the layers provide
+              // what the handlers require: the worker's own is erased.
+              Effect.provide(
+                Effect.flatMap(built(own, scope), (provided) =>
+                  Effect.andThen(ready(), worker(provided)),
+                ) as Effect.Effect<never, unknown>,
+                context,
               ),
             ),
           (scope, exit) =>
