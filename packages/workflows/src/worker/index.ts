@@ -191,8 +191,8 @@ export function execution(
 
 /** The options of an execution worker, checked. */
 function executionOf(options: PoolOptions & ExecutionOptions) {
-  const { cleanupTimeoutMs = 5_000 } = options
   const resolved = resolve(options)
+  const { cleanupTimeoutMs = 5_000 } = options
   if (!Number.isFinite(cleanupTimeoutMs) || cleanupTimeoutMs < 0) {
     throw new Error(
       'Worker cleanupTimeoutMs must be a finite non-negative number',
