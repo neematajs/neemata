@@ -998,10 +998,19 @@ the layer is built:
 - **The handler's own first.** A service the layer provides is the one the
   handler sees, though the worker has another. Whatever else the handler
   requires, and whatever the layer requires, is still the worker's to
-  provide, and the worker's type says so.
-- **Shared by identity.** One layer value given to several implementations
-  is built once by a worker, and is the same instance as that layer given
-  around the worker. A layer made twice by calling a function twice is two.
+  provide, and the worker's type says so. Two things stay the attempt's
+  whatever the layer has: the `Scope` of the attempt, which closes before
+  it is settled, and the span [instrumentation](#instrumentation) opened
+  around the handler.
+- **Shared as Effect shares layers.** One layer value given to several
+  implementations is built once by a worker, and is the same instance as
+  that layer given around the worker. A layer made twice by calling a
+  function twice is two, and one Effect does not memoize (`Layer.fresh`,
+  `Layer.fromBuild`) is built wherever it is given. Sharing goes by the
+  layer and not by what it is fed: a `Db` layer given to two implementations
+  with a configuration layer each is one `Db`, built from the first
+  configuration. Give each a `Db` layer of its own, `Layer.fresh(Db)` say,
+  when they are to differ.
 - **Given again**, the layer given first is the nearer one: its services
   come first, and what it requires may come from the next.
 

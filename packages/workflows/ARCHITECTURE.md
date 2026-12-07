@@ -180,7 +180,8 @@ anything is acquired (`src/worker/serve.ts`). One may carry a layer for its
 handlers alone (`Implementation.provide`): an execution worker builds the
 layers of the implementations it runs as it starts, under one memo map so a
 shared layer is one instance, and the registry gives each program's
-handlers the services built for it before the worker's own
+handlers the services built for it before the worker's own, less the
+`Scope` and parent span that are an attempt's
 (`src/worker/provided.ts`, `registry` in `src/program.ts`). The services a
 handler requires are a phantom of the implementation's type: invariant, so
 no annotation drops one, and required by the worker that runs the handler,

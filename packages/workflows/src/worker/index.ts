@@ -147,13 +147,27 @@ export function execution<
   options: PoolOptions &
     ExecutionOptions &
     Served<L> & {
-      /** The pool this worker is of; it serves every pool when omitted. */
-      readonly pool?: Pool
+      /** The pool this worker is of. */
+      readonly pool: Pool
     },
 ): Effect.Effect<
   never,
   CleanupTimeout | StorageError | PoolFailures<L, Pool>,
   Store | PoolServices<L, Pool>
+>
+// A pool that may be absent is none to the types: without one the worker
+// serves every pool, so it requires what every pool's handlers do.
+export function execution<const L extends AnyImplementation = never>(
+  options: PoolOptions &
+    ExecutionOptions &
+    Served<L> & {
+      /** It serves every pool when omitted. */
+      readonly pool?: string | undefined
+    },
+): Effect.Effect<
+  never,
+  CleanupTimeout | StorageError | PoolFailures<L, string>,
+  Store | PoolServices<L, string>
 >
 export function execution(
   options: ExecutionOptions &
