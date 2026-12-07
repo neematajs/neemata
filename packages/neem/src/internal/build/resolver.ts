@@ -109,28 +109,35 @@ function toResolveOptions(
   }
 }
 
-// Rolldown lets `.js` and friends resolve to their TypeScript sources, after
-// any aliases the user sets for the same extension.
+// Rolldown's ordered extension aliases: the user's, each followed by the
+// built-in TypeScript rewrites for the same key, then the remaining built-ins.
+// The resolver uses the first entry for an extension, with or without the
+// leading dot. Its map is unordered, so only that first entry is passed.
 function toExtensionAlias(
   user: Record<string, string[]> | undefined,
 ): Record<string, string[]> {
-  const rewrites: Record<string, string[]> = {
-    '.js': ['.js', '.ts', '.tsx'],
-    '.jsx': ['.jsx', '.ts', '.tsx'],
-    '.mjs': ['.mjs', '.mts'],
-    '.cjs': ['.cjs', '.cts'],
-  }
+  const rewrites = new Map([
+    ['.js', ['.js', '.ts', '.tsx']],
+    ['.jsx', ['.jsx', '.ts', '.tsx']],
+    ['.mjs', ['.mjs', '.mts']],
+    ['.cjs', ['.cjs', '.cts']],
+  ])
+  const ordered = Object.entries(user ?? {}).map(
+    ([extension, aliases]): [string, string[]] => {
+      const builtIn = rewrites.get(extension) ?? []
+      rewrites.delete(extension)
+      return [extension, [...aliases, ...builtIn]]
+    },
+  )
+  ordered.push(...rewrites)
+
   const result: Record<string, string[]> = {}
-  for (const [extension, aliases] of Object.entries(user ?? {})) {
-    result[extension] = [...aliases, ...(rewrites[extension] ?? [])]
-  }
-  // A user key written without the dot (`js`) is kept beside Rolldown's `.js`
-  // and wins by order there; the resolver's map is unordered, so the built-in
-  // one is left out instead.
-  for (const [extension, aliases] of Object.entries(rewrites)) {
-    if (!(extension in result) && !(extension.slice(1) in result)) {
-      result[extension] = aliases
-    }
+  const seen = new Set<string>()
+  for (const [extension, aliases] of ordered) {
+    const name = extension.replace(/^\.+/, '')
+    if (seen.has(name)) continue
+    seen.add(name)
+    result[extension] = aliases
   }
   return result
 }

@@ -238,6 +238,18 @@ describe('resolveBuildEntry matches Rolldown', () => {
       },
     },
     {
+      name: 'extension alias keys with and without a dot',
+      options: {
+        resolve: { extensionAlias: { js: ['.mts'], '.js': ['.ts'] } },
+      },
+      files: {
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        [`${pkg}/index.mts`]: null,
+        [`${pkg}/index.ts`]: null,
+      },
+    },
+    {
       name: 'tsconfig disabled',
       options: { tsconfig: false },
       files: {
