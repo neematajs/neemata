@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -17,10 +17,10 @@ async function writeFiles(root: string, files: Record<string, unknown>) {
   }
 }
 
-// Entries must resolve to the file Rolldown bundles for the same import.
+// Entries follow Rolldown's tsconfig handling, not standalone oxc-resolver 11.25.
 describe('resolveBuildEntry', () => {
   it('ignores tsconfig customConditions', async () => {
-    const root = await createTempDir('neem-resolver-')
+    const root = await realpath(await createTempDir('neem-resolver-'))
     await writeFiles(root, {
       'tsconfig.json': {
         include: ['*.ts'],
@@ -42,7 +42,7 @@ describe('resolveBuildEntry', () => {
   })
 
   it('applies tsconfig paths only to files the tsconfig includes', async () => {
-    const root = await createTempDir('neem-resolver-')
+    const root = await realpath(await createTempDir('neem-resolver-'))
     await writeFiles(root, {
       'tsconfig.json': {
         include: ['src/**/*.ts'],
