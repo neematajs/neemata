@@ -22,6 +22,14 @@ export const abandoned = (exit: Exit.Exit<unknown, unknown>) =>
       Cause.isFailReason(reason) && reason.error instanceof CleanupTimeout,
   )
 
+/**
+ * Whether a handler of an implementation runs at all: a task's, or an
+ * activity's. A workflow without activities is advanced by a coordinator
+ * alone, and none of it runs in an execution worker.
+ */
+const handled = ({ contract }: AnyImplementation) =>
+  contract.kind === 'task' || Object.keys(contract.activities ?? {}).length > 0
+
 /** The services built for the handlers of a program. */
 export type Provided = ReadonlyMap<Program, Context.Context<never>>
 
@@ -41,8 +49,9 @@ export const built = (
       yield* Effect.context<never>(),
     )
     const provided = new Map<Program, Context.Context<never>>()
-    for (const { programs, provided: layer } of implementations) {
-      if (!layer) continue
+    for (const implementation of implementations) {
+      const { programs, provided: layer } = implementation
+      if (!layer || !handled(implementation)) continue
       const own = yield* Layer.buildWithMemoMap(layer, memo, scope).pipe(
         // A layer may ask for the scope it is built in.
         Effect.provideService(Scope.Scope, scope),

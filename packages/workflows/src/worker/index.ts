@@ -173,31 +173,38 @@ export function execution(
   options: ExecutionOptions &
     (Options | (PoolOptions & Served & { readonly pool?: string })),
 ): Effect.Effect<never, unknown, unknown> {
-  if ('registry' in options) return executing(options.registry, options)
+  if ('registry' in options) {
+    return executing(options.registry, executionOf(options))
+  }
+  // What is served and the options are checked here, once, before anything
+  // is built.
   const own = running(options, options.pool)
   const programs = own.flatMap(({ programs }) => programs)
-  // What is served and the options are checked here, before anything is
-  // built.
-  const worker = executing(registryOf(programs), options)
-  if (!own.some(({ provided }) => provided)) return worker
+  const plain = registryOf(programs)
+  const resolved = executionOf(options)
+  if (!own.some(({ provided }) => provided)) return executing(plain, resolved)
   // The layers given to the implementations it runs, and no other's.
   return providing(own, (provided) =>
-    executing(registryOf(programs, provided), options),
+    executing(registryOf(programs, provided), resolved),
   )
 }
 
-function executing(
-  registry: Registry,
-  options: PoolOptions & ExecutionOptions,
-): Effect.Effect<never, CleanupTimeout | StorageError, unknown> {
-  const resolved = resolve(options)
+/** The options of an execution worker, checked. */
+function executionOf(options: PoolOptions & ExecutionOptions) {
   const { cleanupTimeoutMs = 5_000 } = options
+  const resolved = resolve(options)
   if (!Number.isFinite(cleanupTimeoutMs) || cleanupTimeoutMs < 0) {
     throw new Error(
       'Worker cleanupTimeoutMs must be a finite non-negative number',
     )
   }
+  return { ...resolved, cleanupTimeoutMs }
+}
 
+function executing(
+  registry: Registry,
+  { cleanupTimeoutMs, ...resolved }: ReturnType<typeof executionOf>,
+): Effect.Effect<never, CleanupTimeout | StorageError, unknown> {
   return pool(
     [
       { kind: 'runAttempt', routes: registry.workflows },

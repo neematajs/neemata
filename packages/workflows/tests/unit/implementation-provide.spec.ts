@@ -4,6 +4,7 @@ import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
+import * as Tracer from 'effect/Tracer'
 
 import type {
   AnyImplementation,
@@ -308,6 +309,43 @@ describe('Implementation.provide', () => {
     }),
   )
 
+  it.effect(
+    'is not built for a workflow without activities, which has no handler',
+    () => {
+      const unused = database('unused')
+      const own = Implementation.provide(unused.layer)
+      const Replayed = DynamicWorkflow.make('provide.pure', {
+        ...io,
+        revision: 'v1',
+        pool: 'reports',
+      })
+      const Fixed = StaticWorkflow.make(
+        'provide.pure-fixed',
+        { ...io, pool: 'reports', uses: { report: Report } },
+        function* (w) {
+          return yield* w.report({ input: w.input })
+        },
+      )
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          // The task the second one calls has a handler, with no layer.
+          yield* worker(
+            execute({
+              workflows: [Replayed, Fixed],
+              implementations: [
+                own(Replayed.implement((input) => Effect.succeed(input))),
+                own(Fixed.implement({})),
+                ReportImplementation,
+              ],
+            }),
+          )
+          expect(unused.seen.built).toBe(0)
+        }),
+      )
+    },
+  )
+
   it.effect('is released after a handler it stopped has ended', () => {
     const ended: string[] = []
     const Long = Task.make('provide.long', { ...io, pool: 'reports' })
@@ -489,6 +527,15 @@ describe('Implementation.provide', () => {
     expectTypeOf(
       Worker.execution({ tasks, implementations: erased }),
     ).toEqualTypeOf<Effect.Effect<never, unknown, unknown>>()
+    // The span of an attempt is not a layer's to give: a handler that
+    // requires one still requires it of its worker.
+    const Traced = Task.make('provide.traced', { ...io, pool: 'reports' })
+    const traced = Traced.implement(() =>
+      Effect.map(Tracer.ParentSpan, (span) => span.spanId),
+    ).pipe(Implementation.provide(Layer.span('the layer’s')))
+    expectTypeOf(
+      Worker.execution({ tasks: [Traced], implementations: [traced] }),
+    ).toEqualTypeOf<Worker<never, Store | Tracer.ParentSpan>>()
     // A coordinator runs no handler: it requires and builds none of it.
     expectTypeOf(Worker.coordinator({ implementations })).toEqualTypeOf<
       Effect.Effect<never, DefinitionConflict | StorageError, Store>
