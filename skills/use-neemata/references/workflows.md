@@ -62,8 +62,13 @@ coordinator builds none, and a worker given `pool` only those of its pool.
 The handler sees the layer's services before the worker's; what the layer
 requires, and its build error, become that worker's. One layer value given
 to several implementations, or also around the worker, is one instance per
-worker; a layer made by calling a function twice is two. A static workflow without activities
-has nothing to implement.
+worker; a layer made by calling a function twice is two. Sharing follows
+Effect's memoization, by the layer and not by what it is fed: one `Db` layer
+given to two implementations with a configuration layer each is one `Db`,
+built from the first, so use `Layer.fresh(Db)` for one each. The attempt's
+own `Scope` and the span instrumentation opened around the handler are not
+replaced by a layer's. A static workflow without activities has nothing to
+implement.
 
 ## Schemas and handlers
 
