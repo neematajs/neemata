@@ -83,6 +83,11 @@ names the role and the pool, `ctx.logger` is the worker's logger.
   requires it to provide all of it: the services every implementation
   carries, whatever pool runs it. It may use the store, as handlers may. It
   is built only in the threads that run handlers.
+- A layer given to an implementation with
+  [`Implementation.provide`](../../README.md#services-of-a-handlers-own) is
+  built after `layer`, with its services, in the execution threads of that
+  implementation's pool. A thread is ready once they are built: one that
+  cannot build them fails to start, and releases what it built.
 
 A thread starts only if `Worker.verify` accepts what is served with the
 planned pools and the schedules, and its options are valid; nothing is

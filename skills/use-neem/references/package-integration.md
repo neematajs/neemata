@@ -71,6 +71,11 @@ threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`.
   `Store`. Its type must cover the services every implementation carries,
   whatever pool runs it; it is optional only when they need none. It is
   built only in execution threads.
+- A layer an implementation was given with `Implementation.provide` is its
+  handlers' alone. An execution thread builds those of its pool after
+  `store` and `layer`, from their services, and is ready only once they are
+  built: one that cannot build them fails to start, and releases what it
+  built.
 - Both are called each time a thread starts, including dev reloads in the
   same thread. `ctx.data` names the `role` (`'coordinator' | 'execution'`),
   the `pool` and the planned `pools`; `ctx.logger` receives `Effect.log*`.

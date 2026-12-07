@@ -67,8 +67,11 @@ Effect's memoization, by the layer and not by what it is fed: one `Db` layer
 given to two implementations with a configuration layer each is one `Db`,
 built from the first, so use `Layer.fresh(Db)` for one each. The attempt's
 own `Scope` and the span instrumentation opened around the handler are not
-replaced by a layer's. A static workflow without activities has nothing to
-implement.
+replaced by a layer's, so a handler that requires the parent span still
+requires it of its worker. For a workflow the layer is its activities':
+nothing is built for one without any. A handler that provides the layer
+again inside itself builds another. A static workflow without activities
+has nothing to implement.
 
 ## Schemas and handlers
 
@@ -860,6 +863,10 @@ export default defineWorkflowsWorker({
   pool runs it (the type requires it; optional when there are none). It may
   use the store and is built only in execution threads. Merge
   `Instrumentation` into it to instrument the thread's handlers.
+- A layer given with `Implementation.provide` is built after them, in the
+  execution threads of its implementation's pool, from the services of
+  `layer`. A thread is ready once these are built; one that cannot build
+  them fails to start and releases what it built.
 - A thread starts only if `Worker.verify` accepts what is served, scheduled
   and planned. `Effect.log*` goes to `ctx.logger`.
 - Stopping interrupts handlers, gives their commands back, then releases the
