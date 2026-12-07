@@ -2,12 +2,10 @@ import * as Cause from 'effect/Cause'
 import * as Formatter from 'effect/Formatter'
 
 import type { StoredError } from './model.ts'
-import { errorLike, storedError } from './model.ts'
+import { errorFields, errorLike, UNREADABLE } from './model.ts'
 
 // Apart from the model, which the inspector entry loads and a browser with
 // it: this needs a package.
-
-const UNREADABLE = 'A failure that could not be read'
 
 /** A value as text, whatever reading it throws. */
 function rendered(value: unknown): string {
@@ -49,13 +47,13 @@ function said(error: unknown): string {
  *
  * Reading a failure runs its code: a getter of its message, the `toString`
  * of its cause, its `toJSON`. Whatever of that throws, the failure is
- * stored all the same: one that cannot be recorded is a command delivered
- * again, instead of a run that failed.
+ * stored all the same, as `storedError` stores one, and with whatever of it
+ * can still be rendered.
  */
 export function storedFailure(error: unknown): StoredError {
   try {
     if (!errorLike(error)) return { message: said(error) }
-    const stored = storedError(error)
+    const stored = errorFields(error)
     return stored.message === '' ? { ...stored, message: said(error) } : stored
   } catch {
     return { message: rendered(error) }

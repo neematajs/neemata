@@ -520,6 +520,56 @@ describe('child run tags', () => {
       }),
     )
   })
+
+  it.effect('fail the operation whose tags throw what cannot be read', () => {
+    const Tagged = Task.make('errors.tagged-oddly', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      tags: () => {
+        throw new Error('no tags', {
+          cause: {
+            toString: () => {
+              throw new Error('no cause')
+            },
+          },
+        })
+      },
+    })
+    const Caller = DynamicWorkflow.make('errors.caller-oddly', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+      uses: { tagged: Tagged },
+    })
+    const CallerImplementation = Caller.implement((input, d) =>
+      d
+        .tagged(input)
+        .pipe(
+          Effect.catchTag('OperationFailed', ({ error }) =>
+            Effect.succeed(`failed: ${error.message}`),
+          ),
+        ),
+    )
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const run = yield* Caller.start('x')
+        yield* serve({
+          workflows: [Caller],
+          implementations: [
+            CallerImplementation,
+            Tagged.implement(Effect.succeed),
+          ],
+        })
+        // Not left queued: a failure the coordinator cannot record is a pass
+        // it makes again, forever.
+        expect(yield* Caller.wait(run.id)).toBe('failed: no tags')
+      }),
+    )
+  })
 })
 
 describe('Durable.sleepUntil', () => {
