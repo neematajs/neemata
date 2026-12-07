@@ -84,6 +84,24 @@ describe('resolveBuildEntry', () => {
     ).toBe(resolve(root, 'node_modules/@demo/worker/worker.mts'))
   })
 
+  it('does not retry an ignored entry with the earlier extensions', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, {
+      'tsconfig.json': {
+        include: ['*.ts'],
+        compilerOptions: { paths: { '@demo/worker': ['./local'] } },
+      },
+      'local.mts': '',
+      'neem.runtime.ts': '',
+    })
+
+    expect(() =>
+      resolveBuildEntry(resolve(root, 'neem.runtime.ts'), '@demo/worker', {
+        resolve: { alias: { '@demo/worker': false } },
+      }),
+    ).toThrow('Path is ignored')
+  })
+
   it('reads tsconfig changes made between resolutions', async () => {
     const root = await realpath(await createTempDir('neem-resolver-'))
     const tsconfig = (target: string) => ({
@@ -198,6 +216,42 @@ describe('resolveBuildEntry matches Rolldown', () => {
         [`${pkg}/index.js`]: null,
         'scoped/worker.js': null,
         'local.js': null,
+      },
+    },
+    {
+      name: 'wildcard alias',
+      options: { resolve: { alias: { '@demo/*': '<root>/local/*' } } },
+      files: {
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        'local/worker.js': null,
+      },
+    },
+    {
+      name: 'chained aliases',
+      options: {
+        resolve: {
+          alias: {
+            '@demo/worker': '@demo/other',
+            '@demo/other': '<root>/second.js',
+          },
+        },
+      },
+      files: {
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        'node_modules/@demo/other/package.json': { main: './index.js' },
+        'node_modules/@demo/other/index.js': null,
+        'second.js': null,
+      },
+    },
+    {
+      name: 'extension alias key without a dot',
+      options: { resolve: { extensionAlias: { js: ['.mts'] } } },
+      files: {
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        [`${pkg}/index.mts`]: null,
       },
     },
     {

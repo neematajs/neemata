@@ -60,9 +60,13 @@ function resolveImportFile(
   if (result.path) return result.path
 
   // Entries used to resolve with these extensions. They stay a fallback for
-  // when Rolldown's own lookup finds nothing, so an existing extensionless
-  // entry backed by, say, a `.mts` file still builds.
-  if (!options?.resolve?.extensions) {
+  // when Rolldown's own lookup finds no file, so an existing extensionless
+  // entry backed by, say, a `.mts` file still builds. Other outcomes, such as
+  // an ignored module or an unexported subpath, are final.
+  if (
+    !options?.resolve?.extensions &&
+    result.error?.startsWith('Cannot find module')
+  ) {
     const legacy = new ResolverFactory({
       ...resolveOptions,
       extensions: ['.ts', '.mts', '.js', '.mjs', '.json', '.node'],
@@ -84,7 +88,7 @@ function toResolveOptions(
   options: BuildEntryResolveOptions | undefined,
 ): ResolveOptions {
   const user = options?.resolve ?? {}
-  const alias = user.alias && matchAlias(user.alias, specifier)
+  const alias = user.alias && dropShadowedAliases(user.alias, specifier)
   const tsconfig = toTsconfig(options?.tsconfig)
   return {
     // `module` only when the user sets no conditions; `import`, `default`
@@ -122,27 +126,56 @@ function toExtensionAlias(
   for (const [extension, aliases] of Object.entries(user ?? {})) {
     result[extension] = [...aliases, ...(rewrites[extension] ?? [])]
   }
+  // A user key written without the dot (`js`) is kept beside Rolldown's `.js`
+  // and wins by order there; the resolver's map is unordered, so the built-in
+  // one is left out instead.
   for (const [extension, aliases] of Object.entries(rewrites)) {
-    result[extension] ??= aliases
+    if (!(extension in result) && !(extension.slice(1) in result)) {
+      result[extension] = aliases
+    }
   }
   return result
 }
 
 // Rolldown tries aliases in the order they are declared, while the resolver
-// takes an unordered map, so only the first alias that matches is passed.
-// A trailing `$` makes an alias match the exact specifier only.
-function matchAlias<T>(
+// takes an unordered map, so when several aliases match the entry, which one
+// wins would be random. Only the first of those is kept; aliases that match
+// other specifiers stay for chained and nested resolution. This differs from
+// Rolldown only when the first match does not apply and a later one would.
+function dropShadowedAliases<T>(
   alias: Record<string, T>,
   specifier: string,
-): Record<string, T> | undefined {
-  for (const [key, value] of Object.entries(alias)) {
-    const exact = key.endsWith('$')
-    const find = exact ? key.slice(0, -1) : key
-    if (specifier === find || (!exact && specifier.startsWith(`${find}/`))) {
-      return { [key]: value }
-    }
+): Record<string, T> {
+  let matched = false
+  return Object.fromEntries(
+    Object.entries(alias).filter(([key]) => {
+      if (!aliasMatches(key, specifier)) return true
+      if (matched) return false
+      matched = true
+      return true
+    }),
+  )
+}
+
+// oxc-resolver's alias keys: a trailing `$` matches the exact specifier, a
+// `*` matches any middle part, and any other key matches itself or a subpath.
+function aliasMatches(key: string, specifier: string): boolean {
+  if (key.endsWith('$')) return specifier === key.slice(0, -1)
+  const wildcard = key.indexOf('*')
+  if (wildcard !== -1) {
+    const prefix = key.slice(0, wildcard)
+    const suffix = key.slice(wildcard + 1)
+    return (
+      specifier.length >= prefix.length + suffix.length &&
+      specifier.startsWith(prefix) &&
+      specifier.endsWith(suffix)
+    )
   }
-  return undefined
+  return (
+    specifier === key ||
+    specifier.startsWith(`${key}/`) ||
+    specifier.startsWith(`${key}\\`)
+  )
 }
 
 // Rolldown accepts a single target or `false` (ignore the module); the
