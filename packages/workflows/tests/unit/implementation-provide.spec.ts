@@ -1,0 +1,292 @@
+import { describe, expect, expectTypeOf, it } from '@effect/vitest'
+import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
+import * as Layer from 'effect/Layer'
+import * as Schema from 'effect/Schema'
+
+import type {
+  CleanupTimeout,
+  DefinitionConflict,
+  StorageError,
+  Store,
+} from '../../src/index.ts'
+import {
+  Activity,
+  DynamicWorkflow,
+  Implementation,
+  StaticWorkflow,
+  Task,
+  Worker,
+} from '../../src/index.ts'
+import { coordinate, deployment, execute, serve } from '../typed-support.ts'
+
+class Db extends Context.Service<Db, { readonly name: string }>()(
+  'provide.spec/Db',
+) {}
+class Config extends Context.Service<Config, { readonly region: string }>()(
+  'provide.spec/Config',
+) {}
+
+/** A layer of `Db`, and how often it was built and released. */
+const database = (name: string) => {
+  const seen = { built: 0, released: 0 }
+  const layer = Layer.effect(
+    Db,
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        seen.built += 1
+        return { name }
+      }),
+      () => Effect.sync(() => void (seen.released += 1)),
+    ),
+  )
+  return { seen, layer }
+}
+
+const io = { input: Schema.String, output: Schema.String } as const
+const which = () => Effect.map(Db, (db) => db.name)
+const Charge = Task.make('provide.charge', { ...io, pool: 'payments' })
+const Report = Task.make('provide.report', { ...io, pool: 'reports' })
+const ChargeImplementation = Charge.implement(which)
+const ReportImplementation = Report.implement(which)
+
+const worker = Effect.provideService(Db, { name: 'the worker’s' })
+
+describe('Implementation.provide', () => {
+  it.effect('gives a handler services of its own, before the worker’s', () => {
+    const replica = database('a replica')
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const charge = yield* Charge.start('x')
+        const report = yield* Report.start('x')
+        yield* worker(
+          serve({
+            tasks: [Charge, Report],
+            implementations: [
+              ChargeImplementation,
+              ReportImplementation.pipe(Implementation.provide(replica.layer)),
+            ],
+          }),
+        )
+        expect(yield* Charge.wait(charge.id)).toBe('the worker’s')
+        expect(yield* Report.wait(report.id)).toBe('a replica')
+      }),
+    )
+  })
+
+  it.effect(
+    'is built once by a worker for all it was given to, and released when the worker stops',
+    () => {
+      const shared = database('shared')
+      const own = Implementation.provide(shared.layer)
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          const charge = yield* Charge.start('x')
+          const report = yield* Report.start('x')
+          // A coordinator and an execution worker: the first builds none.
+          yield* serve({
+            tasks: [Charge, Report],
+            implementations: [
+              own(ChargeImplementation),
+              own(ReportImplementation),
+            ],
+          })
+          expect(yield* Charge.wait(charge.id)).toBe('shared')
+          expect(yield* Report.wait(report.id)).toBe('shared')
+          expect(shared.seen).toEqual({ built: 1, released: 1 })
+        }),
+      )
+    },
+  )
+
+  it.effect(
+    'is built by the workers that run its handlers, and no other',
+    () => {
+      const payments = database('payments')
+      const reports = database('reports')
+      const served = {
+        tasks: [Charge, Report],
+        implementations: [
+          ChargeImplementation.pipe(Implementation.provide(payments.layer)),
+          ReportImplementation.pipe(Implementation.provide(reports.layer)),
+        ],
+      }
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          yield* coordinate({ implementations: served.implementations })
+          expect([payments.seen.built, reports.seen.built]).toEqual([0, 0])
+
+          yield* execute({ ...served, pool: 'payments' })
+          expect([payments.seen.built, reports.seen.built]).toEqual([1, 0])
+
+          yield* execute(served)
+          expect([payments.seen.built, reports.seen.built]).toEqual([2, 1])
+        }),
+      )
+    },
+  )
+
+  it.effect('is the one instance of a layer the worker runs in as well', () => {
+    const shared = database('shared')
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const charge = yield* Charge.start('x')
+        const report = yield* Report.start('x')
+        yield* serve({
+          tasks: [Charge, Report],
+          implementations: [
+            ChargeImplementation,
+            ReportImplementation.pipe(Implementation.provide(shared.layer)),
+          ],
+        }).pipe(Effect.provide(shared.layer))
+        expect(yield* Charge.wait(charge.id)).toBe('shared')
+        expect(yield* Report.wait(report.id)).toBe('shared')
+        expect(shared.seen.built).toBe(1)
+      }),
+    )
+  })
+
+  it.effect(
+    'takes the layer given first as the nearer one, fed by the next',
+    () => {
+      const regional = Layer.effect(
+        Db,
+        Effect.map(Config, ({ region }) => ({ name: `db in ${region}` })),
+      )
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          const report = yield* Report.start('x')
+          yield* serve({
+            tasks: [Report],
+            implementations: [
+              ReportImplementation.pipe(
+                Implementation.provide(regional),
+                // Feeds `regional`; its own Db is the farther one.
+                Implementation.provide(
+                  Layer.merge(
+                    Layer.succeed(Config, { region: 'eu' }),
+                    Layer.succeed(Db, { name: 'farther' }),
+                  ),
+                ),
+              ),
+            ],
+          })
+          expect(yield* Report.wait(report.id)).toBe('db in eu')
+        }),
+      )
+    },
+  )
+
+  it.effect(
+    'reaches the activities of a static and of a dynamic workflow',
+    () => {
+      const activities = { name: Activity.make(io) }
+      const Fixed = StaticWorkflow.make(
+        'provide.fixed',
+        { ...io, pool: 'reports', activities },
+        function* (w) {
+          return yield* w.name({ input: w.input })
+        },
+      )
+      const Replayed = DynamicWorkflow.make('provide.replayed', {
+        ...io,
+        revision: 'v1',
+        pool: 'reports',
+        activities,
+      })
+      const own = Implementation.provide(database('own').layer)
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          const fixed = yield* Fixed.start('x')
+          const replayed = yield* Replayed.start('x')
+          yield* serve({
+            workflows: [Fixed, Replayed],
+            implementations: [
+              own(Fixed.implement({ name: which })),
+              own(
+                Replayed.implement({ name: which }, (input, d) =>
+                  d.name(input),
+                ),
+              ),
+            ],
+          })
+          expect(yield* Fixed.wait(fixed.id)).toBe('own')
+          expect(yield* Replayed.wait(replayed.id)).toBe('own')
+        }),
+      )
+    },
+  )
+
+  it.effect('fails the worker that cannot build it, as it starts', () => {
+    const down = Layer.effect(Db, Effect.fail('database down' as const))
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const failed = yield* Effect.flip(
+          Worker.execution({
+            tasks: [Report],
+            implementations: [
+              ReportImplementation.pipe(Implementation.provide(down)),
+            ],
+          }),
+        )
+        expect(failed).toBe('database down')
+      }),
+    )
+  })
+
+  it('moves what a handler requires from the worker to the layer', () => {
+    type Worker<E, R> = Effect.Effect<
+      never,
+      CleanupTimeout | StorageError | E,
+      R
+    >
+    const regional = Layer.effect(
+      Db,
+      Effect.flatMap(Config, ({ region }) =>
+        region === ''
+          ? Effect.fail('no region' as const)
+          : Effect.succeed({ name: region }),
+      ),
+    )
+    const tasks = [Charge, Report]
+
+    // Without one, the handler's services are the worker's to provide.
+    expectTypeOf(
+      Worker.execution({ tasks, implementations: [ReportImplementation] }),
+    ).toEqualTypeOf<Worker<never, Store | Db>>()
+
+    // With one, what the layer requires and can fail with are, on the pool
+    // that runs the handler and on no other.
+    const implementations = [
+      ChargeImplementation,
+      Implementation.provide(ReportImplementation, regional),
+    ]
+    expectTypeOf(
+      Worker.execution({ tasks, implementations, pool: 'reports' }),
+    ).toEqualTypeOf<Worker<'no region', Store | Config>>()
+    expectTypeOf(
+      Worker.execution({ tasks, implementations, pool: 'payments' }),
+    ).toEqualTypeOf<Worker<never, Store | Db>>()
+    // A coordinator runs no handler: it requires and builds none of it.
+    expectTypeOf(Worker.coordinator({ implementations })).toEqualTypeOf<
+      Effect.Effect<never, DefinitionConflict | StorageError, Store>
+    >()
+
+    // A layer that provides nothing the handler requires changes nothing
+    // of what it requires.
+    const unrelated = Implementation.provide(
+      ReportImplementation,
+      Layer.succeed(Config, { region: 'eu' }),
+    )
+    expectTypeOf(
+      Worker.execution({ tasks: [Report], implementations: [unrelated] }),
+    ).toEqualTypeOf<Worker<never, Store | Db>>()
+  })
+})

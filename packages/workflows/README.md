@@ -117,10 +117,12 @@ Every task and workflow is declared in two parts:
 A contract holds no handler, so a module that starts runs does not import
 the services, clients and prompts its handlers need, and two contracts may
 use each other without an import cycle through their handlers. An
-implementation is a plain value, not a `Layer`: there is nothing to build or
-compose. The services its handlers require are carried in its type, and a
-worker requires them where it runs those handlers, on the contract's pool:
-you provide them to the worker, as to any Effect (see [Workers](#workers)).
+implementation is a plain value, not a `Layer`: a worker reads what it
+serves and checks it before it builds anything. The services its handlers
+require are carried in its type, and a worker requires them where it runs
+those handlers, on the contract's pool: you provide them to the worker, as
+to any Effect (see [Workers](#workers)), or to one implementation with
+[`Implementation.provide`](#services-of-a-handlers-own).
 
 A static workflow without activities has nothing to implement: its graph is
 the whole of it.
@@ -858,7 +860,9 @@ to the contract's `.implement`, and `Effect.fn` works for it as it stands.
   carries it in its type, and a worker that runs the handler must provide
   it: the types of `Worker.execution` require it on the contract's pool. Each
   handler is also given a `Scope` that lasts for its attempt, so
-  `Effect.acquireRelease` works as it stands.
+  `Effect.acquireRelease` works as it stands. One implementation can be
+  given services of its own: see
+  [Services of a handler's own](#services-of-a-handlers-own).
 - **Failure.** A failure and a defect both fail the attempt, which is then
   retried under its policy. The error is stored on the attempt, and on the
   run when it was the last.
@@ -949,6 +953,60 @@ const ReplyImplementation = Reply.implement((prompt, attempt) =>
   ),
 )
 ```
+
+#### Services of a handler's own
+
+A handler uses the services its worker is given, as every handler of that
+worker does. `Implementation.provide(layer)` gives the handlers of one
+implementation services of their own:
+
+```ts
+class Db extends Context.Service<Db, { readonly host: string }>()('app/Db') {}
+
+const tallied = {
+  pool: 'default',
+  input: Schema.String,
+  output: Schema.String,
+} as const
+const Bill = Task.make('bill', tallied)
+const Summarize = Task.make('summarize', tallied)
+const on = (order: string) => Effect.map(Db, (db) => `${order} on ${db.host}`)
+
+// Its handler uses the worker's Db, as every handler does.
+const BillImplementation = Bill.implement(on)
+// This one's is given a Db of its own, which it sees before the worker's.
+const SummarizeImplementation = Summarize.implement(on).pipe(
+  Implementation.provide(Layer.succeed(Db, { host: 'replica' })),
+)
+
+const tallying = Worker.serve({
+  tasks: [Bill, Summarize],
+  implementations: [BillImplementation, SummarizeImplementation],
+}).pipe(Effect.provideService(Db, { host: 'primary' }))
+```
+
+It reads as `Effect.provide(layer)` around the handler would, but for when
+the layer is built:
+
+- **Once per worker, as it starts.** Each execution worker that runs the
+  handler builds the layer once, shares it between the handler's attempts,
+  and releases it when it has stopped, after its handlers. A layer that
+  cannot be built fails that worker with the layer's error.
+- **Only where the handler runs.** A coordinator runs no handler and builds
+  none. An execution worker given `pool` builds those of the handlers of
+  that pool. For a workflow, the layer is its activities'.
+- **The handler's own first.** A service the layer provides is the one the
+  handler sees, though the worker has another. Whatever else the handler
+  requires, and whatever the layer requires, is still the worker's to
+  provide, and the worker's type says so.
+- **Shared by identity.** One layer value given to several implementations
+  is built once by a worker, and is the same instance as that layer given
+  around the worker. A layer made twice by calling a function twice is two.
+- **Given again**, the layer given first is the nearer one: its services
+  come first, and what it requires may come from the next.
+
+The result is another implementation, so the one without the layer stays
+usable: export both when tests are to give the handler something else.
 
 ### Schemas and codecs
 
