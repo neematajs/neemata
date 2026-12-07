@@ -11,13 +11,15 @@ import type { Registry } from '../program.ts'
 import type { Claim } from '../store.ts'
 import type { MaintenanceOptions } from './maintenance.ts'
 import type { PoolOptions } from './pool.ts'
-import type { PoolServices, Served } from './serve.ts'
+import type { PoolFailures, PoolServices, Served } from './serve.ts'
 import { coordinate, drain } from '../engine.ts'
+import { registry as registryOf } from '../program.ts'
 import { Store } from '../store.ts'
 import { runAttempt } from './attempt.ts'
 import { jobs, periodically, reconcileSchedules } from './maintenance.ts'
 import { backoffMs, pool, resolve, surviving } from './pool.ts'
-import { serving, verify } from './serve.ts'
+import { providing } from './provided.ts'
+import { running, serving, verify } from './serve.ts'
 
 export type Options = PoolOptions & {
   /** The code this worker has: it takes work of these routes only. */
@@ -150,15 +152,30 @@ export function execution<
     },
 ): Effect.Effect<
   never,
-  CleanupTimeout | StorageError,
+  CleanupTimeout | StorageError | PoolFailures<L, Pool>,
   Store | PoolServices<L, Pool>
 >
 export function execution(
   options: ExecutionOptions &
     (Options | (PoolOptions & Served & { readonly pool?: string })),
+): Effect.Effect<never, unknown, unknown> {
+  if ('registry' in options) return executing(options.registry, options)
+  const own = running(options, options.pool)
+  const programs = own.flatMap(({ programs }) => programs)
+  // What is served and the options are checked here, before anything is
+  // built.
+  const worker = executing(registryOf(programs), options)
+  if (!own.some(({ provided }) => provided)) return worker
+  // The layers given to the implementations it runs, and no other's.
+  return providing(own, (provided) =>
+    executing(registryOf(programs, provided), options),
+  )
+}
+
+function executing(
+  registry: Registry,
+  options: PoolOptions & ExecutionOptions,
 ): Effect.Effect<never, CleanupTimeout | StorageError, unknown> {
-  const registry =
-    'registry' in options ? options.registry : serving(options, options.pool)
   const resolved = resolve(options)
   const { cleanupTimeoutMs = 5_000 } = options
   if (!Number.isFinite(cleanupTimeoutMs) || cleanupTimeoutMs < 0) {
@@ -190,10 +207,10 @@ export function serve<const L extends AnyImplementation = never>(
     },
 ): Effect.Effect<
   never,
-  CleanupTimeout | DefinitionConflict | StorageError,
+  CleanupTimeout | DefinitionConflict | StorageError | PoolFailures<L, string>,
   Store | PoolServices<L, string>
 > {
-  const { coordinator: coordinating = {}, execution: executing = {} } = options
+  const { coordinator: coordinating = {}, execution: executing_ = {} } = options
   const served = {
     ...(options.workflows === undefined
       ? {}
@@ -218,7 +235,7 @@ export function serve<const L extends AnyImplementation = never>(
           ? {}
           : { schedules: options.schedules }),
       }),
-      execution({ ...executing, ...served }) as Effect.Effect<
+      execution({ ...executing_, ...served }) as Effect.Effect<
         never,
         CleanupTimeout | StorageError,
         Store
@@ -226,7 +243,10 @@ export function serve<const L extends AnyImplementation = never>(
     )
   }) as Effect.Effect<
     never,
-    CleanupTimeout | DefinitionConflict | StorageError,
+    | CleanupTimeout
+    | DefinitionConflict
+    | StorageError
+    | PoolFailures<L, string>,
     Store | PoolServices<L, string>
   >
 }
@@ -245,4 +265,4 @@ export type {
   SweepOptions,
 } from './maintenance.ts'
 export { closure, verify } from './serve.ts'
-export type { PoolServices, Served } from './serve.ts'
+export type { PoolFailures, PoolServices, Served } from './serve.ts'

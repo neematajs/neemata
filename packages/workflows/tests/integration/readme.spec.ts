@@ -27,6 +27,7 @@ import {
   Client,
   Durable,
   DynamicWorkflow,
+  Implementation,
   InMemory,
   Instrumentation,
   schedule,
@@ -457,6 +458,31 @@ const CheckoutImplementation = Checkout.implement((card, d) =>
 )
 // #endregion
 
+// #region provide
+class Db extends Context.Service<Db, { readonly host: string }>()('app/Db') {}
+
+const tallied = {
+  pool: 'default',
+  input: Schema.String,
+  output: Schema.String,
+} as const
+const Bill = Task.make('bill', tallied)
+const Summarize = Task.make('summarize', tallied)
+const on = (order: string) => Effect.map(Db, (db) => `${order} on ${db.host}`)
+
+// Its handler uses the worker's Db, as every handler does.
+const BillImplementation = Bill.implement(on)
+// This one's is given a Db of its own, which it sees before the worker's.
+const SummarizeImplementation = Summarize.implement(on).pipe(
+  Implementation.provide(Layer.succeed(Db, { host: 'replica' })),
+)
+
+const tallying = Worker.serve({
+  tasks: [Bill, Summarize],
+  implementations: [BillImplementation, SummarizeImplementation],
+}).pipe(Effect.provideService(Db, { host: 'primary' }))
+// #endregion
+
 // #region instrumentation
 /** The span as W3C `traceparent` carries it, and the span it names. */
 const traceparent = (span: Tracer.Span) =>
@@ -666,6 +692,16 @@ describe('the declared failures example', () => {
       }),
     )
   })
+})
+
+describe('the handler services example', () => {
+  it.live('gives one handler a service of its own', () =>
+    Effect.gen(function* () {
+      yield* Effect.forkScoped(tallying)
+      expect(yield* Bill.run('o-1')).toBe('o-1 on primary')
+      expect(yield* Summarize.run('o-1')).toBe('o-1 on replica')
+    }).pipe(Effect.scoped, Effect.provide(InMemory.layer())),
+  )
 })
 
 describe('the instrumentation example', () => {

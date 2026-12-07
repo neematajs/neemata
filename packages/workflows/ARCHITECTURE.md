@@ -176,7 +176,12 @@ programs: a task's handler, a static workflow's steps with its activities'
 handlers bound to them by key, a dynamic workflow's body and the task
 programs of its activities. It is a plain value, as a contract is: workers
 read it as `.implement` returned it, so what they serve is checked before
-anything is acquired (`src/worker/serve.ts`). The services a
+anything is acquired (`src/worker/serve.ts`). One may carry a layer for its
+handlers alone (`Implementation.provide`): an execution worker builds the
+layers of the implementations it runs as it starts, under one memo map so a
+shared layer is one instance, and the registry gives each program's
+handlers the services built for it before the worker's own
+(`src/worker/provided.ts`, `registry` in `src/program.ts`). The services a
 handler requires are a phantom of the implementation's type: invariant, so
 no annotation drops one, and required by the worker that runs the handler,
 on the contract's pool.

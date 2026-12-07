@@ -1,3 +1,4 @@
+import type * as Context from 'effect/Context'
 import type * as Scope from 'effect/Scope'
 
 import type { AnyContract } from '../dsl/declaration.ts'
@@ -42,12 +43,24 @@ export type Served<L extends AnyImplementation = AnyImplementation> = {
  * lasts for its attempt.
  */
 export type PoolServices<L, Pool extends string> =
-  L extends Implementation<infer C, infer R>
+  L extends Implementation<infer C, infer R, any>
     ? [Pool & C['pool']] extends [never]
       ? never
       : Exclude<R, Scope.Scope>
     : // Erased, as `AnyImplementation`: what it requires is not known.
       unknown
+
+/**
+ * What a worker of a pool can fail with as it starts: what building the
+ * layers given to the implementations it runs can. See
+ * `Implementation.provide`.
+ */
+export type PoolFailures<L, Pool extends string> =
+  L extends Implementation<infer C, infer _R, infer E>
+    ? [Pool & C['pool']] extends [never]
+      ? never
+      : E
+    : unknown
 
 /** The contracts of a deployment, from its roots: each once, roots first. */
 export function closure({
@@ -92,14 +105,29 @@ function implementations(served: Served) {
   return found
 }
 
-/** The programs of what a worker serves, on `pool` when it names one. */
-export function serving(served: Served, pool?: string): Registry {
-  const programs: Program[] = []
-  for (const { contract, programs: own } of implementations(served)) {
-    if (pool !== undefined && contract.pool !== pool) continue
-    programs.push(...own)
-  }
-  return registry(programs)
+/** What a worker runs of what it serves: on `pool` when it names one. */
+export function running(
+  served: Served,
+  pool?: string,
+): readonly AnyImplementation[] {
+  return implementations(served).filter(
+    ({ contract }) => pool === undefined || contract.pool === pool,
+  )
+}
+
+/**
+ * The programs of what a worker serves, on `pool` when it names one, with
+ * the services it built for their handlers.
+ */
+export function serving(
+  served: Served,
+  pool?: string,
+  provided?: ReadonlyMap<Program, Context.Context<never>>,
+): Registry {
+  return registry(
+    running(served, pool).flatMap(({ programs }) => programs),
+    provided,
+  )
 }
 
 const listed = (names: ReadonlySet<string>) => Array.from(names).join(', ')

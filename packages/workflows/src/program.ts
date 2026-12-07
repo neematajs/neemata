@@ -1,4 +1,5 @@
-import type * as Effect from 'effect/Effect'
+import type * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
 
 import type {
   AttemptCommand,
@@ -377,7 +378,31 @@ function leaf(step: Step, childKey: string): Leaf | undefined {
   }
 }
 
-export function registry(programs: readonly Program[]): Registry {
+export function registry(
+  programs: readonly Program[],
+  /**
+   * The services a worker built for the handlers of a program, which they
+   * are given before the worker's own.
+   */
+  provided?: ReadonlyMap<Program, Context.Context<never>>,
+): Registry {
+  // What runs an attempt, its handler given the services of its program.
+  const given = (
+    program: Program | undefined,
+    executable: Executable | undefined,
+  ): Executable | undefined => {
+    const own = program && provided?.get(program)
+    if (!executable || !own) return executable
+    const { execute } = executable
+    return {
+      ...executable,
+      execute: (input, attempt) =>
+        Effect.provideContext(
+          Effect.suspend(() => execute(input, attempt)),
+          own,
+        ),
+    }
+  }
   const workflows = new Map<string, AnyWorkflowProgram>()
   const tasks = new Map<string, TaskProgram>()
 
@@ -400,12 +425,13 @@ export function registry(programs: readonly Program[]): Registry {
       if (command.kind === 'runTask') {
         const task = tasks.get(routeKey(command))
         const { retry, timeout } = command
-        return (
+        return given(
+          task,
           task && {
             ...task,
             ...(retry === undefined ? {} : { retry }),
             ...(timeout === undefined ? {} : { timeout }),
-          }
+          },
         )
       }
 
@@ -416,7 +442,7 @@ export function registry(programs: readonly Program[]): Registry {
           ? program.steps.find((step) => step.name === command.nodeName)
           : undefined
       const target = step && leaf(step, command.childKey)
-      return target?.kind === 'activity' ? target : undefined
+      return given(program, target?.kind === 'activity' ? target : undefined)
     },
     workflows: Array.from(workflows.values(), routeOf),
     tasks: Array.from(tasks.values(), routeOf),

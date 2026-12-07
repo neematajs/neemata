@@ -18,6 +18,7 @@ import {
   schedule,
   StaticWorkflow,
   Store,
+  Implementation,
   Task,
 } from '../../src/index.ts'
 import { defineWorkflowsPlanner } from '../../src/neem/index.ts'
@@ -548,9 +549,16 @@ describe('a workflows worker', () => {
   it('fails when a handler outlives its cleanup, keeping the services it may still use', async () => {
     const { store, released, run } = shared()
     const withdrawn = vi.fn()
+    const own = vi.fn()
     const Stuck = Task.make('neem.stuck', { ...io, timeout: '20ms' })
     const StuckImplementation = Stuck.implement(() =>
       Effect.uninterruptible(Effect.never),
+    ).pipe(
+      // A layer of the handler's own is one of the services it may still
+      // use.
+      Implementation.provide(
+        Layer.effectDiscard(Effect.addFinalizer(() => Effect.sync(own))),
+      ),
     )
     const runtime = await thread(
       defineWorkflowsWorker({
@@ -573,6 +581,7 @@ describe('a workflows worker', () => {
     )
     expect(released).not.toHaveBeenCalled()
     expect(withdrawn).not.toHaveBeenCalled()
+    expect(own).not.toHaveBeenCalled()
   })
 
   it('keeps its services when it is stopped over a handler that outlives its cleanup', async () => {
