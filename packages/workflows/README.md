@@ -994,7 +994,8 @@ the layer is built:
   cannot be built fails that worker with the layer's error.
 - **Only where the handler runs.** A coordinator runs no handler and builds
   none. An execution worker given `pool` builds those of the handlers of
-  that pool. For a workflow, the layer is its activities'.
+  that pool. For a workflow, the layer is its activities': nothing is built
+  for one without any.
 - **The handler's own first.** A service the layer provides is the one the
   handler sees, though the worker has another. Whatever else the handler
   requires, and whatever the layer requires, is still the worker's to
