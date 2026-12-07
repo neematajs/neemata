@@ -91,6 +91,10 @@ thread.
 - A coordinator thread runs `Worker.coordinator` with the plan's options and
   the schedules; an execution thread runs `Worker.execution` for its pool. A
   coordinator never builds `layer`.
+- An execution thread also builds the layers its pool's implementations
+  were given with `Implementation.provide`, in the thread's scope, after
+  `store` and `layer` and with their services, and signals readiness only
+  after that. A failed build fails startup and releases what was built.
 - `Effect.log*` is routed to `ctx.logger` around everything the thread runs,
   layer construction included.
 - Stop interrupts the worker: handlers are interrupted and their commands
