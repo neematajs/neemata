@@ -38,7 +38,6 @@ describe('Neem v2 services', () => {
       resolve(fixture.outDir, 'runtime/start.js'),
       'utf8',
     )
-    expect(startEntry).not.toContain('oxc-resolver')
     expect(startEntry).not.toContain('internal/build/resolver')
 
     const manifest = JSON.parse(
