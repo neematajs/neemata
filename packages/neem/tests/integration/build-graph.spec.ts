@@ -1,8 +1,12 @@
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import type { NeemResolvedConfig } from '../../src/shared/types.ts'
 import { createBuildGraph } from '../../src/internal/build/graph.ts'
 import { definePlugin, defineRuntime } from '../../src/public/config.ts'
+import { createTempDir } from '../support/temp.ts'
 
 const configFile = '/workspace/app/neem.config.ts'
 const outDir = '/workspace/app/dist'
@@ -311,6 +315,59 @@ describe('createBuildGraph', () => {
         }),
       }),
     ).toThrow('Unknown Neem runtime(s): missing')
+  })
+
+  it('resolves each runtime entry with its own build resolve options', async () => {
+    const root = await realpath(await createTempDir('neem-graph-'))
+    const pkg = resolve(root, 'node_modules/@demo/pkg')
+    await mkdir(pkg, { recursive: true })
+    await writeFile(
+      resolve(pkg, 'package.json'),
+      JSON.stringify({
+        name: '@demo/pkg',
+        exports: {
+          worker: './worker.js',
+          host: './host.js',
+          default: './index.js',
+        },
+      }),
+    )
+    for (const file of ['worker.js', 'host.js', 'index.js']) {
+      await writeFile(resolve(pkg, file), '')
+    }
+
+    const graph = createBuildGraph({
+      configFile: resolve(root, 'neem.config.ts'),
+      outDir: resolve(root, 'dist'),
+      config: resolvedConfig({
+        runtimes: {
+          api: {
+            name: 'api',
+            file: resolve(root, 'neem.runtime.ts'),
+            directory: root,
+            planner: resolve(root, 'neem.planner.ts'),
+            declaration: defineRuntime({
+              name: 'api',
+              worker: {
+                entry: '@demo/pkg',
+                build: {
+                  rolldown: { resolve: { conditionNames: ['worker'] } },
+                },
+              },
+              host: {
+                entry: '@demo/pkg',
+                build: { rolldown: { resolve: { conditionNames: ['host'] } } },
+              },
+            }),
+          },
+        },
+      }),
+    })
+
+    expect(graph.runtimes[0].worker?.artifact.entry).toBe(
+      resolve(pkg, 'worker.js'),
+    )
+    expect(graph.runtimes[0].host.artifact.entry).toBe(resolve(pkg, 'host.js'))
   })
 })
 
