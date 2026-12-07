@@ -80,11 +80,14 @@ export function implementation<C extends AnyContract, R, E = never>(
 }
 
 /**
- * What of a layer its handlers are given. Not what an attempt has of its
- * own, which a worker leaves as it is (`src/worker/provided.ts`): a handler
- * that requires one still requires it of its worker.
+ * What is still required once a layer is given. Not only what the layer
+ * does not provide: what an attempt has of its own a worker leaves as it is
+ * (`src/worker/provided.ts`), so a handler that requires one still requires
+ * it of its worker, whatever the layer provides, a layer of `any` included.
  */
-type Given<ROut> = Exclude<ROut, Tracer.ParentSpan | Layer.CurrentMemoMap>
+type Remaining<R, ROut> =
+  | Exclude<R, ROut>
+  | Extract<R, Tracer.ParentSpan | Layer.CurrentMemoMap>
 
 /**
  * Gives the handlers of an implementation services of their own, as
@@ -105,11 +108,11 @@ const provide: {
     layer: Layer.Layer<ROut, E2, RIn>,
   ): <C extends AnyContract, R, E>(
     self: Implementation<C, R, E>,
-  ) => Implementation<C, Exclude<R, Given<ROut>> | RIn, E | E2>
+  ) => Implementation<C, Remaining<R, ROut> | RIn, E | E2>
   <C extends AnyContract, R, E, ROut, E2, RIn>(
     self: Implementation<C, R, E>,
     layer: Layer.Layer<ROut, E2, RIn>,
-  ): Implementation<C, Exclude<R, Given<ROut>> | RIn, E | E2>
+  ): Implementation<C, Remaining<R, ROut> | RIn, E | E2>
 } = dual(2, (given: AnyImplementation, layer: Layer.Layer<any, any, any>) => {
   // Of what `.implement` made alone: a copy made by hand must not become
   // one a worker takes by being given a layer.
