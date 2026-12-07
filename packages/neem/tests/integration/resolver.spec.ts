@@ -70,12 +70,49 @@ describe('resolveBuildEntry', () => {
       resolveBuildEntry(resolve(root, 'src/neem.runtime.ts'), '@demo/worker'),
     ).toBe(resolve(root, 'src/local-worker.ts'))
   })
+
+  it('still finds entries through the extensions it used before', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, {
+      'node_modules/@demo/worker/package.json': { main: './worker' },
+      'node_modules/@demo/worker/worker.mts': '',
+      'neem.runtime.ts': '',
+    })
+
+    expect(
+      resolveBuildEntry(resolve(root, 'neem.runtime.ts'), '@demo/worker'),
+    ).toBe(resolve(root, 'node_modules/@demo/worker/worker.mts'))
+  })
+
+  it('reads tsconfig changes made between resolutions', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    const tsconfig = (target: string) => ({
+      include: ['*.ts'],
+      compilerOptions: { paths: { '@demo/worker': [target] } },
+    })
+    await writeFiles(root, {
+      'tsconfig.json': tsconfig('./first.ts'),
+      'first.ts': '',
+      'second.ts': '',
+      'neem.runtime.ts': '',
+    })
+    const importer = resolve(root, 'neem.runtime.ts')
+
+    expect(resolveBuildEntry(importer, '@demo/worker')).toBe(
+      resolve(root, 'first.ts'),
+    )
+    await writeFiles(root, { 'tsconfig.json': tsconfig('./second.ts') })
+    expect(resolveBuildEntry(importer, '@demo/worker')).toBe(
+      resolve(root, 'second.ts'),
+    )
+  })
 })
 
 // Each case resolves `@demo/worker` with Neem and bundles an import of it with
-// Rolldown under the same options; both must pick the same file. Every file a
-// case can pick exports its own path.
+// Rolldown under the same options; both must pick the same file. Files listed
+// as `null` are modules that export their own path.
 describe('resolveBuildEntry matches Rolldown', () => {
+  const pkg = 'node_modules/@demo/worker'
   const cases: {
     name: string
     options?: BuildEntryResolveOptions
@@ -84,41 +121,83 @@ describe('resolveBuildEntry matches Rolldown', () => {
     {
       name: 'module export condition',
       files: {
-        'node_modules/@demo/worker/package.json': {
+        [`${pkg}/package.json`]: {
           exports: { module: './esm.js', default: './cjs.js' },
         },
+        [`${pkg}/esm.js`]: null,
+        [`${pkg}/cjs.js`]: null,
       },
     },
     {
       name: 'module field without main',
       files: {
-        'node_modules/@demo/worker/package.json': { module: './esm.js' },
+        [`${pkg}/package.json`]: { module: './esm.js' },
+        [`${pkg}/esm.js`]: null,
+        [`${pkg}/index.js`]: null,
       },
     },
     {
       name: 'conditionNames override',
-      options: { resolve: { conditionNames: ['worker', 'default'] } },
+      options: { resolve: { conditionNames: ['worker'] } },
       files: {
-        'node_modules/@demo/worker/package.json': {
-          exports: { worker: './worker.js', default: './index.js' },
+        [`${pkg}/package.json`]: {
+          exports: { worker: './worker.js', module: './esm.js' },
         },
+        [`${pkg}/worker.js`]: null,
+        [`${pkg}/esm.js`]: null,
+      },
+    },
+    {
+      name: 'conditionNames override keeps import',
+      options: { resolve: { conditionNames: ['worker'] } },
+      files: {
+        [`${pkg}/package.json`]: {
+          exports: { import: './esm.js', worker: './worker.js' },
+        },
+        [`${pkg}/worker.js`]: null,
+        [`${pkg}/esm.js`]: null,
       },
     },
     {
       name: 'mainFields override',
       options: { resolve: { mainFields: ['module', 'main'] } },
       files: {
-        'node_modules/@demo/worker/package.json': {
-          main: './index.js',
-          module: './esm.js',
-        },
+        [`${pkg}/package.json`]: { main: './index.js', module: './esm.js' },
+        [`${pkg}/index.js`]: null,
+        [`${pkg}/esm.js`]: null,
+      },
+    },
+    {
+      name: '.mjs main with only a .mts source',
+      files: {
+        [`${pkg}/package.json`]: { main: './index.mjs' },
+        [`${pkg}/index.mts`]: null,
       },
     },
     {
       name: 'alias',
       options: { resolve: { alias: { '@demo/worker': '<root>/local.js' } } },
       files: {
-        'node_modules/@demo/worker/package.json': { main: './index.js' },
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        'local.js': null,
+      },
+    },
+    {
+      name: 'overlapping aliases use the first declared',
+      options: {
+        resolve: {
+          alias: {
+            '@demo': '<root>/scoped',
+            '@demo/worker': '<root>/local.js',
+          },
+        },
+      },
+      files: {
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        'scoped/worker.js': null,
+        'local.js': null,
       },
     },
     {
@@ -129,7 +208,23 @@ describe('resolveBuildEntry matches Rolldown', () => {
           include: ['*.ts'],
           compilerOptions: { paths: { '@demo/worker': ['./local.js'] } },
         },
-        'node_modules/@demo/worker/package.json': { main: './index.js' },
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        'local.js': null,
+      },
+    },
+    {
+      name: 'tsconfig path with project references',
+      options: { tsconfig: '<root>/tsconfig.json' },
+      files: {
+        'tsconfig.json': { files: [], references: [{ path: './src' }] },
+        'src/tsconfig.json': {
+          include: ['*.ts'],
+          compilerOptions: { paths: { '@demo/worker': ['./local.js'] } },
+        },
+        [`${pkg}/package.json`]: { main: './index.js' },
+        [`${pkg}/index.js`]: null,
+        'src/local.js': null,
       },
     },
   ]
@@ -137,34 +232,30 @@ describe('resolveBuildEntry matches Rolldown', () => {
   for (const { name, options, files } of cases) {
     it(name, async () => {
       const root = await realpath(await createTempDir('neem-resolver-'))
-      const candidates = [
-        'node_modules/@demo/worker/index.js',
-        'node_modules/@demo/worker/esm.js',
-        'node_modules/@demo/worker/cjs.js',
-        'node_modules/@demo/worker/worker.js',
-        'local.js',
-      ]
+      const modules = Object.keys(files).filter((file) => files[file] === null)
+      const entryDir =
+        'tsconfig.json' in files && 'src/tsconfig.json' in files ? 'src' : '.'
+      const entryFile = resolve(root, entryDir, 'entry.ts')
       await writeFiles(root, {
+        ...files,
         ...Object.fromEntries(
-          candidates.map((file) => [
+          modules.map((file) => [
             file,
             `export default ${JSON.stringify(file)}\n`,
           ]),
         ),
-        ...files,
-        'entry.ts': 'import file from "@demo/worker"\nconsole.log(file)\n',
+      })
+      await writeFiles(root, {
+        [relative(root, entryFile)]:
+          'import file from "@demo/worker"\nconsole.log(file)\n',
       })
       const resolved: BuildEntryResolveOptions | undefined = options
         ? JSON.parse(JSON.stringify(options).replaceAll('<root>', root))
         : undefined
 
-      const entry = resolveBuildEntry(
-        resolve(root, 'entry.ts'),
-        '@demo/worker',
-        resolved,
-      )
+      const entry = resolveBuildEntry(entryFile, '@demo/worker', resolved)
       const bundle = await rolldown({
-        input: resolve(root, 'entry.ts'),
+        input: entryFile,
         cwd: root,
         platform: 'node',
         logLevel: 'silent',
@@ -172,7 +263,7 @@ describe('resolveBuildEntry matches Rolldown', () => {
       })
       const { output } = await bundle.generate({ format: 'esm' })
       await bundle.close()
-      const bundled = candidates.filter((file) =>
+      const bundled = modules.filter((file) =>
         output[0].code.includes(JSON.stringify(file)),
       )
 

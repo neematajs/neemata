@@ -1,9 +1,12 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { resolveRuntimeProjectFiles } from '../../src/internal/build/declarations.ts'
+import {
+  resolveNeemRuntimeDeclarations,
+  resolveRuntimeProjectFiles,
+} from '../../src/internal/build/declarations.ts'
 import { createTempDir } from '../support/temp.ts'
 
 describe('resolveRuntimeProjectFiles', () => {
@@ -40,6 +43,43 @@ describe('resolveRuntimeProjectFiles', () => {
         resolve(dir, 'runtimes/api/neem.runtime.ts'),
       ])
     }
+  })
+})
+
+describe('resolveNeemRuntimeDeclarations', () => {
+  it('resolves a package planner with the host build resolve options', async () => {
+    const dir = await createTempDir('neem-declarations-')
+    const config = new URL('../../src/public/config.ts', import.meta.url)
+    const files = {
+      'node_modules/@demo/pkg/package.json': JSON.stringify({
+        name: '@demo/pkg',
+        exports: { planner: './planner.js', default: './index.js' },
+      }),
+      'node_modules/@demo/pkg/planner.js': '',
+      'node_modules/@demo/pkg/index.js': '',
+      'api/neem.runtime.ts': [
+        `import { defineRuntime } from ${JSON.stringify(config.pathname)}`,
+        'export default defineRuntime({',
+        "  name: 'api',",
+        "  planner: '@demo/pkg',",
+        "  worker: { entry: './worker.ts' },",
+        "  host: { build: { rolldown: { resolve: { conditionNames: ['planner'] } } } },",
+        '})',
+      ].join('\n'),
+    }
+    for (const [file, content] of Object.entries(files)) {
+      await mkdir(resolve(dir, file, '..'), { recursive: true })
+      await writeFile(resolve(dir, file), content)
+    }
+
+    const resolved = await resolveNeemRuntimeDeclarations(
+      resolve(dir, 'neem.config.ts'),
+      { runtimes: ['./api'] },
+    )
+
+    expect(resolved.runtimes.api.planner).toBe(
+      resolve(await realpath(dir), 'node_modules/@demo/pkg/planner.js'),
+    )
   })
 })
 
