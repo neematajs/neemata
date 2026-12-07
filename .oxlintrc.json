@@ -44,5 +44,15 @@
     "typescript/prefer-literal-enum-member": "error",
     "unicorn/prefer-node-protocol": "error",
     "unicorn/prefer-number-properties": "error"
-  }
+  },
+  "overrides": [
+    {
+      // Type tests use `void value` and `void (() => ...)` to type-check
+      // expressions without running them.
+      "files": ["**/tests/**"],
+      "rules": {
+        "typescript/no-meaningless-void-operator": "off"
+      }
+    }
+  ]
 }

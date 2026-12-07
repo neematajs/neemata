@@ -12,6 +12,6 @@
   },
   "devDependencies": {
     "@types/node": "^24.13.2",
-    "tsrs": "0.18.0-ts7.1.0-dev.20260929"
+    "tsrs": "7.1.0-rc.1"
   }
 }
