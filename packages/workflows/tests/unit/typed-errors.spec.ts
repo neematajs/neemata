@@ -256,19 +256,42 @@ describe('declared failures', () => {
     )
   })
 
-  it.effect('fail a task whose failure cannot be serialized', () => {
+  it.effect.each([
+    [
+      'a getter that throws',
+      {
+        reason: 'odd',
+        get details(): string {
+          throw new Error('no details')
+        },
+      },
+    ],
+    [
+      'a message that throws',
+      {
+        reason: 'odd',
+        get message(): string {
+          throw new Error('no message')
+        },
+      },
+    ],
+    [
+      'a cause that cannot be read',
+      new Error('odd', {
+        cause: {
+          toString: () => {
+            throw new Error('no cause')
+          },
+        },
+      }),
+    ],
+  ] as const)('fail a task whose failure has %s', ([, failure]) => {
     const Odd = Task.make('errors.odd-task', {
       revision: 'v1',
       pool: 'default',
       input: Schema.String,
       output: Schema.String,
     })
-    const failure = {
-      reason: 'odd',
-      get details(): string {
-        throw new Error('no details')
-      },
-    }
     const { provide } = deployment()
     return provide(
       Effect.gen(function* () {
