@@ -202,23 +202,6 @@ describe('resolveBuildEntry matches Rolldown', () => {
       },
     },
     {
-      name: 'overlapping aliases use the first declared',
-      options: {
-        resolve: {
-          alias: {
-            '@demo': '<root>/scoped',
-            '@demo/worker': '<root>/local.js',
-          },
-        },
-      },
-      files: {
-        [`${pkg}/package.json`]: { main: './index.js' },
-        [`${pkg}/index.js`]: null,
-        'scoped/worker.js': null,
-        'local.js': null,
-      },
-    },
-    {
       name: 'wildcard alias',
       options: { resolve: { alias: { '@demo/*': '<root>/local/*' } } },
       files: {

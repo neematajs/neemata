@@ -52,7 +52,7 @@ function resolveImportFile(
 ): string {
   // A fresh resolver per entry: a build has few entries, and a long-lived
   // cache would keep stale tsconfig and package.json reads across rebuilds.
-  const resolveOptions = toResolveOptions(specifier, options)
+  const resolveOptions = toResolveOptions(options)
   const result = new ResolverFactory(resolveOptions).resolveFileSync(
     importer,
     specifier,
@@ -84,11 +84,9 @@ function resolveImportFile(
 // (`ResolverConfig::build` and `prepare_build_context` in Rolldown's crates).
 // Rolldown's docs omit the implicit conditions and extension aliases below.
 function toResolveOptions(
-  specifier: string,
   options: BuildEntryResolveOptions | undefined,
 ): ResolveOptions {
   const user = options?.resolve ?? {}
-  const alias = user.alias && dropShadowedAliases(user.alias, specifier)
   const tsconfig = toTsconfig(options?.tsconfig)
   return {
     // `module` only when the user sets no conditions; `import`, `default`
@@ -106,7 +104,7 @@ function toResolveOptions(
     mainFiles: user.mainFiles ?? ['index'],
     modules: user.modules ?? ['node_modules'],
     symlinks: user.symlinks ?? true,
-    ...(alias ? { alias: toAlias(alias) } : {}),
+    ...(user.alias ? { alias: toAlias(user.alias) } : {}),
     ...(tsconfig ? { tsconfig } : {}),
   }
 }
@@ -137,49 +135,10 @@ function toExtensionAlias(
   return result
 }
 
-// Rolldown tries aliases in the order they are declared, while the resolver
-// takes an unordered map, so when several aliases match the entry, which one
-// wins would be random. Only the first of those is kept; aliases that match
-// other specifiers stay for chained and nested resolution. This differs from
-// Rolldown only when the first match does not apply and a later one would.
-function dropShadowedAliases<T>(
-  alias: Record<string, T>,
-  specifier: string,
-): Record<string, T> {
-  let matched = false
-  return Object.fromEntries(
-    Object.entries(alias).filter(([key]) => {
-      if (!aliasMatches(key, specifier)) return true
-      if (matched) return false
-      matched = true
-      return true
-    }),
-  )
-}
-
-// oxc-resolver's alias keys: a trailing `$` matches the exact specifier, a
-// `*` matches any middle part, and any other key matches itself or a subpath.
-function aliasMatches(key: string, specifier: string): boolean {
-  if (key.endsWith('$')) return specifier === key.slice(0, -1)
-  const wildcard = key.indexOf('*')
-  if (wildcard !== -1) {
-    const prefix = key.slice(0, wildcard)
-    const suffix = key.slice(wildcard + 1)
-    return (
-      specifier.length >= prefix.length + suffix.length &&
-      specifier.startsWith(prefix) &&
-      specifier.endsWith(suffix)
-    )
-  }
-  return (
-    specifier === key ||
-    specifier.startsWith(`${key}/`) ||
-    specifier.startsWith(`${key}\\`)
-  )
-}
-
 // Rolldown accepts a single target or `false` (ignore the module); the
-// resolver takes a list, with `null` for ignore.
+// resolver takes a list, with `null` for ignore. Its alias map is unordered,
+// so when several aliases match one specifier, which wins is not guaranteed
+// to be the first declared, as it is in Rolldown.
 function toAlias(
   alias: Record<string, string | string[] | false>,
 ): Record<string, Array<string | null>> {
