@@ -102,13 +102,16 @@ const provide: {
     self: Implementation<C, R, E>,
     layer: Layer.Layer<ROut, E2, RIn>,
   ): Implementation<C, Exclude<R, ROut> | RIn, E | E2>
-} = dual(2, (self: AnyImplementation, layer: Layer.Layer<any, any, any>) =>
-  implementation({
+} = dual(2, (given: AnyImplementation, layer: Layer.Layer<any, any, any>) => {
+  // Of what `.implement` made alone: a copy made by hand must not become
+  // one a worker takes by being given a layer.
+  const self = implementationOf(given)
+  return implementation({
     contract: self.contract,
     programs: self.programs,
     provided: self.provided ? Layer.provideMerge(self.provided, layer) : layer,
-  }),
-)
+  })
+})
 
 /** What is done with an implementation a contract's `.implement` made. */
 export const Implementation = Object.freeze({ provide })

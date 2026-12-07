@@ -21,34 +21,43 @@ export const abandoned = (exit: Exit.Exit<unknown, unknown>) =>
       Cause.isFailReason(reason) && reason.error instanceof CleanupTimeout,
   )
 
+/** The services built for the handlers of a program. */
+export type Provided = ReadonlyMap<Program, Context.Context<never>>
+
 /**
- * Runs a worker with the layers its implementations were given built, each
- * once, and the services of each for the programs of its implementation.
- * They are released once the worker has stopped: after its handlers.
+ * Builds the layers implementations were given, each once, in `scope`, and
+ * has the services of each for the programs of its implementation.
+ */
+export const built = (
+  implementations: readonly AnyImplementation[],
+  scope: Scope.Scope,
+): Effect.Effect<Provided, unknown, unknown> =>
+  Effect.gen(function* () {
+    // Under the memo map of whatever layers the worker runs in: a layer
+    // given there and to an implementation is then one instance, as two
+    // implementations given one layer share theirs.
+    const memo = Layer.CurrentMemoMap.forkOrCreate(
+      yield* Effect.context<never>(),
+    )
+    const provided = new Map<Program, Context.Context<never>>()
+    for (const { programs, provided: layer } of implementations) {
+      if (!layer) continue
+      const own = yield* Layer.buildWithMemoMap(layer, memo, scope)
+      for (const program of programs) provided.set(program, own)
+    }
+    return provided
+  })
+
+/**
+ * Runs a worker with the layers its implementations were given built. They
+ * are released once the worker has stopped: after its handlers.
  */
 export const providing = <A, E, R>(
   implementations: readonly AnyImplementation[],
-  worker: (
-    provided: ReadonlyMap<Program, Context.Context<never>>,
-  ) => Effect.Effect<A, E, R>,
+  worker: (provided: Provided) => Effect.Effect<A, E, R>,
 ): Effect.Effect<A, unknown, unknown> =>
   Effect.acquireUseRelease(
     Scope.make(),
-    (scope) =>
-      Effect.gen(function* () {
-        // Under the memo map of whatever layers the worker runs in: a layer
-        // given there and to an implementation is then one instance, as two
-        // implementations given one layer share theirs.
-        const memo = Layer.CurrentMemoMap.forkOrCreate(
-          yield* Effect.context<never>(),
-        )
-        const provided = new Map<Program, Context.Context<never>>()
-        for (const { programs, provided: layer } of implementations) {
-          if (!layer) continue
-          const own = yield* Layer.buildWithMemoMap(layer, memo, scope)
-          for (const program of programs) provided.set(program, own)
-        }
-        return yield* worker(provided)
-      }),
+    (scope) => Effect.flatMap(built(implementations, scope), worker),
     (scope, exit) => (abandoned(exit) ? Effect.void : Scope.close(scope, exit)),
   )

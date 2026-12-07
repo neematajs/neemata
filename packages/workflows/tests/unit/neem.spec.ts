@@ -546,6 +546,38 @@ describe('a workflows worker', () => {
     expect((await run(Client.get(started.id)))!.run.status).toBe('running')
   })
 
+  it('is ready once the layers given to its handlers are built', async () => {
+    const { store } = shared()
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => {
+      open = resolve
+    })
+    const Gated = Task.make('neem.gated', io)
+    const runtime = await thread(
+      defineWorkflowsWorker({
+        tasks: [Gated],
+        implementations: [
+          Gated.implement((text) => Effect.succeed(text)).pipe(
+            Implementation.provide(
+              Layer.effectDiscard(Effect.promise(() => gate)),
+            ),
+          ),
+        ],
+        store,
+      }),
+      execution,
+    )
+    let ready = false
+    const started = runtime.start().then(() => {
+      ready = true
+    })
+    // A thread that cannot run its handlers yet is not ready.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(ready).toBe(false)
+    open()
+    await started
+  })
+
   it('fails when a handler outlives its cleanup, keeping the services it may still use', async () => {
     const { store, released, run } = shared()
     const withdrawn = vi.fn()
