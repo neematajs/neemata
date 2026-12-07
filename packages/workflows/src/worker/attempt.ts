@@ -10,7 +10,7 @@ import type { AttemptInfo, Registry, StopReason } from '../program.ts'
 import type { Claim } from '../store.ts'
 import { begin, settle } from '../engine.ts'
 import { CleanupTimeout, StaleClaim, StorageError } from '../errors.ts'
-import { storedFailure } from '../failure.ts'
+import { storedCause, storedFailure } from '../failure.ts'
 import { Instrumentation } from '../instrumentation.ts'
 import { parseDurationMs } from '../model.ts'
 import { ending } from '../plan/attempt.ts'
@@ -29,7 +29,7 @@ function failure(cause: Cause.Cause<unknown>): StoredError {
   const [reason, ...others] = cause.reasons
   const single = others.length === 0 && reason !== undefined
   if (!single || Cause.isInterruptReason(reason)) {
-    return { name: 'WorkflowHandlerError', message: Cause.pretty(cause) }
+    return storedCause(cause)
   }
   const error = Cause.isFailReason(reason) ? reason.error : reason.defect
   // A failure the contract declares keeps its encoding, for the caller.
