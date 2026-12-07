@@ -578,6 +578,36 @@ describe('a workflows worker', () => {
     await started
   })
 
+  it('releases what it built when a layer fails as it starts, whatever it fails with', async () => {
+    const { store, released } = shared()
+    const own = vi.fn()
+    const First = Task.make('neem.first', io)
+    const Second = Task.make('neem.second', io)
+    // What a thread fails with over a handler it could not stop, when its
+    // services are kept. Here no handler ran.
+    const timeout = new CleanupTimeout({ timeoutMs: 1 })
+    const runtime = await thread(
+      defineWorkflowsWorker({
+        tasks: [First, Second],
+        implementations: [
+          First.implement((text) => Effect.succeed(text)).pipe(
+            Implementation.provide(
+              Layer.effectDiscard(Effect.addFinalizer(() => Effect.sync(own))),
+            ),
+          ),
+          Second.implement((text) => Effect.succeed(text)).pipe(
+            Implementation.provide(Layer.effectDiscard(Effect.fail(timeout))),
+          ),
+        ],
+        store,
+      }),
+      execution,
+    )
+    await expect(runtime.start()).rejects.toStrictEqual(timeout)
+    expect(own).toHaveBeenCalledOnce()
+    expect(released).toHaveBeenCalledOnce()
+  })
+
   it('fails when a handler outlives its cleanup, keeping the services it may still use', async () => {
     const { store, released, run } = shared()
     const withdrawn = vi.fn()

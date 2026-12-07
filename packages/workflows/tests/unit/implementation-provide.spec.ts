@@ -3,21 +3,24 @@ import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
+import * as Scope from 'effect/Scope'
 
 import type {
-  CleanupTimeout,
   DefinitionConflict,
   StorageError,
   Store,
 } from '../../src/index.ts'
 import {
   Activity,
+  CleanupTimeout,
   DynamicWorkflow,
   Implementation,
+  Instrumentation,
   StaticWorkflow,
   Task,
   Worker,
 } from '../../src/index.ts'
+import { idle } from '../support.ts'
 import { coordinate, deployment, execute, serve } from '../typed-support.ts'
 
 class Db extends Context.Service<Db, { readonly name: string }>()(
@@ -106,17 +109,34 @@ describe('Implementation.provide', () => {
     () => {
       const payments = database('payments')
       const reports = database('reports')
+      // A workflow as well: a coordinator advances it, and still runs none
+      // of its activities.
+      const Fixed = StaticWorkflow.make(
+        'provide.coordinated',
+        { ...io, pool: 'reports', activities: { name: Activity.make(io) } },
+        function* (w) {
+          return yield* w.name({ input: w.input })
+        },
+      )
       const served = {
+        workflows: [Fixed],
         tasks: [Charge, Report],
         implementations: [
           ChargeImplementation.pipe(Implementation.provide(payments.layer)),
           ReportImplementation.pipe(Implementation.provide(reports.layer)),
+          Fixed.implement({ name: which }).pipe(
+            Implementation.provide(reports.layer),
+          ),
         ],
       }
       const { provide } = deployment()
       return provide(
         Effect.gen(function* () {
-          yield* coordinate({ implementations: served.implementations })
+          yield* Fixed.start('x')
+          yield* coordinate({
+            workflows: served.workflows,
+            implementations: served.implementations,
+          })
           expect([payments.seen.built, reports.seen.built]).toEqual([0, 0])
 
           yield* execute({ ...served, pool: 'payments' })
@@ -241,6 +261,110 @@ describe('Implementation.provide', () => {
     )
   })
 
+  it.effect('leaves an attempt the scope and the span that are its own', () =>
+    Effect.gen(function* () {
+      const finalized: string[] = []
+      // Never closed: a finalizer added to it would never run.
+      const other = yield* Scope.make()
+      const Scoped = Task.make('provide.scoped', { ...io, pool: 'reports' })
+      const ScopedImplementation = Scoped.implement((text) =>
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => void finalized.push(text)),
+          )
+          return (yield* Effect.orDie(Effect.currentSpan)).name
+        }),
+      ).pipe(
+        Implementation.provide(
+          Layer.merge(
+            Layer.succeed(Scope.Scope, other),
+            Layer.span('the layer’s'),
+          ),
+        ),
+      )
+      const { provide } = deployment()
+      yield* provide(
+        Effect.gen(function* () {
+          const run = yield* Scoped.start('x')
+          yield* serve({
+            tasks: [Scoped],
+            implementations: [ScopedImplementation],
+          })
+          expect(yield* Scoped.wait(run.id)).toBe('the attempt’s')
+          expect(finalized).toEqual(['x'])
+        }),
+      ).pipe(
+        Effect.provideService(Instrumentation, {
+          handler: (_attempt, run) => Effect.withSpan(run, 'the attempt’s'),
+        }),
+      )
+    }),
+  )
+
+  it.effect('builds a layer that asks for the scope it is built in', () =>
+    Effect.gen(function* () {
+      const seen = { released: 0 }
+      const scoped = Layer.fromBuild(() =>
+        Effect.gen(function* () {
+          yield* Scope.addFinalizer(
+            yield* Effect.scope,
+            Effect.sync(() => void (seen.released += 1)),
+          )
+          return Context.make(Db, { name: 'scoped' })
+        }),
+      )
+      // Not the scope the worker is run in, which is never closed here.
+      const ambient = yield* Scope.make()
+      const { provide } = deployment()
+      yield* provide(
+        Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.forkScoped(
+              Worker.execution({
+                tasks: [Report],
+                implementations: [
+                  ReportImplementation.pipe(Implementation.provide(scoped)),
+                ],
+              }).pipe(Effect.provideService(Scope.Scope, ambient)),
+            )
+            yield* idle
+          }),
+        ),
+      )
+      expect(seen.released).toBe(1)
+    }),
+  )
+
+  it.effect(
+    'releases what it built when a later layer fails as a handler that outlived its cleanup would',
+    () => {
+      const first = database('first')
+      // What a worker fails with over a handler it could not stop, when its
+      // layers are kept. Here no handler ran.
+      const timeout = new CleanupTimeout({ timeoutMs: 1 })
+      const { provide } = deployment()
+      return provide(
+        Effect.gen(function* () {
+          const failed = yield* Effect.flip(
+            Worker.execution({
+              tasks: [Charge, Report],
+              implementations: [
+                ChargeImplementation.pipe(Implementation.provide(first.layer)),
+                ReportImplementation.pipe(
+                  Implementation.provide(
+                    Layer.effect(Db, Effect.fail(timeout)),
+                  ),
+                ),
+              ],
+            }),
+          )
+          expect(failed).toBe(timeout)
+          expect(first.seen).toEqual({ built: 1, released: 1 })
+        }),
+      )
+    },
+  )
+
   it('takes only what a contract’s `.implement` made', () => {
     // A copy made by hand, which a worker refuses, must not become one it
     // takes by being given a layer.
@@ -283,6 +407,12 @@ describe('Implementation.provide', () => {
     expectTypeOf(
       Worker.execution({ tasks, implementations, pool: 'payments' }),
     ).toEqualTypeOf<Worker<never, Store | Db>>()
+    // A pool that may be absent narrows nothing: without one the worker
+    // runs every pool's handlers.
+    const maybe: { readonly pool?: 'payments' } = {}
+    expectTypeOf(
+      Worker.execution({ tasks, implementations, ...maybe }),
+    ).toEqualTypeOf<Worker<'no region', Store | Db | Config>>()
     // A coordinator runs no handler: it requires and builds none of it.
     expectTypeOf(Worker.coordinator({ implementations })).toEqualTypeOf<
       Effect.Effect<never, DefinitionConflict | StorageError, Store>

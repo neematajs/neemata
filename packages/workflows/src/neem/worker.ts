@@ -136,6 +136,8 @@ export function defineWorkflowsWorker<
     main: (ready) =>
       Effect.suspend(() => {
         const { own, worker } = serve(definition, ctx.data)
+        // A start that failed ran no handler: whatever it built is released.
+        let started = false
         const store = definition.store(ctx)
         // A coordinator runs no handler.
         const services =
@@ -152,13 +154,19 @@ export function defineWorkflowsWorker<
               // what the handlers require: the worker's own is erased.
               Effect.provide(
                 Effect.flatMap(built(own, scope), (provided) =>
-                  Effect.andThen(ready(), worker(provided)),
+                  Effect.andThen(
+                    ready(),
+                    Effect.suspend(() => {
+                      started = true
+                      return worker(provided)
+                    }),
+                  ),
                 ) as Effect.Effect<never, unknown>,
                 context,
               ),
             ),
           (scope, exit) =>
-            abandoned(exit) ? Effect.void : Scope.close(scope, exit),
+            started && abandoned(exit) ? Effect.void : Scope.close(scope, exit),
         )
       }),
   }))
