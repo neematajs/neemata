@@ -241,6 +241,15 @@ describe('Implementation.provide', () => {
     )
   })
 
+  it('takes only what a contract’s `.implement` made', () => {
+    // A copy made by hand, which a worker refuses, must not become one it
+    // takes by being given a layer.
+    const copy = { ...ReportImplementation, programs: [] }
+    expect(() => Implementation.provide(copy, Layer.empty)).toThrow(
+      'Workflow implementations must be what a contract’s `.implement` returns',
+    )
+  })
+
   it('moves what a handler requires from the worker to the layer', () => {
     type Worker<E, R> = Effect.Effect<
       never,
