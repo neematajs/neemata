@@ -256,6 +256,35 @@ describe('declared failures', () => {
     )
   })
 
+  it.effect('fail a task whose failure cannot be serialized', () => {
+    const Odd = Task.make('errors.odd-task', {
+      revision: 'v1',
+      pool: 'default',
+      input: Schema.String,
+      output: Schema.String,
+    })
+    const failure = {
+      reason: 'odd',
+      get details(): string {
+        throw new Error('no details')
+      },
+    }
+    const { provide } = deployment()
+    return provide(
+      Effect.gen(function* () {
+        const run = yield* Odd.start('x')
+        yield* serve({
+          tasks: [Odd],
+          implementations: [Odd.implement(() => Effect.fail(failure))],
+        })
+        // Not left running: a failure that cannot be stored would have the
+        // command delivered again, forever.
+        const failed = yield* Effect.flip(Odd.wait(run.id))
+        expect((failed as RunFailed).error.message).toContain('odd')
+      }),
+    )
+  })
+
   it.effect('fail the run even when the failure cannot be serialized', () => {
     const Odd = DynamicWorkflow.make('errors.odd', {
       revision: 'v1',

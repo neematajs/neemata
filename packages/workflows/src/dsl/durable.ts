@@ -2,7 +2,6 @@ import * as Cause from 'effect/Cause'
 import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
-import * as Formatter from 'effect/Formatter'
 
 import type {
   CancellationPolicy,
@@ -40,8 +39,9 @@ import type { AnyTask, ErrorOf } from './task.ts'
 import type { AnyStaticWorkflow } from './workflow.ts'
 import * as Client from '../client.ts'
 import { OperationFailed } from '../errors.ts'
+import { storedFailure } from '../failure.ts'
 import { describe } from '../graph/revision.ts'
-import { errorLike, parseDurationMs, storedError } from '../model.ts'
+import { parseDurationMs, storedError } from '../model.ts'
 import { ENGINE, inputName } from '../plan/send.ts'
 import { assertKeys } from './activity.ts'
 import { boundary } from './codec.ts'
@@ -903,25 +903,8 @@ function replay(
       }
       const failure = Cause.squash(exit.cause)
       if (!Cause.isAsyncFiberError(failure)) {
-        // As a handler's failure is stored: a tagged error, or a value that
-        // is none, a declared failure let through say, is said whole.
-        // `formatJson` throws where a getter does, which would fail the pass.
-        const said = () => {
-          if (typeof failure === 'string') return failure
-          try {
-            return Formatter.formatJson(failure)
-          } catch {
-            return Formatter.format(failure)
-          }
-        }
-        if (!errorLike(failure)) {
-          return { _tag: 'Failed', error: { message: said() } }
-        }
-        const error = storedError(failure)
-        return {
-          _tag: 'Failed',
-          error: error.message === '' ? { ...error, message: said() } : error,
-        }
+        // Stored as a handler's failure is.
+        return { _tag: 'Failed', error: storedFailure(failure) }
       }
       // The replay is over, and the fiber left waiting would go on beside it.
       failure.fiber.interruptUnsafe()
