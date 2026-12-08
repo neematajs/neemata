@@ -129,17 +129,11 @@ async function connectViteHmr(
     const socket = new WebSocket(url, 'vite-hmr')
     const connected = await new Promise<boolean>((resolveAttempt) => {
       let settled = false
-      const finish = (
-        ok: boolean,
-        reason: string,
-        isTruncatedTimeout = false,
-      ) => {
+      const finish = (ok: boolean, reason: string) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        if (!isTruncatedTimeout || lastState === 'no attempt completed') {
-          lastState = reason
-        }
+        lastState = reason
         resolveAttempt(ok)
       }
       const timer = setTimeout(
@@ -147,7 +141,6 @@ async function connectViteHmr(
           finish(
             false,
             `timed out after ${attemptTimeout}ms (readyState=${socket.readyState})`,
-            attemptTimeout < 2_000,
           ),
         attemptTimeout,
       )
