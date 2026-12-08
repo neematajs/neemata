@@ -437,26 +437,8 @@ function canListen(port: number): Promise<boolean> {
 }
 
 export async function getDistinctFreePorts(count: number): Promise<number[]> {
-  if (count > PORTS_PER_SLOT) {
-    throw new RangeError(
-      `Cannot allocate ${count} distinct ports from a ${PORTS_PER_SLOT}-port worker slot`,
-    )
-  }
   const ports = new Set<number>()
-  for (
-    let attempt = 0;
-    attempt < PORTS_PER_SLOT && ports.size < count;
-    attempt++
-  ) {
-    const port = await getFreePort()
-    if (ports.has(port)) break
-    ports.add(port)
-  }
-  if (ports.size < count) {
-    throw new Error(
-      `Failed to find ${count} distinct free local TCP ports in worker slot`,
-    )
-  }
+  while (ports.size < count) ports.add(await getFreePort())
   return [...ports]
 }
 

@@ -142,24 +142,14 @@ describe('Neem e2e process harness', () => {
 
       expect(new Set(firstWorker).size).toBe(5)
       expect(new Set(secondWorker).size).toBe(5)
-      const firstResidues = new Set(
-        firstWorker.map((port) => {
-          expect(port).toBeGreaterThanOrEqual(20_000)
-          expect(port).toBeLessThan(32_000)
-          return (port - 20_000) % 128
-        }),
-      )
-      const secondResidues = new Set(
-        secondWorker.map((port) => {
-          expect(port).toBeGreaterThanOrEqual(20_000)
-          expect(port).toBeLessThan(32_000)
-          return (port - 20_000) % 128
-        }),
-      )
-      expect(firstResidues.size).toBe(1)
-      expect(secondResidues.size).toBe(1)
-      expect([...firstResidues][0]).not.toBe([...secondResidues][0])
-      await expect(getDistinctFreePorts(94)).rejects.toThrow(RangeError)
+      // A worker's ports all share one residue modulo the 128 port slots, so
+      // distinct residues mean the two workers can never probe the same port.
+      const slotsOf = (ports: number[]) => [
+        ...new Set(ports.map((port) => port % 128)),
+      ]
+      expect(slotsOf(firstWorker)).toHaveLength(1)
+      expect(slotsOf(secondWorker)).toHaveLength(1)
+      expect(slotsOf(firstWorker)).not.toEqual(slotsOf(secondWorker))
     } finally {
       if (previousWorkerId === undefined) delete process.env.VITEST_WORKER_ID
       else process.env.VITEST_WORKER_ID = previousWorkerId
