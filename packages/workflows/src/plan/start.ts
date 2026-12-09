@@ -46,7 +46,10 @@ export type Started = {
 
 export type StartError = DefinitionConflict | IdempotencyConflict | RunConflict
 
-function resolveUnique(unique: StartInput['unique']): RunUnique | undefined {
+/** A unique constraint with what it leaves unsaid filled in. */
+export function resolveUnique(
+  unique: StartInput['unique'],
+): RunUnique | undefined {
   if (!unique) return undefined
   const { key, scope = 'active', behavior = 'reject' } = unique
   return { key, scope, behavior }
@@ -126,14 +129,79 @@ export function createRoot(
   return run
 }
 
+/** What a start is of, its revision absent on the unversioned lane. */
+type Target = {
+  readonly kind: RunKind
+  readonly name: string
+  readonly revision: string | undefined
+}
+
+const sameRunnable = (run: StoredRun, { kind, name, revision }: Target) =>
+  run.kind === kind && run.name === name && run.revision === revision
+
+/**
+ * The run that holds a unique key, if any. An `active` key is released in
+ * the commit that ends its run, so a key that is held is held by a run that
+ * counts.
+ */
+export function uniqueHolder(
+  draft: Draft,
+  unique: RunUnique,
+): StoredRun | undefined {
+  const holderId = draft.holder(uniqueKey(unique))
+  return holderId === undefined ? undefined : draft.head(holderId)
+}
+
+/**
+ * How a start of `route` is answered when its unique key is held: with the
+ * holder when it joins it, else with the conflict. `undefined` when the key
+ * is free.
+ */
+export function answerHeld(
+  draft: Draft,
+  unique: RunUnique,
+  route: Target,
+): Started | Refused<RunConflict> | undefined {
+  const holder = uniqueHolder(draft, unique)
+  if (!holder) return undefined
+  const joining = unique.behavior === 'join'
+  // Two unversioned runs join whatever they are. Once either side is
+  // pinned, joining must hand the caller a run of the contract it
+  // asked for, never one that merely shares the key.
+  const unpinned = holder.revision === undefined && route.revision === undefined
+  if (joining && (unpinned || sameRunnable(holder, route))) {
+    return { run: holder, created: false }
+  }
+  const { id: runId, status } = holder
+  const { key, scope } = unique
+  return new Refused(
+    new RunConflict({
+      runId,
+      status,
+      key,
+      scope,
+      ...(joining
+        ? {
+            holder: {
+              kind: holder.kind,
+              name: holder.name,
+              ...(holder.revision === undefined
+                ? {}
+                : { revision: holder.revision }),
+            },
+          }
+        : {}),
+    }),
+  )
+}
+
 export function planStart(input: StartInput): Plan<Started, StartError> {
   const { kind = 'workflow', name, revision, definition } = input
   const unique = resolveUnique(input.unique)
   const headers =
     input.headers === undefined ? undefined : storedHeaders(input.headers)
   const records = definition?.records ?? []
-  const sameRunnable = (run: StoredRun) =>
-    run.kind === kind && run.name === name && run.revision === revision
+  const target = { kind, name, revision }
 
   return planning<Started, StartError>((draft) => {
     // A definition changed under a saved revision starts nothing, not even
@@ -150,7 +218,7 @@ export function planStart(input: StartInput): Plan<Started, StartError> {
         // The key names one request: the same request again is answered with
         // its run, anything else under the key is a caller's mistake.
         const replay =
-          sameRunnable(holder) &&
+          sameRunnable(holder, target) &&
           canonical(holder.input) === canonical(input.input)
         return replay
           ? { run: holder, created: false }
@@ -158,43 +226,9 @@ export function planStart(input: StartInput): Plan<Started, StartError> {
       }
     }
 
-    const uniqueness = unique && uniqueKey(unique)
-    if (unique && uniqueness !== undefined) {
-      const holderId = draft.holder(uniqueness)
-      // An `active` key is released in the commit that ends its run, so a
-      // key that is held is held by a run that counts.
-      const holder = holderId === undefined ? undefined : draft.head(holderId)
-      if (holder) {
-        const joining = unique.behavior === 'join'
-        // Two unversioned runs join whatever they are. Once either side is
-        // pinned, joining must hand the caller a run of the contract it
-        // asked for, never one that merely shares the key.
-        const unpinned = holder.revision === undefined && revision === undefined
-        if (joining && (unpinned || sameRunnable(holder))) {
-          return { run: holder, created: false }
-        }
-        const { id: runId, status } = holder
-        const { key, scope } = unique
-        return new Refused(
-          new RunConflict({
-            runId,
-            status,
-            key,
-            scope,
-            ...(joining
-              ? {
-                  holder: {
-                    kind: holder.kind,
-                    name: holder.name,
-                    ...(holder.revision === undefined
-                      ? {}
-                      : { revision: holder.revision }),
-                  },
-                }
-              : {}),
-          }),
-        )
-      }
+    if (unique) {
+      const held = answerHeld(draft, unique, target)
+      if (held) return held
     }
 
     save(draft, records)

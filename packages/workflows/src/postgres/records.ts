@@ -298,6 +298,11 @@ export const schedules = table<StoredSchedule>('workflow_schedules', ['name'], {
   presentation: ['graph_presentation', 'json'],
   input: ['input', 'json'],
   tags: ['tags', 'json'],
+  unique: {
+    key: ['unique_key', 'json'],
+    scope: ['unique_scope', 'text'],
+    behavior: ['unique_behavior', 'text'],
+  },
   cron: ['cron', 'text'],
   timeZone: ['time_zone', 'text'],
   everyMs: ['every_ms', 'bigint'],

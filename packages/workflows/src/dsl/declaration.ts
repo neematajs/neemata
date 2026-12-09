@@ -3,6 +3,7 @@ import type * as Effect from 'effect/Effect'
 import type {
   DurationString,
   Route,
+  RunUnique,
   RunUniqueBehavior,
   RunUniqueScope,
   StoredRun,
@@ -23,6 +24,21 @@ export type UniqueBuilder<Input> =
       readonly scope?: RunUniqueScope
       readonly behavior?: RunUniqueBehavior
     }
+
+/** The unique key a builder makes of an input, with what it says of it. */
+export function buildUnique<Input>(
+  builder: UniqueBuilder<Input> | undefined,
+  input: Input,
+): (Pick<RunUnique, 'key'> & Partial<RunUnique>) | undefined {
+  if (builder === undefined) return undefined
+  if (typeof builder === 'function') return { key: builder(input) }
+  const { key, scope, behavior } = builder
+  return {
+    key: key(input),
+    ...(scope === undefined ? {} : { scope }),
+    ...(behavior === undefined ? {} : { behavior }),
+  }
+}
 
 /** What a contract says about every run started from it, from its input. */
 export type StartOptions<Input> = {

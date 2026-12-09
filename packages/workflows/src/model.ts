@@ -292,6 +292,11 @@ export type StoredSchedule = {
   readonly presentation?: unknown
   readonly input: unknown
   readonly tags: Readonly<Record<string, string>>
+  /**
+   * The unique key the runnable builds from the schedule's input, which each
+   * of its runs holds. A slot that finds it held starts nothing.
+   */
+  readonly unique?: RunUnique
   /** One of `cron` and `everyMs` is set. */
   readonly cron?: string
   /**

@@ -8,11 +8,11 @@ import { ACTIVE, PENDING } from './records.ts'
 /**
  * The schema generation this adapter reads and writes. Generations 1 to 4
  * are those of the Promise engine (`@nmtjs/workflows` up to 0.18.0-alpha.4,
- * which installs 4); 6 is reached from 4 by `MIGRATION_FROM_4`, 8 from 6 by
- * `MIGRATION_FROM_6`, and 8 from 7 by `MIGRATION_FROM_7`. No release
- * installed a generation 5.
+ * which installs 4); 9 is reached from 4 by `MIGRATION_FROM_4`, from 6 by
+ * `MIGRATION_FROM_6`, from 7 by `MIGRATION_FROM_7` and from 8 by
+ * `MIGRATION_FROM_8`. No release installed a generation 5.
  */
-export const SCHEMA_VERSION = 8
+export const SCHEMA_VERSION = 9
 
 const TERMINAL = STATUSES.terminal.map((status) => `'${status}'`).join(', ')
 
@@ -37,7 +37,7 @@ const CHILD_INDEXES = [
 ]
 
 /**
- * Generation 7 on a database that has no workflow tables. For tests and
+ * Generation 9 on a database that has no workflow tables. For tests and
  * local development: applications own their production migrations. Table
  * names are unqualified, so `search_path` chooses the schema.
  */
@@ -246,7 +246,10 @@ export const INSTALL: readonly string[] = [
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
     time_zone text,
-    version integer NOT NULL
+    version integer NOT NULL,
+    unique_key jsonb,
+    unique_scope text,
+    unique_behavior text
   )`,
   // The schedules a scheduler finds due.
   `CREATE INDEX workflow_schedules_due_idx ON workflow_schedules (next_run_at)
@@ -506,20 +509,45 @@ const TO_8: readonly string[] = [
   `ALTER TABLE workflow_runs ADD COLUMN headers jsonb`,
 ]
 
+/**
+ * Generation 8 to 9: the unique key a schedule's runs hold. Adds only:
+ * generation 8 schedules read as schedules of runnables without one, until
+ * a reconcile stores what their declarations build.
+ */
+const TO_9: readonly string[] = [
+  `ALTER TABLE workflow_schedules
+    ADD COLUMN unique_key jsonb,
+    ADD COLUMN unique_scope text,
+    ADD COLUMN unique_behavior text`,
+]
+
 const VERSIONED = `UPDATE workflow_schema_version SET version = ${SCHEMA_VERSION} WHERE id = 1`
 
 /**
- * Generation 7 to 8, in place, one statement per entry; run them in one
+ * Generation 8 to 9, in place, one statement per entry; run them in one
  * transaction. It adds and never rewrites, so it takes no time that grows
  * with the history.
  */
-export const MIGRATION_FROM_7: readonly string[] = [...TO_8, VERSIONED]
+export const MIGRATION_FROM_8: readonly string[] = [...TO_9, VERSIONED]
+
+/** The migration from 8 as one script. */
+export const MIGRATION_FROM_8_SQL = `BEGIN;\n\n${MIGRATION_FROM_8.join(';\n\n')};\n\nCOMMIT;\n`
+
+/**
+ * Generation 7 to 9, in place, one statement per entry; run them in one
+ * transaction. It adds and never rewrites, so it takes no time that grows
+ * with the history.
+ */
+export const MIGRATION_FROM_7: readonly string[] = [
+  ...TO_8,
+  ...MIGRATION_FROM_8,
+]
 
 /** The migration from 7 as one script. */
 export const MIGRATION_FROM_7_SQL = `BEGIN;\n\n${MIGRATION_FROM_7.join(';\n\n')};\n\nCOMMIT;\n`
 
 /**
- * Generation 6 to 8, in place, one statement per entry; run them in one
+ * Generation 6 to 9, in place, one statement per entry; run them in one
  * transaction. It adds and never rewrites, so it takes no time that grows
  * with the history.
  */
@@ -532,7 +560,7 @@ export const MIGRATION_FROM_6: readonly string[] = [
 export const MIGRATION_FROM_6_SQL = `BEGIN;\n\n${MIGRATION_FROM_6.join(';\n\n')};\n\nCOMMIT;\n`
 
 /**
- * Generation 4 to 8, in place, one statement per entry; run them in one
+ * Generation 4 to 9, in place, one statement per entry; run them in one
  * transaction. See `README.md` beside this file for what it requires, and
  * for the identity keys it refuses to carry over.
  */
@@ -558,11 +586,14 @@ const apply = (statements: readonly string[]) =>
 
 export const install = apply(INSTALL)
 
-/** Generation 6 to 8, in one transaction. */
+/** Generation 6 to 9, in one transaction. */
 export const migrateFrom6 = apply(MIGRATION_FROM_6)
 
-/** Generation 7 to 8, in one transaction. */
+/** Generation 7 to 9, in one transaction. */
 export const migrateFrom7 = apply(MIGRATION_FROM_7)
+
+/** Generation 8 to 9, in one transaction. */
+export const migrateFrom8 = apply(MIGRATION_FROM_8)
 
 const KEY_BATCH = 1_000
 
@@ -640,7 +671,7 @@ export const COLUMNS: Readonly<Record<string, string>> = {
   workflow_commands:
     'id uuid, kind text, run_id uuid, revision text?, payload jsonb, run_at timestamptz, lease_token text?, lease_expires_at timestamptz?, delivery_count int4, last_error jsonb?, dead_at timestamptz?, created_at timestamptz, name text, dedupe text, seq int8',
   workflow_schedules:
-    'name text, runnable_kind workflow_run_kind, runnable_name text, execution_revision text?, graph_hash text?, graph_presentation jsonb?, input jsonb?, tags jsonb, cron text?, time_zone text?, every_ms int8?, enabled bool, next_run_at timestamptz, last_slot_at timestamptz?, version int4, created_at timestamptz, updated_at timestamptz',
+    'name text, runnable_kind workflow_run_kind, runnable_name text, execution_revision text?, graph_hash text?, graph_presentation jsonb?, input jsonb?, tags jsonb, cron text?, time_zone text?, every_ms int8?, enabled bool, next_run_at timestamptz, last_slot_at timestamptz?, version int4, created_at timestamptz, updated_at timestamptz, unique_key jsonb?, unique_scope text?, unique_behavior text?',
 }
 
 /** The indexes the adapter's statements are written for. */

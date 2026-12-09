@@ -9,11 +9,15 @@ import type {
   DecodedRun,
   InputOf,
   OutputOf,
-  UniqueBuilder,
 } from './dsl/declaration.ts'
 import type { AnyDynamicWorkflow } from './dsl/durable.ts'
 import type { ErrorOf } from './dsl/task.ts'
-import type { InputRefused, StorageError, UnknownSchedule } from './errors.ts'
+import type {
+  InputRefused,
+  RunConflict,
+  StorageError,
+  UnknownSchedule,
+} from './errors.ts'
 import type { RevisionManifest, RunnableRevision } from './graph/revision.ts'
 import type {
   DefinitionStructure,
@@ -39,7 +43,12 @@ import type { HeldKey, Receipt } from './plan/send.ts'
 import type { StartError, StartInput } from './plan/start.ts'
 import type { DeadCommand, ListedRun, RunFilter } from './store.ts'
 import type { PruneParams } from './worker/maintenance.ts'
-import { contractLabel, decodeRun, isRunOf } from './dsl/declaration.ts'
+import {
+  buildUnique,
+  contractLabel,
+  decodeRun,
+  isRunOf,
+} from './dsl/declaration.ts'
 import * as Engine from './engine.ts'
 import {
   DefinitionConflict,
@@ -93,20 +102,6 @@ const claimless = <A, E, R>(effect: Effect.Effect<A, E | StaleClaim, R>) =>
     (error) => Effect.die(error),
   ) as Effect.Effect<A, Exclude<E, StaleClaim>, R>
 
-function unique<Input>(
-  builder: UniqueBuilder<Input> | undefined,
-  input: Input,
-): StartInput['unique'] {
-  if (builder === undefined) return undefined
-  if (typeof builder === 'function') return { key: builder(input) }
-  const { key, scope, behavior } = builder
-  return {
-    key: key(input),
-    ...(scope === undefined ? {} : { scope }),
-    ...(behavior === undefined ? {} : { behavior }),
-  }
-}
-
 /**
  * Starts a run of a declared task or workflow, or answers with the run its
  * keys name. It is one commit: the run, what starts it and the definitions it
@@ -129,7 +124,7 @@ export const start = <D extends Declaration>(
     const tags = options.tags ?? declaration.tags?.(input)
     const idempotencyKey =
       options.idempotencyKey ?? declaration.idempotency?.(input)
-    const constraint = options.unique ?? unique(declaration.unique, input)
+    const constraint = options.unique ?? buildUnique(declaration.unique, input)
     const { startAt } = options
     const encoded = declaration.input.encode(input)
     const route = {
@@ -1313,12 +1308,17 @@ export const schedules = {
     }),
   /**
    * Starts a run of a schedule now, as one of its slots would, whether or
-   * not it is enabled. The schedule's slots are left as they are.
+   * not it is enabled. The schedule's slots are left as they are. A unique
+   * key that is held is answered as `start` answers it: with the run it
+   * joins, or with `RunConflict`.
    */
   trigger: (
     name: string,
-  ): Effect.Effect<StoredRun, UnknownSchedule | StorageError, Store> =>
-    claimless(Engine.trigger(name)),
+  ): Effect.Effect<
+    StoredRun,
+    UnknownSchedule | RunConflict | StorageError,
+    Store
+  > => claimless(Engine.trigger(name)),
   /**
    * Turns a schedule on or off, until a reconcile says otherwise. Turned on
    * again, it fires from its next slot: what it missed is not made up for.

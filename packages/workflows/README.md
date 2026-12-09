@@ -194,9 +194,10 @@ const ChargeImplementation = Charge.implement((order, attempt) =>
 A task's name is its route and may not contain `#`, which names the tasks
 of a dynamic workflow's activities. Workflows take the same options but
 `retry`; a workflow's `timeout` limits the whole run, not an attempt.
-`idempotency` and `unique` apply when a run is started by a client or a
-schedule; see [Starting a run](#starting-a-run). `tags` apply to every run:
-one a step or an operation starts is tagged by its target's contract.
+`idempotency` applies when a run is started by a client, `unique` when it is
+started by a client or a schedule; see [Starting a run](#starting-a-run) and
+[Schedules](#schedules). `tags` apply to every run: one a step or an
+operation starts is tagged by its target's contract.
 
 ### Activities
 
@@ -1400,13 +1401,25 @@ those that are due. A slot is fired once however many coordinators find it
 due. Slots missed while nothing ran, or while a schedule was off, are skipped
 and not made up for.
 
+Each slot's run holds a key of the slot's own, so a slot starts one run; the
+runnable's `idempotency` key is not used, as it would name every slot's run
+alike. The runnable's `unique` key, built from the schedule's input when it is
+reconciled, is held by each of the schedule's runs. A slot that finds it held,
+by an earlier slot's run or any other, starts nothing and passes, whatever the
+key's `behavior`: a slot has no caller to hand the holder to or to refuse.
+So a runnable with an `active` key runs one slot at a time, and the slots that
+come while it runs are skipped; with an `all` key, a schedule starts one run
+ever.
+
 | Call                                    | Does                                                                       |
 | --------------------------------------- | -------------------------------------------------------------------------- |
 | `Client.schedules.list()`               | every stored schedule, by name, with `nextRunAt` and `lastSlotAt`          |
 | `Client.schedules.trigger(name)`        | starts a run now, beside the slots, whether or not the schedule is enabled |
 | `Client.schedules.setEnabled(name, on)` | turns it on or off until the next reconcile says otherwise                 |
 
-`trigger` and `setEnabled` fail with `UnknownSchedule`.
+`trigger` and `setEnabled` fail with `UnknownSchedule`. A trigger holds the
+unique key as a slot does, but has a caller: a key that is held is answered
+as a start's is, with the run it joins or with `RunConflict`.
 
 ## Workers
 
@@ -2022,9 +2035,9 @@ The schema is the application's to migrate.
 tests, and `Postgres.verify` dies at startup unless the installed schema is
 the one the adapter needs. Engine calls take part in the caller's
 transaction, as [shown above](#starting-a-run). This release's schema is
-generation 8: a database at 7 moves to it with `Postgres.migrateFrom7`, and
-one at 6 with `Postgres.migrateFrom6`, which only add, once the older
-release's workers are stopped.
+generation 9: a database at 8 moves to it with `Postgres.migrateFrom8`, one
+at 7 with `Postgres.migrateFrom7`, and one at 6 with `Postgres.migrateFrom6`,
+which only add, once the older release's workers are stopped.
 
 Options (`maxDeliveries`, `channel`, `answerTimeoutMs`), how commits are
 guarded, the tables and the migration:

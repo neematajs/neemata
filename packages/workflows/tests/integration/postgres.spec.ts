@@ -294,7 +294,7 @@ describe('the schema', slow, () => {
       expect(
         yield* failure('UPDATE workflow_schema_version SET version = 5'),
       ).toContain(
-        'Unsupported workflow schema generation [5], expected [8]: apply the schema upgrades',
+        'Unsupported workflow schema generation [5], expected [9]: apply the schema upgrades',
       )
       expect(yield* failure('DELETE FROM workflow_schema_version')).toContain(
         'Missing workflow schema version',
@@ -366,6 +366,34 @@ describe('the schema', slow, () => {
       const store = yield* Postgres.make()
       const loaded = yield* store.load(RUN)
       expect(loaded?.run.headers).toBeUndefined()
+    }).pipe(Effect.provide(database)),
+  )
+
+  it.live('migrating generation 8 gives the schema an install gives', () =>
+    Effect.gen(function* () {
+      const expected = yield* installed
+      yield* generation4
+      yield* apply(scheduled)
+      // Generation 8 as the release before this one installed it.
+      const to8 = Postgres.MIGRATION_FROM_4.slice(
+        0,
+        -Postgres.MIGRATION_FROM_8.length,
+      )
+      const { pglite } = yield* PgliteClient.PgliteClient
+      yield* Effect.promise(() =>
+        pglite.exec(
+          `BEGIN; ${to8.join(';\n')}; UPDATE workflow_schema_version SET version = 8; COMMIT;`,
+        ),
+      )
+      yield* Postgres.migrateFrom8
+      yield* Postgres.verify
+      expect(yield* catalog).toEqual(expected)
+
+      // What generation 8 stored reads as schedules without a unique key.
+      const store = yield* Postgres.make()
+      const { items } = yield* store.schedules({ limit: 10 })
+      expect(items).toHaveLength(1)
+      expect(items[0]).not.toHaveProperty('unique')
     }).pipe(Effect.provide(database)),
   )
 
