@@ -379,6 +379,9 @@ export function createSchema(options: CreateSchemaOptions = {}) {
       version: integer('version').notNull(),
       createdAt: at('created_at').notNull(),
       updatedAt: at('updated_at').notNull(),
+      uniqueKey: jsonb('unique_key'),
+      uniqueScope: text('unique_scope'),
+      uniqueBehavior: text('unique_behavior'),
     },
     (t) => [
       index('workflow_schedules_due_idx')

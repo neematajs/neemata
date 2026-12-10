@@ -3249,6 +3249,7 @@ export function storeContract<R>(
       presentation: { title: 'Nightly' },
       input: { n: null },
       tags: { tenant: 'a' },
+      unique: { key: ['nightly', { n: 1 }], scope: 'active', behavior: 'join' },
       cron: '0 3 * * *',
       timeZone: 'Europe/Paris',
       enabled: true,
@@ -3314,7 +3315,7 @@ export function storeContract<R>(
         expect(yield* names(store)).toEqual(['nightly', 'often'])
 
         // Written whole: a field the next version leaves out is gone.
-        const { timeZone: _, ...rest } = cron!
+        const { timeZone: _, unique: __, ...rest } = cron!
         const next = { ...rest, enabled: false, version: 2 }
         yield* store.transact({ schedules: ['nightly'] }, () =>
           commit({ schedules: [next] }, undefined),

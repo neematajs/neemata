@@ -3,6 +3,8 @@ import type { ScheduleEntry } from '../plan/schedule.ts'
 import type { AnyContract, InputOf } from './declaration.ts'
 import { parseDurationMs } from '../model.ts'
 import { parseCron } from '../plan/schedule.ts'
+import { resolveUnique } from '../plan/start.ts'
+import { buildUnique } from './declaration.ts'
 
 type Runnable = AnyContract
 
@@ -113,6 +115,9 @@ export function scheduleEntry(declared: AnySchedule): ScheduleEntry {
   const { kind, revision, definition } = runnable as Runnable
   const timeZone =
     declared.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+  // Built here, from the input every slot shares, and stored: every
+  // scheduler, and a trigger, holds runs to the key the declaration made.
+  const unique = resolveUnique(buildUnique(runnable.unique, input))
 
   return {
     name,
@@ -124,6 +129,7 @@ export function scheduleEntry(declared: AnySchedule): ScheduleEntry {
     definition,
     input: stored,
     tags: declared.tags ?? runnable.tags?.(input) ?? {},
+    ...(unique === undefined ? {} : { unique }),
     ...(cron === undefined
       ? { everyMs: parseDurationMs(every)! }
       : { cron, timeZone }),

@@ -1,6 +1,6 @@
 import { CronExpressionParser } from 'cron-parser'
 
-import type { DefinitionConflict, Runnable } from '../errors.ts'
+import type { DefinitionConflict, RunConflict, Runnable } from '../errors.ts'
 import type { StoredRun, StoredSchedule, Timestamp } from '../model.ts'
 import type { Described } from '../program.ts'
 import type { Plan } from '../store.ts'
@@ -9,14 +9,14 @@ import { UnknownSchedule } from '../errors.ts'
 import { conflicting, save } from './definitions.ts'
 import { planning, Refused } from './draft.ts'
 import { canonical, idempotencyKey } from './keys.ts'
-import { createRoot } from './start.ts'
+import { answerHeld, createRoot, uniqueHolder } from './start.ts'
 
 /** When a schedule fires: by a cron expression, or at a fixed interval. */
 export type Cadence = Pick<StoredSchedule, 'cron' | 'timeZone' | 'everyMs'>
 
 /** A schedule as declared, with stored values: what a reconcile is given. */
 export type ScheduleEntry = Cadence &
-  Pick<StoredSchedule, 'name' | 'input' | 'tags' | 'enabled'> & {
+  Pick<StoredSchedule, 'name' | 'input' | 'tags' | 'unique' | 'enabled'> & {
     readonly runnable: Runnable
     /**
      * The description of the program the schedule starts runs of. Its records
@@ -80,13 +80,15 @@ function startRun(
   schedule: StoredSchedule,
   idempotencyKey?: readonly unknown[],
 ): StoredRun {
-  const { name, runnable, graphHash, presentation, input, tags } = schedule
+  const { name, runnable, graphHash, presentation, input, tags, unique } =
+    schedule
   return createRoot(draft, {
     ...runnable,
     ...(graphHash === undefined ? {} : { graphHash }),
     ...(presentation === undefined ? {} : { presentation }),
     input,
     tags: { ...tags, schedule: name },
+    ...(unique === undefined ? {} : { unique }),
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
   })
 }
@@ -189,8 +191,12 @@ export function planReconcile(
 }
 
 export type Fired = {
+  /** The slot's run, or the run whose unique key kept the slot from one. */
   readonly run: StoredRun
-  /** False when the slot's run existed already and was adopted. */
+  /**
+   * False when nothing was started: the slot's run existed already and was
+   * adopted, or another run held the schedule's unique key.
+   */
   readonly created: boolean
 }
 
@@ -202,6 +208,12 @@ export type Fired = {
  * A run that holds the slot's key already is the slot's run: one a scheduler
  * of the engine before this one created without recording the slot. It is
  * adopted, whatever the schedule has become since, and nothing is started.
+ *
+ * A slot whose unique key a run holds, an earlier slot's or any other, starts
+ * nothing either, whatever the key's behavior: a slot has no caller to hand
+ * the holder to or refuse, so `join` and `reject` alike leave the work to the
+ * holder, and the slot passes. With an `all` key, held for good by the first
+ * run, every later slot passes.
  *
  * `undefined` when the schedule has nothing due: it is disabled or gone, or
  * another scheduler fired the slot.
@@ -215,24 +227,39 @@ export function planFire(name: string): Plan<Fired | undefined> {
     const key = slotKey(name, slot)
     const holderId = draft.holder(idempotencyKey(key))
     const adopted = holderId === undefined ? undefined : draft.head(holderId)
-    const run = adopted ?? startRun(draft, schedule, key)
+    const { unique } = schedule
+    const existing =
+      adopted ??
+      (unique === undefined ? undefined : uniqueHolder(draft, unique))
+    const run = existing ?? startRun(draft, schedule, key)
     draft.updateSchedule(schedule, {
       lastSlotAt: slot,
       nextRunAt: slotAfter(schedule, draft.now, slot),
     })
-    return { run, created: !adopted }
+    return { run, created: !existing }
   })
 }
 
 /**
  * Starts a run of a schedule now, whether or not it is enabled. A run of its
- * own, beside the slots: it holds no key, as nothing is to answer for it
- * twice, and the schedule itself is left as it is.
+ * own, beside the slots: it holds no slot's key, as nothing is to answer for
+ * it twice, and the schedule itself is left as it is.
+ *
+ * It holds the schedule's unique key, as a slot's run does. Unlike a slot, a
+ * trigger has a caller: a key that is held is answered as a client's start
+ * is, with the holder it joins or with `RunConflict`.
  */
-export function planTrigger(name: string): Plan<StoredRun, UnknownSchedule> {
-  return planning<StoredRun, UnknownSchedule>((draft) => {
+export function planTrigger(
+  name: string,
+): Plan<StoredRun, UnknownSchedule | RunConflict> {
+  return planning<StoredRun, UnknownSchedule | RunConflict>((draft) => {
     const schedule = draft.schedule(name)
     if (!schedule) return new Refused(new UnknownSchedule({ name }))
+    const { unique, runnable } = schedule
+    const held =
+      unique &&
+      answerHeld(draft, unique, { ...runnable, revision: runnable.revision })
+    if (held) return held instanceof Refused ? held : held.run
     return startRun(draft, schedule)
   })
 }

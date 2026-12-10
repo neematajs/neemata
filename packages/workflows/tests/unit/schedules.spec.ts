@@ -6,7 +6,9 @@ import * as Schema from 'effect/Schema'
 import * as TestClock from 'effect/testing/TestClock'
 
 import type { AnySchedule, InMemory } from '../../src/index.ts'
+import type { RunUnique } from '../../src/model.ts'
 import { scheduleEntry } from '../../src/dsl/schedule.ts'
+import * as Engine from '../../src/engine.ts'
 import { reconcile as reconcileEntries } from '../../src/engine.ts'
 import {
   Activity,
@@ -761,6 +763,159 @@ describe('firing', () => {
       )
     },
   )
+})
+
+describe('a schedule of a runnable with a unique key', () => {
+  const sweep = (
+    unique: Partial<Pick<RunUnique, 'scope' | 'behavior'>> = {},
+    revision?: string,
+  ) =>
+    Task.make('sweep', {
+      ...io,
+      ...(revision === undefined ? {} : { revision }),
+      unique: { key: ({ scenario }) => ['sweep', scenario], ...unique },
+    })
+  /** Every 10 s from now; a task's runs stay queued until something ends them. */
+  const sweeping = (runnable: ReturnType<typeof sweep>) =>
+    every('s', { runnable, immediately: true })
+
+  it.effect('stores the key its runnable builds from the input', () => {
+    const { provide } = setup()
+    return provide(
+      Effect.gen(function* () {
+        yield* reconcile([sweeping(sweep({ behavior: 'join' }))])
+        expect((yield* named('s')).unique).toEqual({
+          key: ['sweep', 's'],
+          scope: 'active',
+          behavior: 'join',
+        })
+        // A declaration that drops the key drops it from the schedule.
+        yield* reconcile([every('s', { runnable: Sweep })])
+        expect(yield* named('s')).not.toHaveProperty('unique')
+      }),
+    )
+  })
+
+  for (const behavior of ['join', 'reject'] as const) {
+    it.effect(
+      `starts nothing for a slot while a run holds the key (${behavior})`,
+      () => {
+        const { provide } = setup()
+        return provide(
+          Effect.gen(function* () {
+            yield* reconcile([sweeping(sweep({ behavior }))])
+            expect(yield* Worker.fireSchedules()).toEqual({ fired: 1 })
+            const [first] = yield* runsOf('s')
+            expect(first).toMatchObject({
+              status: 'queued',
+              idempotencyKey: ['$schedule', 's', START],
+              unique: { key: ['sweep', 's'], scope: 'active', behavior },
+            })
+
+            // The next slot comes while the first run is still under way:
+            // it passes, and the schedule moves on.
+            yield* TestClock.adjust(10_000)
+            expect(yield* Engine.fire('s')).toEqual({
+              run: first,
+              created: false,
+            })
+            expect((yield* runsOf('s')).map(({ id }) => id)).toEqual([
+              first!.id,
+            ])
+            expect(yield* named('s')).toMatchObject({
+              lastSlotAt: START + 10_000,
+              nextRunAt: START + 20_000,
+            })
+
+            // Once the run ends, the next slot starts a run of its own.
+            yield* Client.cancel(first!.id)
+            yield* TestClock.adjust(10_000)
+            expect(yield* Worker.fireSchedules()).toEqual({ fired: 1 })
+            const [second] = yield* runsOf('s')
+            expect(second).toMatchObject({
+              status: 'queued',
+              idempotencyKey: ['$schedule', 's', START + 20_000],
+            })
+            expect(second!.id).not.toBe(first!.id)
+          }),
+        )
+      },
+    )
+  }
+
+  it.effect('passes a slot whose key a run of another revision holds', () => {
+    const { provide } = setup()
+    return provide(
+      Effect.gen(function* () {
+        // A run of the key started by a client, of an older revision, as a
+        // join of the client's own would refuse to answer for.
+        const { run } = yield* start({
+          kind: 'task',
+          name: 'sweep',
+          revision: 'v1',
+          input: { scenario: 's' },
+          unique: { key: ['sweep', 's'] },
+        })
+        yield* reconcile([sweeping(sweep({ behavior: 'join' }, 'v2'))])
+        expect(yield* Worker.fireSchedules()).toEqual({ fired: 1 })
+        expect(yield* runsOf('s')).toEqual([])
+        expect((yield* Client.list()).runs.map(({ id }) => id)).toEqual([
+          run.id,
+        ])
+      }),
+    )
+  })
+
+  it.effect('starts one run ever when the key is held for good', () => {
+    const { provide } = setup()
+    return provide(
+      Effect.gen(function* () {
+        yield* reconcile([sweeping(sweep({ scope: 'all' }))])
+        yield* Worker.fireSchedules()
+        const [first] = yield* runsOf('s')
+        yield* Client.cancel(first!.id)
+        // Ended, the run still holds an `all` key: every later slot passes.
+        yield* TestClock.adjust(10_000)
+        expect(yield* Worker.fireSchedules()).toEqual({ fired: 1 })
+        expect((yield* runsOf('s')).map(({ id }) => id)).toEqual([first!.id])
+      }),
+    )
+  })
+
+  it.effect('answers a trigger as a start of the key is answered', () => {
+    const { provide } = setup()
+    return provide(
+      Effect.gen(function* () {
+        yield* reconcile([
+          every('joins', {
+            runnable: sweep({ behavior: 'join' }),
+            input: { scenario: 'j' },
+            enabled: false,
+          }),
+          every('rejects', {
+            runnable: sweep({ behavior: 'reject' }),
+            input: { scenario: 'r' },
+            enabled: false,
+          }),
+        ])
+        const joined = yield* Client.schedules.trigger('joins')
+        expect(joined.unique).toMatchObject({ key: ['sweep', 'j'] })
+        expect(yield* Client.schedules.trigger('joins')).toEqual(joined)
+
+        const held = yield* Client.schedules.trigger('rejects')
+        expect(
+          yield* Effect.flip(Client.schedules.trigger('rejects')),
+        ).toMatchObject({
+          _tag: 'RunConflict',
+          runId: held.id,
+          key: ['sweep', 'r'],
+          scope: 'active',
+        })
+        expect(yield* runsOf('joins')).toHaveLength(1)
+        expect(yield* runsOf('rejects')).toHaveLength(1)
+      }),
+    )
+  })
 })
 
 describe('the client', () => {
