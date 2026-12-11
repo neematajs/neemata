@@ -14,12 +14,17 @@ import { CleanupTimeout } from '../errors.ts'
  * A handler that outlived its cleanup is still running and may still use the
  * services it was given, so those are not released under it: the worker
  * fails as it is, and its process or thread is to be replaced.
+ *
+ * A defect counts as the failure does: of workers that ran side by side,
+ * what one failed with as it stopped is a defect in the cause when another
+ * ended them all with a defect of its own.
  */
 export const abandoned = (exit: Exit.Exit<unknown, unknown>) =>
   Exit.isFailure(exit) &&
   exit.cause.reasons.some(
     (reason) =>
-      Cause.isFailReason(reason) && reason.error instanceof CleanupTimeout,
+      (Cause.isFailReason(reason) && reason.error instanceof CleanupTimeout) ||
+      (Cause.isDieReason(reason) && reason.defect instanceof CleanupTimeout),
   )
 
 /**

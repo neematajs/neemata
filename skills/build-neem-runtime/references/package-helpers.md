@@ -47,16 +47,25 @@ calls a zero-argument factory, not a callback receiving Neem context. It runs
 in the host runner, without loading application declarations, and returns
 `defineRuntimePlanner<undefined, WorkerData>(...)`.
 
-- `WorkflowsPlan` has optional `coordinator` and required named `pools`. At
-  least one pool and nonempty pool names are required; a `schedules` field on
-  the coordinator is rejected, since schedules are worker declarations.
+- `WorkflowsPlan` has optional `coordinator`, required named `pools` and
+  optional `groups`. At least one pool and nonempty pool names are required;
+  a `schedules` field on the coordinator is rejected, since schedules are
+  worker declarations.
+- `groups` is `Record<string, readonly string[]>`: a thread name and the
+  pools that share that thread. The planner rejects a group that names an
+  undeclared pool, a pool placed twice, a grouped pool that sets `threads`,
+  an empty group, and a name that is empty, contains `:`, or is
+  `coordinator` or `execution`.
 - `CoordinatorPlan` / `PoolPlan` are `threads` (1, a positive integer) plus
   the engine worker's options, passed through unvalidated: each worker checks
   its own options when it starts. Defaults are the engine's.
-- The planner emits groups `coordinator` and `execution`, one data entry per
-  thread. Every entry carries `role`, `options` and all planned `pools`;
-  execution entries also carry their `pool`. Pool names select which handlers
-  a thread runs, not separate Neem worker artifacts.
+- The planner emits the worker groups `coordinator` and `execution`, one
+  data entry per thread, and one more group of one entry for each of the
+  plan's `groups`, under its name. Every entry carries `role` and all planned
+  `pools`. A coordinator entry carries its `options`; an execution entry
+  carries `serves`, a `{ pool, options }` for each pool the thread runs: one
+  for a pool's own thread, several for a group's. Pool names select which
+  handlers a thread runs, not separate Neem worker artifacts.
 - Name is the trimmed explicit `name`, otherwise the nearest nonempty
   `package.json#name` walking upward. Duplicate names fail resolution.
 - Project `runtimes` entries are files, directories, globs, or negated globs
@@ -89,8 +98,10 @@ thread.
   pools fail startup. Worker data without a `role` (no workflows planner) is
   rejected.
 - A coordinator thread runs `Worker.coordinator` with the plan's options and
-  the schedules; an execution thread runs `Worker.execution` for its pool. A
-  coordinator never builds `layer`.
+  the schedules; an execution thread runs one `Worker.execution` for each
+  pool in `serves`, side by side, and ends when any of them fails, keeping
+  what the others failed with as they stopped. A coordinator never builds
+  `layer`.
 - An execution thread also builds the layers its pool's implementations
   were given with `Implementation.provide`, in the thread's scope, after
   `store` and `layer` and with their services, and signals readiness only

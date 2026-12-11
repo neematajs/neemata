@@ -599,7 +599,8 @@ const workers = Effect.all(
 - `Worker.serve({ workflows, tasks, implementations, schedules?,
   coordinator?, execution? })` runs a coordinator and an execution worker of
   every pool in one Effect, after `Worker.verify`: for tests and
-  single-process apps. `Worker.closure({ workflows, tasks })` lists every
+  single-process apps. Stopped over a handler that outlives its cleanup, it
+  fails with `CleanupTimeout`. `Worker.closure({ workflows, tasks })` lists every
   contract the roots can start.
 - Storage failures of one command or sweep are logged and retried; a worker
   fails with `StorageError` only before it holds anything.
@@ -856,6 +857,16 @@ export default defineWorkflowsWorker({
   pools; maintenance options for the coordinator). At least one pool is
   required, and every pool a contract names must be planned. Schedules
   belong to the worker, not the plan.
+- `groups: { background: ['reports', 'exports'] }` runs those pools in one
+  thread, `<runtime>:background:0`, instead of one each. Every pool stays a
+  worker of its own under its own options; they share the thread's event
+  loop, store and `layer`, and end together. A grouped pool takes no
+  `threads`; the coordinator always has its own. Group pools whose handlers
+  wait, not those that compute: a blocked event loop delays every pool's
+  lease renewals.
+- `ctx.data` is `{ role: 'coordinator', options, pools }` or
+  `{ role: 'execution', serves: [{ pool, options }], pools }`: `serves` is
+  the thread's own pools, `pools` every planned one.
 - `store(ctx)` and `layer(ctx)` are called each time a thread starts,
   including dev reloads. Threads share runs only through a durable store;
   `InMemory.layer()` would give each thread its own.

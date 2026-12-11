@@ -65,7 +65,11 @@ export default defineWorkflowsWorker({
   layer: ({ data }) =>
     Layer.merge(
       Layer.succeed(Host, {
-        pool: data.role === 'execution' ? data.pool : data.role,
+        // A thread of a group names every pool it runs.
+        pool:
+          data.role === 'execution'
+            ? data.serves.map(({ pool }) => pool).join('+')
+            : data.role,
       }),
       Layer.effectDiscard(
         Effect.acquireRelease(record('acquire'), () => record('release')),

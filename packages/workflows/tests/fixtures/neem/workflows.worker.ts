@@ -15,6 +15,8 @@ import {
   ShoutImplementation,
   Unplanned,
   UnplannedImplementation,
+  Whisper,
+  WhisperImplementation,
 } from './app.ts'
 import { store } from './store.ts'
 
@@ -53,10 +55,15 @@ const selfStarted = (name: string) =>
 export default defineWorkflowsWorker({
   workflows: [Greeting, ...(invalid === 'incomplete' ? [Orphaned] : [])],
   // Shout is a root too: a thread starts runs of it on its own.
-  tasks: [Shout, ...(invalid === 'undeclared-pool' ? [Unplanned] : [])],
+  tasks: [
+    Shout,
+    Whisper,
+    ...(invalid === 'undeclared-pool' ? [Unplanned] : []),
+  ],
   implementations: [
     GreetingImplementation,
     ShoutImplementation,
+    WhisperImplementation,
     ...(invalid === 'undeclared-pool' ? [UnplannedImplementation] : []),
   ],
   // Every thread records the life of its store, the coordinators' too.
@@ -77,7 +84,7 @@ export default defineWorkflowsWorker({
       }),
       process.env.WORKFLOWS_SELF_START &&
         data.role === 'execution' &&
-        data.pool === Shout.pool
+        data.serves.some(({ pool }) => pool === Shout.pool)
         ? selfStarted(name)
         : Layer.empty,
     ),

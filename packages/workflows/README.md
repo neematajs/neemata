@@ -1491,7 +1491,8 @@ well be a process of its own.
 execution? })` runs a coordinator and an execution worker of every pool in
 one Effect, after `Worker.verify`: for tests and applications of one
 process. It requires the services of every handler it serves, and ends when
-either worker fails. `Worker.closure({ workflows, tasks })` lists every
+either worker fails. Stopped over a handler that does not end in time, it
+fails with `CleanupTimeout`, as an execution worker does. `Worker.closure({ workflows, tasks })` lists every
 contract roots can start, each once, for a catalog or a check of your own.
 
 ### Pools
@@ -2069,7 +2070,8 @@ key layout and cluster use: [`src/redis/README.md`](./src/redis/README.md).
 ## Hosting in Neem
 
 `@nmtjs/workflows/neem` runs the workers as Neem worker threads:
-coordinator threads, and execution threads for each pool.
+coordinator threads, and execution threads for each pool or for a group of
+pools.
 
 ```ts
 // workflows.runtime.ts
@@ -2109,7 +2111,10 @@ export default defineWorkflowsWorker({
 ```
 
 The plan's `coordinator` and each pool take `threads` and the options of the
-worker they run. Every pool a contract names must be in the plan. A thread
+worker they run. Every pool a contract names must be in the plan.
+`groups: { background: ['reports', 'exports'] }` runs those pools in one
+thread instead of one each: every pool still claims under its own options,
+and they share the thread's event loop, store and `layer`. A thread
 starts only if `Worker.verify` accepts what is served and scheduled, and the
 type of `layer` requires it to provide the services of every implementation's
 handlers. `layer` is built on execution threads only: a coordinator runs no
@@ -2168,6 +2173,22 @@ only through a durable store. Details, logging and stopping:
 
 ## Upgrading
 
+### From 0.20
+
+Pools can share a Neem thread: see [Hosting in Neem](#hosting-in-neem). Two
+things change for code that exists.
+
+- **An execution thread's data lists its pools.** A `store` or `layer`
+  factory that read `ctx.data.pool` and `ctx.data.options` reads
+  `ctx.data.serves`: an array of `{ pool, options }`, of one entry for a
+  thread of one pool. `ctx.data.role` and a coordinator's data are as they
+  were.
+- **`Worker.serve` says when its stop was not a clean one.** Interrupted over
+  a handler that outlives its `cleanupTimeoutMs`, it fails with
+  `CleanupTimeout` beside the interruption, as `Worker.execution` does. It
+  used to end as if every handler had stopped, and a caller that released
+  the store then took it from under one that was still running.
+
 ### From 0.19
 
 0.20 splits every declaration into a contract and an implementation. The
@@ -2207,8 +2228,8 @@ served beside the old one until its runs have ended.
 
 ### From the Promise engine
 
-These tables lead to 0.19's API; from there, [From 0.19](#from-019) leads
-to this one.
+These tables lead to 0.19's API; from there, [From 0.19](#from-019) and
+[From 0.20](#from-020) lead to this one.
 
 Up to `0.18.0-alpha.4`, `@nmtjs/workflows` was a Promise-based engine with
 optional Effect entry points. This engine replaces it under the same name.

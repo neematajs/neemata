@@ -18,7 +18,10 @@ export type CoordinatorPlan = Threads &
   PoolOptions &
   Omit<MaintenanceOptions, 'schedules'>
 
-/** The threads that run the handlers of one pool. */
+/**
+ * The threads that run the handlers of one pool. A pool of a group takes no
+ * `threads`: it runs on the group's thread.
+ */
 export type PoolPlan = Threads & PoolOptions & ExecutionOptions
 
 /**
@@ -29,11 +32,29 @@ export type WorkflowsPlan = {
   readonly coordinator?: CoordinatorPlan
   /** Every pool a declaration names, by name. */
   readonly pools: Readonly<Record<string, PoolPlan>>
+  /**
+   * Threads that several pools share, by name, each with the pools it runs.
+   * A thread is an isolate that loads the whole application, which pools
+   * that are mostly idle need not pay for one each. Only the thread is
+   * shared, with its event loop and its services: every pool still claims
+   * for itself, under its own options. A pool of no group has threads of
+   * its own.
+   */
+  readonly groups?: Readonly<Record<string, readonly string[]>>
+}
+
+/** One pool a thread runs the handlers of, and the options of its worker. */
+export type ServedPool = {
+  readonly pool: string
+  readonly options: Omit<PoolPlan, 'threads'>
 }
 
 /** What a worker thread is told: its role, and the pools that were planned. */
 export type WorkerData = {
-  /** To refuse declarations that name a pool no thread serves. */
+  /**
+   * Every pool of the plan, whatever thread runs it: to refuse declarations
+   * that name a pool no thread serves.
+   */
   readonly pools: readonly string[]
 } & (
   | {
@@ -42,8 +63,8 @@ export type WorkerData = {
     }
   | {
       readonly role: 'execution'
-      readonly pool: string
-      readonly options: Omit<PoolPlan, 'threads'>
+      /** The pools this thread runs: one, or those of its group. */
+      readonly serves: readonly ServedPool[]
     }
 )
 
@@ -59,6 +80,51 @@ function replicate<Plan extends Threads>(
     )
   }
   return Array.from({ length: threads }, () => data(options))
+}
+
+/**
+ * The group of each pool that is in one. Neem names a thread after the key
+ * its data is planned under, so a group's name is its thread's, and must not
+ * be taken for another's.
+ */
+function grouped({ pools, groups = {} }: WorkflowsPlan) {
+  const placed = new Map<string, string>()
+  for (const [group, members] of Object.entries(groups)) {
+    if (
+      group === '' ||
+      group.includes(':') ||
+      group === 'coordinator' ||
+      group === 'execution'
+    ) {
+      throw new Error(
+        `Invalid workflows thread group name [${group}]: expected a name without ":" other than "coordinator" and "execution"`,
+      )
+    }
+    if (members.length === 0) {
+      throw new Error(`Workflows thread group [${group}] names no pool`)
+    }
+    for (const pool of members) {
+      const config = Object.hasOwn(pools, pool) ? pools[pool] : undefined
+      if (!config) {
+        throw new Error(
+          `Workflows thread group [${group}] names execution pool [${pool}], which is not declared`,
+        )
+      }
+      const other = placed.get(pool)
+      if (other !== undefined) {
+        throw new Error(
+          `Execution pool [${pool}] is placed twice, in thread groups [${other}] and [${group}]`,
+        )
+      }
+      if (config.threads !== undefined) {
+        throw new Error(
+          `Execution pool [${pool}] runs on the thread of group [${group}]: it takes no thread count`,
+        )
+      }
+      placed.set(pool, group)
+    }
+  }
+  return placed
 }
 
 /** A Neem runtime of workflow workers; it names its planner and worker. */
@@ -91,6 +157,8 @@ export function defineWorkflowsPlanner(
       )
     }
 
+    const placed = grouped(plan)
+
     return {
       workers: {
         coordinator: replicate(
@@ -99,12 +167,29 @@ export function defineWorkflowsPlanner(
           (options) => ({ role: 'coordinator', options, pools }),
         ),
         execution: Object.entries(plan.pools).flatMap(([pool, config]) =>
-          replicate(`execution pool [${pool}]`, config, (options) => ({
-            role: 'execution',
-            pool,
-            options,
-            pools,
-          })),
+          placed.has(pool)
+            ? []
+            : replicate(`execution pool [${pool}]`, config, (options) => ({
+                role: 'execution',
+                serves: [{ pool, options }],
+                pools,
+              })),
+        ),
+        // After the two above, which keep their names whatever is grouped.
+        ...Object.fromEntries(
+          Object.entries(plan.groups ?? {}).map(([group, members]) => [
+            group,
+            [
+              {
+                role: 'execution',
+                serves: members.map((pool) => {
+                  const { threads: _, ...options } = plan.pools[pool]!
+                  return { pool, options }
+                }),
+                pools,
+              } satisfies WorkerData,
+            ],
+          ]),
         ),
       },
     }

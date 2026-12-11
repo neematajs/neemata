@@ -4,6 +4,7 @@ export { createWorkflowsRuntime, defineWorkflowsPlanner } from './plan.ts'
 export type {
   CoordinatorPlan,
   PoolPlan,
+  ServedPool,
   WorkerData,
   WorkflowsPlan,
 } from './plan.ts'

@@ -29,6 +29,17 @@ export const ShoutImplementation = Shout.implement((text) =>
   }),
 )
 
+/** Of a pool that shares the thread of `io`: see the planner. */
+export const Whisper = Task.make('neem.whisper', {
+  pool: 'quiet',
+  input: Schema.String,
+  output: Step,
+})
+
+export const WhisperImplementation = Whisper.implement((text) =>
+  Effect.succeed({ text: text.toLowerCase(), thread: threadId }),
+)
+
 export const Greeting = StaticWorkflow.make(
   'neem.greeting',
   {

@@ -1,14 +1,17 @@
 import { describe, expect, expectTypeOf, it } from '@effect/vitest'
+import * as Cause from 'effect/Cause'
 import * as Effect from 'effect/Effect'
+import * as Exit from 'effect/Exit'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
 
 import type {
-  CleanupTimeout,
   DefinitionConflict,
   StorageError,
   Store,
 } from '../../src/index.ts'
 import {
+  CleanupTimeout,
   Client,
   schedule,
   StaticWorkflow,
@@ -344,6 +347,57 @@ describe('typed workers', () => {
       }),
     )
   })
+
+  it.effect(
+    'served in one Effect, say what they left running when they are stopped',
+    () => {
+      const { provide, inspect } = deployment()
+      let started = false
+      const Stuck = Task.make('stuck', {
+        pool: 'p',
+        input: Schema.String,
+        output: Schema.String,
+      })
+      const StuckImplementation = Stuck.implement(() =>
+        Effect.uninterruptible(
+          Effect.andThen(
+            Effect.sync(() => (started = true)),
+            Effect.never,
+          ),
+        ),
+      )
+
+      return provide(
+        Effect.gen(function* () {
+          const workers = yield* Effect.forkScoped(
+            Worker.serve({
+              tasks: [Stuck],
+              implementations: [StuckImplementation],
+              coordinator: options,
+              execution: { ...options, cleanupTimeoutMs: 1_000 },
+            }),
+          )
+          yield* Client.start(Stuck, 'a')
+          yield* elapse(1_000)
+          expect(started).toBe(true)
+
+          yield* Effect.forkScoped(Fiber.interrupt(workers))
+          yield* elapse(1_000, 100)
+
+          // As an execution worker alone says it: whoever stopped them must
+          // not take the store from under the handler that is still there.
+          const ended = yield* Fiber.await(workers)
+          expect(
+            Exit.isFailure(ended) &&
+              ended.cause.reasons.flatMap((reason) =>
+                Cause.isFailReason(reason) ? [reason.error] : [],
+              ),
+          ).toStrictEqual([new CleanupTimeout({ timeoutMs: 1_000 })])
+          expect(inspect.queue()).toMatchObject([{ claim: {} }])
+        }),
+      )
+    },
+  )
 
   it('refuse two declarations of one revision', () => {
     const copy = () => {

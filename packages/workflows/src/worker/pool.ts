@@ -76,6 +76,31 @@ export const surviving =
     )
 
 /**
+ * Runs workers side by side until one of them fails, which interrupts the
+ * others, and fails with what it failed with and with whatever the others
+ * failed with as they stopped.
+ *
+ * Not a race, which forgets what its losers end with: a worker that left a
+ * handler behind as it stopped says so in its failure, and whoever holds the
+ * services that handler may still use has to hear it. See `abandoned`, which
+ * reads it: when the worker that ended them died of a defect, what the
+ * others failed with is among the defects of the cause.
+ */
+export const together = <E, R>(
+  workers: readonly [
+    Effect.Effect<never, E, R>,
+    ...Effect.Effect<never, E, R>[],
+  ],
+): Effect.Effect<never, E, R> =>
+  workers.length === 1
+    ? // Ends as it does on its own.
+      workers[0]
+    : Effect.andThen(
+        Effect.all(workers, { concurrency: 'unbounded', discard: true }),
+        Effect.never,
+      )
+
+/**
  * Claims commands and hands each to `handle` in a fiber of its own, never
  * more than `concurrency` at once, until interrupted. Interruption stops the
  * claiming and interrupts the fibers, and is over when they are.
