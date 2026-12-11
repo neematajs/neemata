@@ -101,9 +101,13 @@ Merge rules:
   otherwise common; chunk groups are not concatenated across layers.
 - `host.build` applies to both host and planner artifacts. `worker.build`
   applies to the worker. Public Rolldown options customize compilation, not
-  input/output topology: Neem strips unsupported fields such as `output`.
+  input/output topology: Neem strips unsupported fields, and of `output`
+  keeps only `charset` and `comments`.
 - `chunks: false` disables Neem's default dependency chunk group; otherwise a
-  `deps` group is added unless the user supplies one with that name. It does
+  `deps` group is added unless the user supplies one with that name. It is
+  `entriesAware`, so it is one chunk per set of entries that reach a
+  dependency (`deps~<entries>`): a dependency behind a dynamic `import()`
+  loads with that import, not with every thread that loads the entry. It does
   not promise a single output file.
 
 Declaration env is baked into the manifest as defaults. Execution merges

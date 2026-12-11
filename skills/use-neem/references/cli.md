@@ -66,6 +66,13 @@ filenames come from the manifest; do not guess them. Per-runtime wrapper
 folder names preserve simple alphanumeric/underscore/hyphen names; other names
 are encoded. A package name such as `@app/api` is not a literal wrapper path.
 
+Every artifact gets a source map; maps leave `node_modules` code out unless
+`build.sourcemapDependencies: 'include'` or the maps are inline. Node's source-map support, which
+maps stack traces and holds each loaded map parsed in every thread, is on by
+default for `dev` and `preview` and off for `start`. `--enable-source-maps`
+or `--no-enable-source-maps`, on the command line or in `NODE_OPTIONS`,
+overrides it for any command.
+
 Build/dev clean Neem-owned `runtime`, `runtimes`, `config`, manifest, and start
 files in the output directory. The output cannot equal or contain the config
 directory. Deploy the output together, including shared infrastructure/chunks

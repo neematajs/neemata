@@ -37,6 +37,10 @@ import type {
 import type { WorkerUpdate } from './updates.ts'
 import { mergeRolldownOptions } from '../../shared/rolldown.ts'
 import { normalizeError, toFilePath } from '../utils.ts'
+import {
+  createUnmappedDependenciesPlugin,
+  NEEM_PACKAGE_DIR,
+} from './dependencies.ts'
 import { NEEM_DEV_RUNTIME } from './dev-runtime.ts'
 import {
   DEFAULT_PROD_MINIFY,
@@ -800,6 +804,7 @@ function createRolldownOptions(
     plugins: [
       createNativeAddonPlugin(),
       ...normalizePlugins(userOptions.plugins),
+      ...dependencyMapPlugins(target, output),
       createArtifactMetadataPlugin(input, metadata),
     ],
     output,
@@ -853,10 +858,24 @@ function createGroupedRolldownOptions(
     plugins: [
       createNativeAddonPlugin(),
       ...normalizePlugins(userOptions.plugins),
+      ...dependencyMapPlugins(firstTarget, output, {
+        ownPackage: NEEM_PACKAGE_DIR,
+      }),
       createArtifactMetadataPlugin(inputs, metadata),
     ],
     output,
   }
+}
+
+function dependencyMapPlugins(
+  target: BuildTarget,
+  output: OutputOptions,
+  options?: Parameters<typeof createUnmappedDependenciesPlugin>[0],
+): rolldown.RolldownPlugin[] {
+  if (target.artifact.sourcemapDependencies === 'include') return []
+  // Nothing to rewrite without a map, and an inline one is part of the code.
+  if (output.sourcemap === false || output.sourcemap === 'inline') return []
+  return [createUnmappedDependenciesPlugin(options)]
 }
 
 // The dev host imports plugin entries and the logger into its own process on
@@ -884,6 +903,10 @@ const DEFAULT_DEPS_CHUNK_TEST = /node_modules/
 const DEFAULT_DEPS_CHUNK_GROUP = {
   name: 'deps',
   test: DEFAULT_DEPS_CHUNK_TEST,
+  // One chunk per set of entries that reach a dependency, so one behind a
+  // dynamic import loads with that import. In a single chunk, every thread
+  // that loads the entry loads every dependency of the artifact.
+  entriesAware: true,
 } satisfies NeemChunkGroup
 
 function resolveCodeSplitting(

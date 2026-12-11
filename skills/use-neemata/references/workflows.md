@@ -885,6 +885,46 @@ export default defineWorkflowsWorker({
   handler services and the store, within Neem's stop deadline. A
   `CleanupTimeout` fails the thread without releasing services still in use.
 
+### Keeping a pool's code to its threads
+
+Every thread evaluates the worker module, so whatever it imports statically
+loads in the coordinator and in every pool's threads, whatever runs there.
+Contracts, static graphs and dynamic bodies are needed everywhere; handlers
+and their services are not. To keep heavy ones to the threads that run them,
+import them when they are first needed:
+
+```ts
+const ChatImplementation = Chat.implement((input) =>
+  // Imported by the first attempt a thread runs.
+  Effect.flatMap(
+    Effect.promise(() => import('./chat.handler.ts')),
+    ({ handler }) => handler(input),
+  ),
+).pipe(
+  // Imported as a thread that runs the contract's pool starts, and only there.
+  Implementation.provide(
+    Layer.unwrap(
+      Effect.map(
+        Effect.promise(() => import('./llm.layer.ts')),
+        ({ layer }) => layer,
+      ),
+    ),
+  ),
+)
+```
+
+- `implementations` stays the complete list, so `Worker.verify` and the type
+  check of what `layer` provides are unchanged: the shim has the handler's
+  type, and so its requirements.
+- Services of one pool go in `Implementation.provide`, not in `layer`, which
+  every execution thread builds. A thread of a group loads what each of its
+  pools needs.
+- Neem's default `deps` chunks follow dynamic imports, so the dependencies of
+  such a module load with it. A `deps` group of the application's own needs
+  `entriesAware: true` for that.
+- In `neem dev`, an edit to a module a thread has not loaded yet restarts the
+  runtime instead of patching it.
+
 ## Upgrading
 
 ### From 0.20

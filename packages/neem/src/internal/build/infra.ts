@@ -18,6 +18,10 @@ import type { CompiledTarget } from './compiler.ts'
 import type { BuildTarget } from './graph.ts'
 import { NEEM_MANIFEST_SCHEMA_VERSION } from '../schemas/version.ts'
 import { toFilePath } from '../utils.ts'
+import {
+  createUnmappedDependenciesPlugin,
+  NEEM_PACKAGE_DIR,
+} from './dependencies.ts'
 
 export const PREBUILT_INFRA_META_FILE = 'meta.json'
 export const PREBUILT_INFRA_DIR = fileURLToPath(
@@ -199,6 +203,11 @@ export async function buildPrebuiltInfra(
     input: entries,
     platform: 'node',
     experimental: { chunkOptimization: false },
+    // The default of `build.sourcemapDependencies`; a build that includes
+    // them does not use this copy.
+    plugins: [
+      createUnmappedDependenciesPlugin({ ownPackage: NEEM_PACKAGE_DIR }),
+    ],
     output: {
       dir: outDir,
       format: 'esm',
@@ -325,6 +334,8 @@ function resolvePrebuiltSourcemapMode(
   ) {
     return undefined
   }
+  // The prebuilt maps leave dependency code out.
+  if (target.artifact.sourcemapDependencies === 'include') return undefined
 
   if (Array.isArray(rolldownOptions?.output)) return undefined
   const output =

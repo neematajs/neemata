@@ -88,6 +88,13 @@ the thread's event loop, store and `layer`. A grouped pool takes no
   `options`; an execution thread's carries `serves`, a `{ pool, options }`
   for each pool it runs: one, or those of its group. `ctx.logger` receives
   `Effect.log*`.
+- Every thread evaluates this module, coordinators too, so its static imports
+  load in all of them. Keep a pool's heavy handlers and services to the
+  threads that run it by importing them lazily: a handler that does
+  `Effect.promise(() => import('./handler.ts'))` on its run, and
+  `Implementation.provide(Layer.unwrap(...))` around an imported layer. The
+  list of implementations stays complete, and Neem's default `deps` chunks
+  follow dynamic imports.
 
 ```ts
 // workflows.worker.ts

@@ -153,12 +153,24 @@ flags.
 Bun 1.4.3 reports generated locations in the tested error stacks for these external
 Rolldown maps; mapped-stack guarantees below apply to Node.
 
+Maps leave dependency code out: modules under `node_modules` report their
+bundled position and function name, and application frames map to their
+source. Node parses a file's map the first time a stack trace has a frame in
+that file and keeps it for the life of the thread; Effect reads a stack trace
+as it loads, so with source maps enabled every thread holds the map of the
+chunk that bundles it, and dependency code is most of that map. Set
+`build.sourcemapDependencies: 'include'` to map dependency code too, in
+application and infrastructure maps alike. Inline maps
+(`build.sourcemap: 'inline'`) always cover it. Framework apps build their own
+output and are not affected.
+
 Application maps embed their original source text. Neem's own runtime
 infrastructure (`runtime/start.js`, `worker-entry.js`, `runner-entry.js`) is
 pre-bundled with `@nmtjs/neem` using preserved function/class names and copied
 into output on `build`, `preview`, and `dev` without running Rolldown, falling
 back automatically when `build.sourcemap: 'inline'`,
-`build.sourcemapSources: 'include'`, or direct runtime dependency versions that
+`build.sourcemapSources: 'include'`, `build.sourcemapDependencies: 'include'`,
+or direct runtime dependency versions that
 differ from the ones the package was built with require a local rebuild. Since
 `effect` and `@effect/platform-node` are peers, an application on another Effect
 version rebuilds the infrastructure once per build or dev start against its own
@@ -167,10 +179,10 @@ applying same-version patches. `build.minify`
 (defaults to `false` in `dev` and minifying with preserved function/class names
 in `build` and `preview`) and `build.define` apply to application artifacts
 only.
-Infrastructure maps retain file/line/column mappings but omit embedded
-dependency sources by default, since each worker otherwise caches another copy
-when source maps are enabled at startup. Stack locations still map to the
-original files; a debugger needs those files to display infrastructure source.
+Infrastructure maps cover Neem's own code and omit embedded sources by
+default, since each worker otherwise caches another copy when source maps are
+enabled at startup. Stack locations in Neem's code still map to the original
+files; a debugger needs those files to display infrastructure source.
 Set `build.sourcemapSources: 'include'` to embed sources in every map, or
 `'exclude'` to omit them from application maps as well. `build.sourcemap: false`
 disables generated maps and gives up mapped application stack traces.

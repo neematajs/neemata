@@ -159,6 +159,7 @@ describe('Neem public runtime API', () => {
         },
         checks: { circularDependency: true },
         tsconfig: false,
+        output: { charset: 'ascii', comments: false },
       },
     } satisfies NonNullable<NeemPluginInput['build']>
 
@@ -169,7 +170,11 @@ describe('Neem public runtime API', () => {
 
     type RuntimeRolldownConfig = NonNullable<NeemRuntimeBuildConfig['rolldown']>
     expectTypeOf<RuntimeRolldownConfig>().not.toHaveProperty('input')
-    expectTypeOf<RuntimeRolldownConfig>().not.toHaveProperty('output')
+    // Of output, how its text is written and nothing of where it goes.
+    type RuntimeOutputConfig = NonNullable<RuntimeRolldownConfig['output']>
+    expectTypeOf<RuntimeOutputConfig>().not.toHaveProperty('dir')
+    expectTypeOf<RuntimeOutputConfig>().not.toHaveProperty('entryFileNames')
+    expectTypeOf<RuntimeOutputConfig>().not.toHaveProperty('sourcemap')
     expectTypeOf<RuntimeRolldownConfig>().not.toHaveProperty('cwd')
     expectTypeOf<RuntimeRolldownConfig>().not.toHaveProperty('watch')
     expectTypeOf<RuntimeRolldownConfig>().not.toHaveProperty('experimental')

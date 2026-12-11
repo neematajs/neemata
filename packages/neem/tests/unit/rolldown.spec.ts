@@ -120,13 +120,13 @@ describe('mergeRolldownOptions', () => {
 })
 
 describe('mergeUserRolldownOptions', () => {
-  it('drops topology and output options from every layer', () => {
+  it('drops topology options from every layer, and all of output but how its text is written', () => {
     const merged = mergeUserRolldownOptions(
       {
         cwd: '/workspace/user',
         input: 'user.ts',
         platform: 'browser',
-        output: { entryFileNames: 'user.js' },
+        output: { entryFileNames: 'user.js', charset: 'ascii' },
         watch: { buildDelay: 100 },
         experimental: { chunkOptimization: true },
         transform: { define: { USER_FLAG: 'true' } },
@@ -134,7 +134,12 @@ describe('mergeUserRolldownOptions', () => {
       {
         cwd: '/workspace/default',
         input: 'default.ts',
-        output: { entryFileNames: 'default.js' },
+        output: {
+          entryFileNames: 'default.js',
+          dir: 'elsewhere',
+          charset: 'utf8',
+          comments: false,
+        },
         optimization: { inlineConst: false },
         transform: { define: { DEFAULT_FLAG: 'true' } },
       } as RolldownOptions,
@@ -143,7 +148,7 @@ describe('mergeUserRolldownOptions', () => {
     expect(merged).not.toHaveProperty('cwd')
     expect(merged).not.toHaveProperty('input')
     expect(merged).not.toHaveProperty('platform')
-    expect(merged).not.toHaveProperty('output')
+    expect(merged.output).toEqual({ charset: 'ascii', comments: false })
     expect(merged).not.toHaveProperty('watch')
     expect(merged).not.toHaveProperty('experimental')
     expect(merged).not.toHaveProperty('optimization')

@@ -56,11 +56,17 @@ export function mergeUserRolldownOptions(
       'dropLabels',
       'jsx',
     ])
+    // Rolldown also takes a list of outputs; an artifact has one.
+    const output = pickDefined(
+      Array.isArray(options.output) ? undefined : options.output,
+      ['charset', 'comments'],
+    )
 
     return {
       ...result,
       ...(hasKeys(resolve) ? { resolve } : {}),
       ...(hasKeys(transform) ? { transform } : {}),
+      ...(hasKeys(output) ? { output } : {}),
     }
   }
   const [first, ...rest] = options
