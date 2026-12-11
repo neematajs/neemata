@@ -24,14 +24,14 @@ const testGlobal = globalThis as TestGlobal
 afterEach(() => {
   delete testGlobal.__rolldown_runtime__
   delete testGlobal.__neem_patches__
-  delete testGlobal.__neem_patch_client_id__
+  delete testGlobal.__neem_output_generation__
   delete testGlobal.__neem_patch_guard__
   delete testGlobal.__neem_dev_runtime__
 })
 
 // Models what the client needs from Rolldown's DevRuntime: the initial bundle
-// runs modules without factories; a patch registers factories that
-// initModule runs once the module cache no longer holds the module.
+// runs modules without factories; a pull registers factories that initModule
+// runs once the module cache no longer holds the module.
 class StubDevRuntime {
   importers = new Map<string, Set<string>>()
   hooks: {
@@ -41,8 +41,14 @@ class StubDevRuntime {
   readonly executed = new Set<string>()
   readonly factories = new Map<string, ModuleBody>()
   readonly exports = new Map<string, unknown>()
-
-  constructor(readonly clientId: string) {}
+  readonly stale: [ids: string[], gen: number][] = []
+  knownGen = 0
+  appliedGen = 0
+  registerCount = 0
+  // What a pull registers; a rejection is a failed request.
+  pull = vi.fn(async (_updateIds: Set<string>) => {})
+  // Changes the next ensureRunnable reports from a catch-up.
+  caughtUp: string[] | undefined
 
   isExecuted(id: string): boolean {
     return this.executed.has(id)
@@ -73,8 +79,42 @@ class StubDevRuntime {
     return this.exports.get(id)
   }
 
+  setOutputGeneration(gen: number): void {
+    this.knownGen = Math.max(this.knownGen, gen)
+    this.appliedGen = Math.max(this.appliedGen, gen)
+  }
+
+  markStale(ids: string[], gen: number): void {
+    this.stale.push([ids, gen])
+    if (gen === this.knownGen + 1) this.knownGen = gen
+  }
+
+  refetchDropped = vi.fn(async () => {})
+
+  canRun(updateIds: Set<string>): boolean {
+    return [...updateIds].every((id) => this.factories.has(id))
+  }
+
+  async ensureRunnable(updateIds: Set<string>) {
+    const caughtUp = this.caughtUp
+    this.caughtUp = undefined
+    if (caughtUp) return { type: 'caught-up' as const, changedIds: caughtUp }
+    for (let pulls = 0; ; pulls++) {
+      const missing = [...updateIds].find((id) => !this.factories.has(id))
+      if (missing === undefined) return { type: 'ready' as const }
+      if (pulls === 2) {
+        return {
+          type: 'reload' as const,
+          reason: `no factory for ${missing} after 2 requests`,
+        }
+      }
+      await this.pull(updateIds)
+    }
+  }
+
   run(id: string, body: ModuleBody): unknown {
     this.executed.add(id)
+    this.registerCount++
     const hot = this.hooks!.createModuleHotContext(id) as HotContext
     const exports = body(hot)
     this.exports.set(id, exports)
@@ -83,153 +123,204 @@ class StubDevRuntime {
 }
 
 describe('patch client', () => {
-  it('applies a no-op update without loading anything', async () => {
-    const { client, load } = install()
-
-    await expect(client.apply({ type: 'Noop' }, load)).resolves.toEqual({
-      outcome: 'applied',
-      delivered: false,
+  it('starts from the generation of the output it loaded', () => {
+    expect(install({ outputGeneration: 4 }).runtime).toMatchObject({
+      knownGen: 4,
+      appliedGen: 4,
     })
-    expect(load).not.toHaveBeenCalled()
+    expect(install().runtime.knownGen).toBe(-1)
+  })
+
+  it('applies a no-op update', async () => {
+    const { client } = install()
+
+    await expect(client.apply({ type: 'Noop' })).resolves.toEqual({
+      outcome: 'applied',
+    })
   })
 
   it('rejects a full reload with its reason', async () => {
-    const { client, load } = install()
+    const { client } = install()
 
     await expect(
-      client.apply({ type: 'FullReload', reason: 'entry changed' }, load),
-    ).resolves.toEqual({
+      client.apply({ type: 'FullReload', reason: 'entry changed' }),
+    ).resolves.toEqual({ outcome: 'rejected', reason: 'entry changed' })
+    await expect(client.apply({ type: 'FullReload' })).resolves.toEqual({
       outcome: 'rejected',
-      delivered: false,
-      reason: 'entry changed',
-    })
-    await expect(client.apply({ type: 'FullReload' }, load)).resolves.toEqual({
-      outcome: 'rejected',
-      delivered: false,
       reason: 'Rolldown requested a full reload',
     })
   })
 
-  it('rejects a patch that skips a sequence number', async () => {
-    const { client, load } = install()
+  it('only marks modules stale for an update its output already has', async () => {
+    const { client, runtime } = install({ outputGeneration: 3 })
+    const app = acceptingApp(runtime)
 
-    await expect(client.apply(patch(2, ['dep']), load)).resolves.toEqual({
-      outcome: 'rejected',
-      delivered: false,
-      reason: 'Patch sequence gap: expected 1, received 2',
+    await expect(client.apply(changed(3, ['dep']))).resolves.toEqual({
+      outcome: 'applied',
     })
-    expect(load).not.toHaveBeenCalled()
+    expect(runtime.stale).toEqual([[['dep'], 3]])
+    expect(runtime.pull).not.toHaveBeenCalled()
+    expect(app.events).toEqual([])
   })
 
   it('rejects a change that reaches no accepting module', async () => {
-    const { client, runtime, load } = install()
+    const { client, runtime } = install()
     runtime.importers.set('dep', new Set(['entry']))
     runtime.run('entry', () => ({}))
     runtime.run('dep', () => ({}))
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'rejected',
-      delivered: false,
       reason: 'no patch boundary for entry',
     })
+    expect(runtime.pull).not.toHaveBeenCalled()
   })
 
-  it('rejects a change to modules that have not run before loading it', async () => {
-    const { client, load } = install()
+  it('rejects a change to modules that have not run without pulling', async () => {
+    const { client, runtime } = install()
 
-    await expect(client.apply(patch(1, ['lazy']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['lazy']))).resolves.toEqual({
       outcome: 'rejected',
-      delivered: false,
       reason: 'update changes modules that have not run yet: lazy',
     })
-    expect(load).not.toHaveBeenCalled()
+    expect(runtime.pull).not.toHaveBeenCalled()
   })
 
-  it('rejects a loaded patch whose other changes no update reaches', async () => {
+  it('rejects a pulled patch whose other changes no update reaches', async () => {
     const { client, runtime } = install()
     const app = acceptingApp(runtime)
-    const load = vi.fn(async () => app.registerFactories())
 
-    await expect(
-      client.apply(patch(1, ['dep', 'lazy']), load),
-    ).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep', 'lazy']))).resolves.toEqual({
       outcome: 'rejected',
-      delivered: true,
       reason: 'update changes modules that have not run yet: lazy',
     })
+    expect(runtime.pull).toHaveBeenCalledOnce()
     expect(app.events).toEqual([])
   })
 
-  it('rejects a patch whose file fails to import', async () => {
+  it('rejects a patch whose pull fails', async () => {
     const { client, runtime } = install()
     acceptingApp(runtime)
-    const load = vi.fn(async () => {
-      throw new Error('boom')
-    })
+    runtime.pull.mockRejectedValue(new Error('boom'))
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'rejected',
-      delivered: false,
-      reason: 'failed to import patch: Error: boom',
+      reason: 'failed to pull patch: Error: boom',
     })
   })
 
-  it('rejects a delivered patch that registers no factory for a module it replaces', async () => {
-    const { client, runtime, load } = install()
+  it('rejects a patch whose pulls bring no factory for a module it replaces', async () => {
+    const { client, runtime } = install()
     const app = acceptingApp(runtime)
+    runtime.pull.mockImplementation(async () => {})
+    const guard = vi.fn(() => undefined)
+    testGlobal.__neem_patch_guard__ = guard
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'rejected',
-      delivered: true,
-      reason: 'patch has no factory for dep',
+      reason: 'no factory for dep after 2 requests',
     })
+    expect(guard).not.toHaveBeenCalled()
     expect(app.events).toEqual([])
+  })
+
+  it('walks again with the changes a catch-up brought', async () => {
+    const { client, runtime } = install()
+    const app = acceptingApp(runtime)
+    runtime.caughtUp = ['dep']
+
+    await expect(client.apply(changed(2, []))).resolves.toEqual({
+      outcome: 'applied',
+    })
+    expect(app.events).toEqual([
+      'dispose:entry',
+      'run:entry:undefined',
+      'run:dep',
+      'accept:v2',
+    ])
+  })
+
+  it('still walks a newer update whose changes a pull already brought', async () => {
+    const { client, runtime } = install({ outputGeneration: 0 })
+    const app = acceptingApp(runtime)
+    const register = runtime.pull.getMockImplementation()!
+    // The pull for generation 1 is answered at generation 2, which changed a
+    // module that has not run: DevRuntime reports no change for it.
+    runtime.pull.mockImplementation(async (ids) => {
+      await register(ids)
+      runtime.knownGen = 2
+    })
+
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
+      outcome: 'applied',
+    })
+    expect(runtime.appliedGen).toBe(1)
+    await expect(client.apply(changed(2, ['lazy']))).resolves.toEqual({
+      outcome: 'rejected',
+      reason: 'update changes modules that have not run yet: lazy',
+    })
+    expect(app.events).toHaveLength(4)
   })
 
   it('reports the instance unavailable when a disposer throws', async () => {
     const { client, runtime } = install()
-    const app = acceptingApp(runtime, {
+    acceptingApp(runtime, {
       dispose: () => {
         throw new Error('dispose failed')
       },
     })
-    const load = vi.fn(async () => app.registerFactories())
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'unavailable',
-      delivered: true,
       reason: 'failed to apply patch: Error: dispose failed',
     })
+  })
+
+  it('restarts instead of swapping when a module ran while the instance was disposing', async () => {
+    const { client, runtime } = install()
+    const app = acceptingApp(runtime, {
+      // The old instance still serves here; it loads a module for the first
+      // time, which may import the exports this update replaces.
+      dispose: () => void runtime.run('late', () => ({})),
+    })
+
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
+      outcome: 'unavailable',
+      reason:
+        'failed to apply patch: Error: modules changed while the instance was disposing',
+    })
+    expect(app.events).toEqual(['dispose:entry'])
+  })
+
+  it('fetches dropped factories after the update pulled, and not for a rejected one', async () => {
+    const { client, runtime } = install()
+    acceptingApp(runtime)
+
+    await client.apply(changed(1, ['dep']))
+    expect(runtime.pull.mock.invocationCallOrder[0]).toBeLessThan(
+      runtime.refetchDropped.mock.invocationCallOrder[0]!,
+    )
+
+    runtime.refetchDropped.mockClear()
+    await expect(client.apply(changed(2, ['lazy']))).resolves.toMatchObject({
+      outcome: 'rejected',
+    })
+    expect(runtime.refetchDropped).not.toHaveBeenCalled()
   })
 
   it('rejects a patch the worker guard refuses before disposing anything', async () => {
     const { client, runtime } = install()
     const app = acceptingApp(runtime)
-    const load = vi.fn(async () => app.registerFactories())
     const guard = vi.fn(() => "Worker requires reload: 'thread'")
     testGlobal.__neem_patch_guard__ = guard
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'rejected',
-      delivered: true,
       reason: "Worker requires reload: 'thread'",
     })
-    expect(load).toHaveBeenCalledOnce()
+    expect(runtime.pull).toHaveBeenCalledOnce()
     expect(guard).toHaveBeenCalledOnce()
     expect(app.events).toEqual([])
-  })
-
-  it('does not consult the guard for a patch its own checks reject', async () => {
-    const { client, runtime, load } = install()
-    acceptingApp(runtime)
-    const guard = vi.fn(() => undefined)
-    testGlobal.__neem_patch_guard__ = guard
-
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toMatchObject({
-      outcome: 'rejected',
-      reason: 'patch has no factory for dep',
-    })
-    expect(guard).not.toHaveBeenCalled()
   })
 
   it('reports the instance unavailable when the accept callback fails', async () => {
@@ -239,12 +330,10 @@ describe('patch client', () => {
         throw new Error("Updated worker requires reload: 'thread'")
       },
     })
-    const load = vi.fn(async () => app.registerFactories())
     testGlobal.__neem_patch_guard__ = () => undefined
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'unavailable',
-      delivered: true,
       reason:
         "failed to apply patch: Error: Updated worker requires reload: 'thread'",
     })
@@ -257,17 +346,15 @@ describe('patch client', () => {
   })
 
   it('re-executes up to the accepting module and hands dispose data over', async () => {
-    const { client, runtime } = install()
+    const { client, runtime } = install({ outputGeneration: 0 })
     const app = acceptingApp(runtime, {
       dispose: (data) => {
         data.instance = 1
       },
     })
-    const load = vi.fn(async () => app.registerFactories())
 
-    await expect(client.apply(patch(1, ['dep']), load)).resolves.toEqual({
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'applied',
-      delivered: true,
     })
     expect(app.events).toEqual([
       'dispose:entry',
@@ -275,26 +362,28 @@ describe('patch client', () => {
       'run:dep',
       'accept:v2',
     ])
-    // The next patch continues the sequence.
-    await expect(client.apply(patch(2, []), load)).resolves.toMatchObject({
+    expect(runtime.appliedGen).toBe(1)
+    // A repeated push of an applied generation runs nothing again.
+    await expect(client.apply(changed(1, ['dep']))).resolves.toEqual({
       outcome: 'applied',
     })
+    expect(app.events).toHaveLength(4)
   })
 })
 
-function install() {
-  testGlobal.__neem_patch_client_id__ = 'api:0'
+function install(options: { outputGeneration?: number } = {}) {
+  testGlobal.__neem_output_generation__ = options.outputGeneration
   // The worker entry sets the real DevRuntime class; the stub stands in here.
   testGlobal.__neem_dev_runtime__ = StubDevRuntime
+  delete testGlobal.__rolldown_runtime__
   runInThisContext(NEEM_DEV_RUNTIME)
   const client = testGlobal.__neem_patches__ as PatchClient
   const runtime = testGlobal.__rolldown_runtime__!
-  expect(client.clientId).toBe('api:0')
-  return { client, runtime, load: vi.fn(async () => {}) }
+  return { client, runtime }
 }
 
-function patch(seq: number, changedIds: string[]): WorkerUpdate {
-  return { type: 'Patch', filename: `patch-${seq}.js`, seq, changedIds }
+function changed(gen: number, changedIds: string[]): WorkerUpdate {
+  return { type: 'Changed', changedIds, staleIds: changedIds, gen }
 }
 
 // `entry` imports `dep` and accepts itself, as a worker definition does.
@@ -326,12 +415,10 @@ function acceptingApp(
   runtime.importers.set('dep', new Set(['entry']))
   runtime.run('dep', dep)
   runtime.run('entry', entry)
-  return {
-    events,
-    registerFactories() {
-      version = 2
-      runtime.factories.set('dep', dep)
-      runtime.factories.set('entry', entry)
-    },
-  }
+  runtime.pull.mockImplementation(async () => {
+    version = 2
+    runtime.factories.set('dep', dep)
+    runtime.factories.set('entry', entry)
+  })
+  return { events }
 }

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { importPatch } from '../../src/internal/worker/patch-import.ts'
 
-const PATCH_URL = 'file:///app/dist/runtime/api/worker/hmr_patch_2.js'
+const PATCH_URL =
+  'file:///app/dist/runtime/api/worker/__neem_patch_0123456789abcdef.js'
 
 function moduleNotFound(): Error {
   return Object.assign(new Error(`Cannot find module '${PATCH_URL}'`), {

@@ -48,6 +48,7 @@ export type ManifestArtifact = {
   owner: NeemResolvedArtifact['owner']
   file: string
   outDir: string
+  hmrGeneration?: number
 }
 
 export type ManifestLogger =
@@ -212,10 +213,12 @@ export function toManifestArtifact(
   manifestDir: string,
   artifact: NeemResolvedArtifact,
 ): ManifestArtifact {
-  const { id, kind, owner } = artifact
+  const { id, kind, owner, hmrGeneration } = artifact
   const file = toManifestPath(manifestDir, artifact.file)
   const outDir = toManifestPath(manifestDir, artifact.outDir)
-  return { id, kind, owner, file, outDir }
+  return hmrGeneration === undefined
+    ? { id, kind, owner, file, outDir }
+    : { id, kind, owner, file, outDir, hmrGeneration }
 }
 
 export async function assertManifestFilesExist(

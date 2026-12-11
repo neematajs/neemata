@@ -91,7 +91,6 @@ vi.mock('../../src/internal/host/controller.ts', () => ({
     reloadRuntime = vi.fn(async () => {})
     applyPatch = vi.fn(async (): Promise<RuntimePatchResult> => ({
       outcome: 'applied',
-      deliveredFiles: [],
     }))
     constructor(options: HostControllerOptions) {
       this.options = options
@@ -200,30 +199,15 @@ describe('DevSession', () => {
 
     await vi.waitFor(() => expect(state.controllers).toHaveLength(2))
     const second = state.watchers[1]!
-    await vi.waitFor(() =>
-      expect(second.requests).toContainEqual(
-        expect.objectContaining({
-          type: 'patch-client-started',
-          clientId: 'api:1',
-        }),
-      ),
-    )
+    await waitForThread(probe, 'api:1')
     expect(state.watchers).toHaveLength(2)
     expect(first!.stop).toHaveBeenCalled()
     expect(running!.stop).toHaveBeenCalled()
     expect(probe.emit).toHaveBeenCalledWith('watcher:restarted')
-    await vi.waitFor(() =>
-      expect(probe.emit).toHaveBeenCalledWith(
-        'runtime:patch-client-registered',
-        { runtimeName: 'api', threadId: 'api:1' },
-      ),
-    )
-    // Output of the dead watcher is not trusted; the retired thread was never
-    // the new watcher's client.
+    // Output of the dead watcher is not trusted.
     expect(second.requests.map((request) => request.type)).toEqual([
       'start',
       'ensure-worker-output',
-      'patch-client-started',
     ])
     await expectOpen(session)
   })
@@ -245,10 +229,9 @@ describe('DevSession', () => {
     controller!.applyPatch.mockResolvedValueOnce({
       outcome: 'unavailable',
       reason: 'failed to apply patch: Error: setup failed',
-      deliveredFiles: ['patch.js'],
     })
 
-    state.watchers[0]!.emit(workerPatch('api:0'))
+    state.watchers[0]!.emit(workerPatch())
     await vi.waitFor(() =>
       expect(probe.emit).toHaveBeenCalledWith('runtime:patch-unavailable', {
         runtimeName: 'api',
@@ -270,7 +253,7 @@ describe('DevSession', () => {
     expect(released).not.toHaveBeenCalled()
 
     state.outputBuilds = true
-    state.watchers[0]!.emit(workerPatch('api:0'))
+    state.watchers[0]!.emit(workerPatch())
     await recovery
     expect(controller!.applyPatch).toHaveBeenCalledOnce()
     expect(controller!.reloadRuntime).not.toHaveBeenCalled()
@@ -287,7 +270,7 @@ describe('DevSession', () => {
       expect.objectContaining({ runtimeName: 'api' }),
     )
 
-    state.watchers[0]!.emit(workerPatch('api:0'))
+    state.watchers[0]!.emit(workerPatch())
     await vi.waitFor(() =>
       expect(controller!.reloadRuntime).toHaveBeenCalledOnce(),
     )
@@ -305,7 +288,7 @@ describe('DevSession deferred host restarts', () => {
     const { session, probe } = await startSession()
     const [controller] = state.controllers
     // An applied patch leaves the output on disk behind the running threads.
-    state.watchers[0]!.emit(workerPatch('api:0'))
+    state.watchers[0]!.emit(workerPatch())
     await vi.waitFor(() =>
       expect(probe.emit).toHaveBeenCalledWith(
         'runtime:patch-applied',
@@ -357,7 +340,7 @@ describe('DevSession deferred host restarts', () => {
     expect(failed.stop).toHaveBeenCalledOnce()
 
     state.startFails = false
-    state.watchers[0]!.emit(workerPatch('api:1'))
+    state.watchers[0]!.emit(workerPatch())
     await vi.waitFor(() => expect(state.controllers).toHaveLength(3))
     // The patch alone is not in the output the restart loads.
     expect(state.watchers[0]!.requests).toContainEqual({
@@ -365,14 +348,7 @@ describe('DevSession deferred host restarts', () => {
       runtimeName: 'api',
     })
     expect(failed.applyPatch).not.toHaveBeenCalled()
-    await vi.waitFor(() =>
-      expect(state.watchers[0]!.requests).toContainEqual(
-        expect.objectContaining({
-          type: 'patch-client-started',
-          clientId: 'api:2',
-        }),
-      ),
-    )
+    await waitForThread(probe, 'api:2')
     await expectOpen(session)
   })
 
@@ -401,26 +377,30 @@ async function startSession() {
     probe,
   })
   await session.start()
-  await vi.waitFor(() =>
-    expect(state.watchers[0]?.requests).toContainEqual(
-      expect.objectContaining({ type: 'patch-client-started' }),
-    ),
-  )
+  await waitForThread(probe, 'api:0')
   return { session, probe }
 }
 
-function workerPatch(clientId: string): WatcherEvent {
+async function waitForThread(
+  probe: { emit: ReturnType<typeof vi.fn> },
+  threadId: string,
+) {
+  await vi.waitFor(() =>
+    expect(probe.emit).toHaveBeenCalledWith(
+      'runtime:thread-started',
+      expect.objectContaining({ threadId }),
+    ),
+  )
+}
+
+function workerPatch(): WatcherEvent {
   const update: WorkerUpdate = {
-    type: 'Patch',
-    filename: 'patch.js',
-    seq: 1,
+    type: 'Changed',
     changedIds: [],
+    staleIds: [],
+    gen: 1,
   }
-  return {
-    type: 'worker-patch',
-    runtimeName: 'api',
-    updates: [{ clientId, update }],
-  }
+  return { type: 'worker-patch', runtimeName: 'api', update }
 }
 
 // The session is still serving: stopping it now is its first outcome.

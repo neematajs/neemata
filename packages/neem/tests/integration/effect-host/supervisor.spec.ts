@@ -176,19 +176,13 @@ describe('RuntimeSupervisor', () => {
     readiness.length = 0
 
     // The fixture worker has no patch client, so the worker rejects the patch.
-    const [thread] = supervisor.listThreads()
     const result = await Effect.runPromise(
-      supervisor.applyPatch([
-        {
-          clientId: thread!.id,
-          update: {
-            type: 'Patch',
-            filename: 'patch.js',
-            seq: 1,
-            changedIds: [],
-          },
-        },
-      ]),
+      supervisor.applyPatch({
+        type: 'Changed',
+        changedIds: [],
+        staleIds: [],
+        gen: 1,
+      }),
     )
     expect(result).toMatchObject({ outcome: 'rejected' })
     expect(readiness).toEqual([false, true])
@@ -217,12 +211,8 @@ describe('RuntimeSupervisor', () => {
     await Effect.runPromise(supervisor.start())
     published.length = 0
 
-    const [thread] = supervisor.listThreads()
     const update = { type: 'FullReload' as const }
-    const patch = () =>
-      Effect.runPromise(
-        supervisor.applyPatch([{ clientId: thread!.id, update }]),
-      )
+    const patch = () => Effect.runPromise(supervisor.applyPatch(update))
     expect(await patch()).toMatchObject({ outcome: 'applied' })
     expect(published).toEqual([
       {

@@ -89,5 +89,6 @@ function resolveManifestArtifact(
     owner: artifact.owner,
     file: resolve(outDir, artifact.file),
     outDir: resolve(outDir, artifact.outDir),
+    hmrGeneration: artifact.hmrGeneration,
   }
 }

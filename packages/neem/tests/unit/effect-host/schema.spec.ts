@@ -51,10 +51,10 @@ describe('Effect boundary schemas', () => {
     ).toThrow()
     expect(() =>
       Schema.decodeUnknownSync(workerUpdateSchema)({
-        type: 'Patch',
-        filename: 'patch.js',
-        seq: '1',
+        type: 'Changed',
         changedIds: [],
+        staleIds: [],
+        gen: '1',
       }),
     ).toThrow()
   })

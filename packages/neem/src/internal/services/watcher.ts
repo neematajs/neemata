@@ -24,6 +24,7 @@ import {
   preloadManifestSchema,
   writeManifest,
 } from '../manifest/manifest.ts'
+import { servePatches } from '../patch-channel.ts'
 import { importDefault, serializeError } from '../utils.ts'
 
 export type WatcherServiceOptions = {
@@ -46,6 +47,7 @@ export class WatcherService {
   private readonly refreshing = new Set<string>()
   private logger: Logger | undefined
   private stopped = false
+  private closePatches: (() => void) | undefined
 
   constructor(private readonly options: WatcherServiceOptions) {}
 
@@ -67,24 +69,6 @@ export class WatcherService {
       manifestFile: manifest.manifestFile,
       configSignalFiles: this.getConfigSignalFiles(graph),
     }
-  }
-
-  async addPatchClient(runtimeName: string, clientId: string): Promise<void> {
-    await this.graphWatcher?.addPatchClient(runtimeName, clientId)
-  }
-
-  async removePatchClient(
-    runtimeName: string,
-    clientId: string,
-  ): Promise<void> {
-    await this.graphWatcher?.removePatchClient(runtimeName, clientId)
-  }
-
-  async notifyPatchDelivered(
-    runtimeName: string,
-    filenames: readonly string[],
-  ): Promise<void> {
-    await this.graphWatcher?.notifyPatchDelivered(runtimeName, filenames)
   }
 
   async ensureWorkerOutput(
@@ -110,6 +94,7 @@ export class WatcherService {
     this.logger?.debug('Neem watcher stopping')
     const graphWatcher = this.graphWatcher
     this.graphWatcher = undefined
+    this.closePatches?.()
 
     await graphWatcher?.close()
     await this.changes.waitIdle()
@@ -165,8 +150,8 @@ export class WatcherService {
     const graphWatcher = await watchGraph(graph, {
       onChange: (change) => this.handleChange(change),
       onError: (error) => this.reportError(error),
-      onUpdates: (runtimeName, updates) =>
-        this.emit({ type: 'worker-patch', runtimeName, updates }),
+      onUpdates: (runtimeName, update) =>
+        this.emit({ type: 'worker-patch', runtimeName, update }),
       onUpdateError: async (runtimeName, error) => {
         this.logger?.error(
           { err: error, runtimeName },
@@ -182,6 +167,10 @@ export class WatcherService {
 
     const compiled = await graphWatcher.ready
     this.graphWatcher = graphWatcher
+    this.closePatches = servePatches(
+      this.options.outDir,
+      (runtimeName, query) => graphWatcher.renderPatch(runtimeName, query),
+    )
     return this.writeManifestSnapshot(compiled)
   }
 

@@ -32,10 +32,10 @@ export type FatalFrame = readonly [typeof FATAL_FRAME, WorkerFatal]
 // that may be undefined, and `optionalKey` rejects a present undefined key.
 export const workerUpdateSchema = Schema.Union([
   Schema.Struct({
-    type: Schema.Literal('Patch'),
-    filename: Schema.String,
-    seq: Schema.Int,
+    type: Schema.Literal('Changed'),
     changedIds: Schema.Array(Schema.String),
+    staleIds: Schema.Array(Schema.String),
+    gen: Schema.Int,
   }),
   Schema.Struct({
     type: Schema.Literal('FullReload'),
@@ -46,13 +46,11 @@ export const workerUpdateSchema = Schema.Union([
 const patchResult = Schema.Union([
   Schema.Struct({
     outcome: Schema.Literal('applied'),
-    delivered: Schema.Boolean,
     patches: Schema.Int,
     upstreams: runtimeUpstreamsSchema,
   }),
   Schema.Struct({
     outcome: Schema.Literals(['rejected', 'unavailable']),
-    delivered: Schema.Boolean,
     patches: Schema.Int,
     reason: Schema.String,
   }),
@@ -65,10 +63,7 @@ const ExitBudget = {
 export const ThreadRpcs = RpcGroup.make(
   Rpc.make('start', { success: runtimeUpstreamsSchema, error: startFailure }),
   Rpc.make('patch', {
-    payload: {
-      update: workerUpdateSchema,
-      url: Schema.optional(Schema.String),
-    },
+    payload: { update: workerUpdateSchema },
     success: patchResult,
   }),
   Rpc.make('stop', { payload: ExitBudget }),

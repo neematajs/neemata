@@ -7,15 +7,14 @@
 const RETRY_MISSING = process.versions.bun !== undefined
 
 /**
- * Imports a patch file. The compiler writes it before any thread hears about
- * it, so on Bun a first "not found" means a stale resolver cache, not a
- * missing file.
+ * Imports a patch file. The watcher writes it before it answers the pull, so
+ * on Bun a first "not found" means a stale resolver cache, not a missing file.
  *
  * Bun resolves through one directory cache shared by every thread. A thread
  * that misses a file in a cached directory evicts that directory and resolves
  * again, but only while it is still cached: when threads miss at once, one
- * evicts and the rest report the module missing. Each thread of a runtime gets
- * its own new patch file in the same directory at the same moment. By the
+ * evicts and the rest report the module missing. Threads of a runtime pull
+ * patch files from the same directory at the same moment. By the
  * second attempt the directory is either re-read or evicted, so it resolves.
  */
 export async function importPatch(

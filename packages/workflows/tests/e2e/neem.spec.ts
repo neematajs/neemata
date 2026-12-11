@@ -22,7 +22,7 @@ import {
   spawnNeem,
   spawnNode,
   waitFor,
-  waitForPatchClients,
+  waitForPatchableRuntime,
 } from '../../../neem/tests/e2e/support/e2e.ts'
 import { createTempDir } from '../../../neem/tests/support/temp.ts'
 import { Greeting } from '../fixtures/neem/app.ts'
@@ -217,8 +217,8 @@ it('replaces the workers of an edited worker in development, stopping the old on
     30_000,
     () => output(neem),
   )
-  // An edit before every thread registered restarts the runtime instead.
-  await waitForPatchClients(neem, { threads: threads.length })
+  // An edit before the runtime is ready restarts it instead.
+  await waitForPatchableRuntime(neem, { threads: threads.length })
 
   await editWorkerFile(
     neem,

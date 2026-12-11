@@ -307,8 +307,7 @@ old instance's stop and that update fail. Every restart of a patched runtime,
 including host recovery after a crash, first rewrites the worker output so it
 loads the accepted patches.
 
-A rejected or failed patch, a thread that was not
-registered for the update, an update to a module that has not run yet (such as
+A rejected or failed patch, an update to a module that has not run yet (such as
 one reached only through a pending dynamic `import()`), or a worker declaring
 `reload: 'thread'` falls back to restarting the runtime: all of its worker
 threads and its host runner start again from fresh output. Fallback logs

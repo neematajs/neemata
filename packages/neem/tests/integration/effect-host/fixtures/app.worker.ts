@@ -32,7 +32,6 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
     if (data.holdPatch) {
       // Stands in for the patch client a DevEngine build installs.
       ;(globalThis as { __neem_patches__?: unknown }).__neem_patches__ = {
-        clientId: data.id,
         apply: () => {
           // Its own channel: `start` takes over the shared one's handler.
           const releases = new BroadcastChannel('neem-unit')
@@ -41,7 +40,7 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
             releases.onmessage = (event) => {
               if (event.data?.release !== data.id) return
               releases.close()
-              resolve({ outcome: 'rejected', delivered: false, reason: 'held' })
+              resolve({ outcome: 'rejected', reason: 'held' })
             }
           })
         },
@@ -54,7 +53,6 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
         }
       ).__neem_accept_worker__!
       ;(globalThis as { __neem_patches__?: unknown }).__neem_patches__ = {
-        clientId: data.id,
         // What the DevEngine client does once the worker module re-ran.
         apply: async () => {
           await accept(
@@ -68,7 +66,7 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
               }),
             }),
           )
-          return { outcome: 'applied', delivered: true }
+          return { outcome: 'applied' }
         },
       }
     }

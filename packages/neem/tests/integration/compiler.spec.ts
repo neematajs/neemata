@@ -539,9 +539,9 @@ describe('Neem compiler', () => {
       const received: unknown[] = []
       let settled = createFuture<unknown>()
       const watcher = await watchGraph(workerGraph, {
-        onUpdates: (_runtimeName, updates) => {
-          received.push(updates)
-          settled.resolve(updates)
+        onUpdates: (_runtimeName, update) => {
+          received.push(update)
+          settled.resolve(update)
         },
         onUpdateError: (_runtimeName, error) => {
           received.push(error)
@@ -549,7 +549,6 @@ describe('Neem compiler', () => {
         },
       })
       try {
-        await watcher.addPatchClient('api', 'client')
         // Metadata-only hardlink link/unlink reproduces concurrent pnpm
         // install + cleanup touching the shared store inode.
         await link(storeFile, linkCopy)
@@ -565,14 +564,12 @@ describe('Neem compiler', () => {
             "export const value = 'v2'\n",
             () => settled.promise,
           ),
-        ).toEqual([
+        ).toEqual(
           expect.objectContaining({
-            update: expect.objectContaining({
-              type: 'Patch',
-              changedIds: [expect.stringMatching(/value\.ts$/)],
-            }),
+            type: 'Changed',
+            changedIds: [expect.stringMatching(/value\.ts$/)],
           }),
-        ])
+        )
         expect(received).toHaveLength(1)
       } finally {
         await watcher.close()
@@ -605,7 +602,7 @@ describe('Neem compiler', () => {
       }
       const settled = createFuture<unknown>()
       const watcher = await watchGraph(workerGraph, {
-        onUpdates: (_runtimeName, updates) => settled.resolve(updates),
+        onUpdates: (_runtimeName, update) => settled.resolve(update),
         onUpdateError: (_runtimeName, error) => settled.resolve(error),
       })
       try {
@@ -613,18 +610,13 @@ describe('Neem compiler', () => {
         expect(devSpy.dev.mock.calls[0]?.[2]?.watch).toMatchObject({
           watcher: { usePolling: true, pollInterval: 25 },
         })
-        await watcher.addPatchClient('api', 'client')
         expect(
           await editUntilReported(
             valueFile,
             "export const value = 'v2'\n",
             () => settled.promise,
           ),
-        ).toEqual([
-          expect.objectContaining({
-            update: expect.objectContaining({ type: 'Patch' }),
-          }),
-        ])
+        ).toEqual(expect.objectContaining({ type: 'Changed' }))
       } finally {
         await watcher.close()
       }
@@ -655,22 +647,17 @@ describe('Neem compiler', () => {
       }
       let settled = createFuture<unknown>()
       const watcher = await watchGraph(workerGraph, {
-        onUpdates: (_runtimeName, updates) => settled.resolve(updates),
+        onUpdates: (_runtimeName, update) => settled.resolve(update),
         onUpdateError: (_runtimeName, error) => settled.resolve(error),
       })
       try {
-        await watcher.addPatchClient('api', 'client')
         expect(
           await editUntilReported(
             valueFile,
             "export const value = 'v2'\n",
             () => settled.promise,
           ),
-        ).toEqual([
-          expect.objectContaining({
-            update: expect.objectContaining({ type: 'Patch' }),
-          }),
-        ])
+        ).toEqual(expect.objectContaining({ type: 'Changed' }))
 
         settled = createFuture<unknown>()
         expect(
@@ -738,11 +725,10 @@ describe('Neem compiler', () => {
         onError: (error) => {
           errors.push(error)
         },
-        onUpdates: (_runtimeName, updates) => settled.resolve(updates),
+        onUpdates: (_runtimeName, update) => settled.resolve(update),
         onUpdateError: (_runtimeName, error) => settled.resolve(error),
       })
       try {
-        await watcher.addPatchClient('api', 'client')
         // A directory in its place makes the asset write fail.
         await rm(assetFile, { force: true })
         await mkdir(assetFile)
@@ -763,11 +749,7 @@ describe('Neem compiler', () => {
             "export const value = 'v3'\n",
             () => settled.promise,
           ),
-        ).toEqual([
-          expect.objectContaining({
-            update: expect.objectContaining({ type: 'Patch' }),
-          }),
-        ])
+        ).toEqual(expect.objectContaining({ type: 'Changed' }))
         expect(await readFile(assetFile, 'utf8')).toContain('v3')
       } finally {
         await watcher.close()

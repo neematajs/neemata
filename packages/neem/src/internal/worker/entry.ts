@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url'
 import { parentPort, workerData as rawWorkerData } from 'node:worker_threads'
 
 import * as NodeWorkerRunner from '@effect/platform-node/NodeWorkerRunner'
@@ -10,12 +11,13 @@ import type { NeemRuntimeWorker } from '../../shared/types.ts'
 import type { WorkerUpdate } from '../build/updates.ts'
 import type { ThreadWorkerData, WorkerPatchResult } from '../protocol.ts'
 import type { PatchGlobal } from './patch-globals.ts'
-import type { PatchClientResult } from './protocol.ts'
+import type { PatchOutcome } from './protocol.ts'
 import { isNeemRuntimeWorker } from '../../public/worker.ts'
 import { hostSettings } from '../config.ts'
-import { exitBudget } from '../host/lifecycle.ts'
+import { DEFAULT_REQUEST_TIMEOUT_MS, exitBudget } from '../host/lifecycle.ts'
 import { attempt, Deadline } from '../lifetime.ts'
 import { childLogger, resolveManifestLogger, runtimeLabel } from '../logger.ts'
+import { createPatchPuller } from '../patch-channel.ts'
 import { ThreadRpcs } from '../protocol.ts'
 import { inheritSourceMaps } from '../source-maps.ts'
 import { importDefault, normalizeError } from '../utils.ts'
@@ -70,9 +72,20 @@ const load = Effect.gen(function* () {
       () => import(devRuntimeUrl) as Promise<{ DevRuntime: unknown }>,
     )
     patchGlobal.__neem_dev_runtime__ = runtimeModule.DevRuntime
+    const pull = createPatchPuller(
+      data.outDir,
+      data.runtimeName,
+      DEFAULT_REQUEST_TIMEOUT_MS,
+    )
+    patchGlobal.__neem_pull_patch__ = async (query) => {
+      const patch = await pull(query)
+      if (patch.type === 'Reload') return { reload: patch.reason }
+      await importPatch(pathToFileURL(patch.file).href)
+      return {}
+    }
   }
   // The patch client reads these while the artifact evaluates.
-  patchGlobal.__neem_patch_client_id__ = data.patchClientId
+  patchGlobal.__neem_output_generation__ = data.artifact.hmrGeneration
   patchGlobal.__neem_patch_guard__ = () => runtime.refusal()
   patchGlobal.__neem_accept_worker__ = acceptWorker
   const worker = yield* attempt(() =>
@@ -108,35 +121,21 @@ async function acceptWorker(next: unknown): Promise<void> {
   await Effect.runPromise(runtime.replace(next))
 }
 
-async function applyUpdate(
-  update: WorkerUpdate,
-  url: string | undefined,
-): Promise<WorkerPatchResult> {
+async function applyUpdate(update: WorkerUpdate): Promise<WorkerPatchResult> {
   const client = patchGlobal.__neem_patches__
-  // The client decides whether the patch file loads at all; a skipped import
-  // leaves the patch undelivered.
-  const load = () =>
-    url
-      ? importPatch(url)
-      : Promise.reject(new Error('Patch update carries no file URL'))
-  let result: PatchClientResult
+  let result: PatchOutcome
   try {
     result = client
-      ? await client.apply(update, load)
+      ? await client.apply(update)
       : {
           outcome: 'rejected',
-          delivered: false,
           reason: 'Worker artifact was not built with Rolldown DevEngine',
         }
-    if (result.outcome === 'applied' && update.type === 'Patch') patches++
+    if (result.outcome === 'applied' && update.type === 'Changed') patches++
   } catch (error) {
     // The client classifies every failure after it starts touching modules;
     // one escaping it happened before that.
-    result = {
-      outcome: 'rejected',
-      delivered: false,
-      reason: normalizeError(error).message,
-    }
+    result = { outcome: 'rejected', reason: normalizeError(error).message }
   }
   return result.outcome === 'applied'
     ? { ...result, patches, upstreams: runtime.getUpstreams() }
@@ -158,8 +157,8 @@ const stop = (exitBy: number) =>
 
 const handlers = ThreadRpcs.toLayer({
   start: () => Deferred.await(runtime.ready),
-  patch: ({ update, url }) =>
-    runtime.patch(Effect.promise(() => applyUpdate(update, url))),
+  patch: ({ update }) =>
+    runtime.patch(Effect.promise(() => applyUpdate(update))),
   stop: ({ exitBy }) => stop(exitBy),
 })
 

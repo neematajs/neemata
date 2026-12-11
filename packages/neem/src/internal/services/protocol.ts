@@ -1,4 +1,4 @@
-import type { WorkerUpdateBatch } from '../build/updates.ts'
+import type { WorkerUpdate } from '../build/updates.ts'
 import type { NoParams } from '../rpc.ts'
 import type { SerializedError } from '../utils.ts'
 
@@ -17,12 +17,6 @@ export type WatcherCommands = {
     result: WatcherStartResult
   }
   stop: { params: NoParams; result: void }
-  'patch-client-started': { params: PatchClientParams; result: void }
-  'patch-client-stopped': { params: PatchClientParams; result: void }
-  'patch-delivered': {
-    params: { runtimeName: string; filenames: readonly string[] }
-    result: void
-  }
   'ensure-worker-output': {
     params: { runtimeName: string }
     result: WatcherManifestIdentity | undefined
@@ -32,8 +26,6 @@ export type WatcherCommands = {
 export const WATCHER_SERIAL_COMMANDS = [
   'start',
 ] as const satisfies readonly (keyof WatcherCommands)[]
-
-type PatchClientParams = { runtimeName: string; clientId: string }
 
 export type WatcherStartResult = {
   manifestFile: string
@@ -59,7 +51,7 @@ export type WatcherEvent =
   | {
       type: 'worker-patch'
       runtimeName: string
-      updates: WorkerUpdateBatch
+      update: WorkerUpdate
     }
   | { type: 'worker-patch-failed'; runtimeName: string; reason: string }
   | ({ type: 'ready' } & WatcherManifestIdentity)

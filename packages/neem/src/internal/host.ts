@@ -17,7 +17,7 @@ import type {
   NeemRuntimeServerState,
   NeemRuntimeUpstream,
 } from '../shared/types.ts'
-import type { WorkerUpdateBatch } from './build/updates.ts'
+import type { WorkerUpdate } from './build/updates.ts'
 import type { HostContext, ThreadLifecycleEvent } from './context.ts'
 import type { RecoveryOptions } from './host/recovery.ts'
 import type { RuntimeSnapshot } from './manifest/snapshot.ts'
@@ -245,7 +245,7 @@ export class Host {
 
   applyPatch(
     runtimeName: string,
-    updates: WorkerUpdateBatch,
+    update: WorkerUpdate,
   ): Effect.Effect<RuntimePatchResult> {
     return this.operation(
       Effect.suspend(() => {
@@ -253,12 +253,11 @@ export class Host {
         if (!runtime) {
           return Effect.succeed<RuntimePatchResult>({
             outcome: 'rejected',
-            deliveredFiles: [],
             reason: `Runtime [${runtimeName}] is not running`,
           })
         }
         const served = runtime.getUpstreams()
-        return runtime.applyPatch(updates).pipe(
+        return runtime.applyPatch(update).pipe(
           Effect.tap((result) => {
             const upstreams = runtime.getUpstreams()
             if (
