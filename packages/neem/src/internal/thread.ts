@@ -1,6 +1,4 @@
 import type { MessagePort } from 'node:worker_threads'
-import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { MessageChannel } from 'node:worker_threads'
 
 import type * as Fiber from 'effect/Fiber'
@@ -245,16 +243,11 @@ export class Thread {
     if (this.state !== 'ready' || !worker) {
       return Effect.succeed({
         outcome: 'rejected',
-        delivered: false,
         patches: this.patches,
         reason: `Worker [${this.name}] is not ready`,
       })
     }
-    const url =
-      update.type === 'Patch'
-        ? pathToFileURL(resolve(this.artifact.outDir, update.filename)).href
-        : undefined
-    return worker.client.patch({ update, url }).pipe(
+    return worker.client.patch({ update }).pipe(
       Effect.mapError(requestError),
       Effect.timeoutOrElse({
         duration: DEFAULT_REQUEST_TIMEOUT_MS,
@@ -320,7 +313,7 @@ export class Thread {
     this.logger.error({ err: error }, 'Neem worker failed')
   }
 
-  // Only a worker that announced itself as a patch client leaves as one.
+  // Only a worker that reported its start reports its stop.
   private onExit(): void {
     if (this.readyAt === undefined) return
     this.options.context.onThreadEvent?.({
@@ -368,7 +361,6 @@ export class Thread {
       outDir: snapshot.outDir,
       logger: snapshot.manifest.config.logger,
       port: this.transferPort,
-      patchClientId: this.id,
       devRuntimeUrl:
         snapshot.mode === 'development'
           ? import.meta.resolve('rolldown/experimental/runtime')

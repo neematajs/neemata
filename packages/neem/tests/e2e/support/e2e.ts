@@ -313,9 +313,9 @@ export async function editWorkerFile(
 
 /**
  * Waits until a runtime that (re)started after probe sequence `since` accepts
- * patches: `threads` of its threads are registered as patch clients, and the
- * host started or recovery restarted the runtime. Edits made earlier fall back
- * to replacing the threads instead of patching them.
+ * patches: `threads` of its threads started, and the host started or recovery
+ * restarted the runtime. Edits made earlier fall back to replacing the threads
+ * instead of patching them.
  */
 export async function waitForPatchClients(
   neem: SpawnedNeem,
@@ -328,8 +328,7 @@ export async function waitForPatchClients(
     () => {
       const events = neem.events().filter((event) => event.sequence > since)
       const registered = events.filter(
-        (event) =>
-          event.event === 'runtime:patch-client-registered' && ofRuntime(event),
+        (event) => event.event === 'runtime:thread-started' && ofRuntime(event),
       )
       const ready = events.some(
         (event) =>

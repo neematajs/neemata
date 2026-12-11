@@ -8,7 +8,6 @@ import type {
 import type { ManifestLogger } from '../manifest/manifest.ts'
 
 export type RuntimeWorkerData = {
-  patchClientId: string
   mode: NeemMode
   runtimeName: string
   name: string
@@ -34,15 +33,9 @@ export type PatchOutcome =
   | { outcome: 'rejected'; reason: string }
   | { outcome: 'unavailable'; reason: string }
 
-// What the injected DevEngine patch client returns for one update.
-export type PatchClientResult = PatchOutcome & {
-  // Whether the patch file was imported; DevEngine counts it as delivered.
-  delivered: boolean
-}
-
 // An applied patch may have replaced the instance, so it reports what the
 // thread serves now.
-export type WorkerPatchResult = PatchClientResult & { patches: number } & (
+export type WorkerPatchResult = PatchOutcome & { patches: number } & (
     | { outcome: 'applied'; upstreams: readonly NeemRuntimeUpstream[] }
     | { outcome: 'rejected' | 'unavailable' }
   )

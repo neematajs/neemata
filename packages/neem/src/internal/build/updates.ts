@@ -1,22 +1,16 @@
 /**
- * Neem's description of one DevEngine update for one worker thread. The
- * compiler maps Rolldown's own type to this at its boundary, so supervision
- * code does not depend on `rolldown/experimental`. A patch carries no code:
- * the compiler has written it to disk before the update is sent, and the
- * thread imports it from there.
+ * Neem's description of one DevEngine update. The compiler maps Rolldown's
+ * own type to this at its boundary, so supervision code does not depend on
+ * `rolldown/experimental`. Every thread of a runtime gets the same update: it
+ * carries no code, and each thread pulls what it lacks over the patch channel
+ * (patch-channel.ts).
  */
 export type WorkerUpdate =
   | {
-      type: 'Patch'
-      filename: string
-      seq: number
+      type: 'Changed'
       changedIds: readonly string[]
+      staleIds: readonly string[]
+      gen: number
     }
   | { type: 'FullReload'; reason?: string }
   | { type: 'Noop' }
-
-// One update per registered patch client (worker thread).
-export type WorkerUpdateBatch = readonly {
-  clientId: string
-  update: WorkerUpdate
-}[]

@@ -9,9 +9,9 @@ import type {
 } from '../../shared/types.ts'
 
 // Rolldown's own resolver, so entries follow the same resolver version and
-// tsconfig handling as the bundle. A standalone oxc-resolver drifts from it:
-// 11.25 applies tsconfig `customConditions` and gives files outside `include`
-// the nearest tsconfig, while Rolldown 1.4 bundles without either.
+// tsconfig handling as the bundle. Since Rolldown 1.5 both apply tsconfig
+// `customConditions`; the bundle gives a file outside every tsconfig's
+// `include` no tsconfig, which is the resolver's `'auto-strict'`.
 
 // The resolver reads its Yarn PnP default from this variable. The oxc-resolver
 // package set it on load; Rolldown's export does not.
@@ -167,7 +167,7 @@ function toTsconfig(
   if (typeof value === 'string') {
     return { configFile: resolve(value), references: 'auto' }
   }
-  return 'auto'
+  return 'auto-strict'
 }
 
 function unique(values: string[]): string[] {

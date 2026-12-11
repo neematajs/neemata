@@ -69,8 +69,6 @@ export class DevSession {
   // Restarts that find a stale worker failing to build wait here for its next
   // successful build rather than load output older than the running code.
   private readonly freshness = new DevFreshness()
-  // Threads registered with the current watcher; a new watcher knows none.
-  private readonly patchClients = new Set<string>()
   // Resolved once per host start; runtime reloads reuse it.
   private hostLogger: Logger | undefined
   // From the latest manifest; sizes the session's stop budget.
@@ -170,7 +168,6 @@ export class DevSession {
       },
     })
     this.watcher = watcher
-    this.patchClients.clear()
     try {
       const result = await watcher.request('start', {
         configFile: this.options.configFile,
@@ -267,9 +264,9 @@ export class DevSession {
   // Rolldown state lives in the watcher thread so that a crash can discard it:
   // only the watcher restarts. Its replacement cleans the output directory and
   // builds everything again, and its ready event restarts the host from that
-  // build, which also registers the new threads as its patch clients. Running
-  // threads are not re-registered: their patch sequence belongs to the dead
-  // watcher, and files may have changed while none was watching.
+  // build. Running threads cannot be patched by the new DevEngine, which
+  // answers their pulls with a reload, and files may have changed while none
+  // was watching.
   private async handleWatcherFailure(
     watcher: WatcherClient,
     error: Error,
@@ -551,59 +548,18 @@ export class DevSession {
 
   private onThreadEvent(event: ThreadLifecycleEvent): void {
     this.options.probe?.emit(`runtime:${event.type}`, { ...event })
-    this.enqueue(() => this.handleThreadEvent(event))
-  }
-
-  private async handleThreadEvent(event: ThreadLifecycleEvent): Promise<void> {
-    const watcher = this.watcher
-    if (this.stopped || !watcher) return
-    const { runtimeName, threadId, type } = event
-    const started = type === 'thread-started'
-    // Only the watcher a thread registered with can unregister it.
-    if (!started && !this.patchClients.delete(threadId)) return
-    try {
-      await watcher.request(
-        started ? 'patch-client-started' : 'patch-client-stopped',
-        { runtimeName, clientId: threadId },
-      )
-    } catch (error) {
-      // A watcher that died meanwhile is restarting with the runtime.
-      if (this.watcher !== watcher) return
-      throw error
-    }
-    if (started && this.watcher === watcher) {
-      this.patchClients.add(threadId)
-      // `thread-started` precedes registration; edits before this event fall
-      // back to replacing the threads instead of patching them. The runtime
-      // also rejects patches until it is ready (`runtime:ready` or
-      // `runtime:recovered`), which can come before or after this event.
-      this.options.probe?.emit('runtime:patch-client-registered', {
-        runtimeName,
-        threadId,
-      })
-    }
   }
 
   private async applyPatch(
     event: Extract<WatcherEvent, { type: 'worker-patch' }>,
   ): Promise<void> {
-    const { runtimeName, updates } = event
+    const { runtimeName, update } = event
     // No host runs after a failed restart, and the deferred restart has just
     // retried on this build, so there is nothing to patch.
     if (!this.controller) return
-    if (!updates.length) {
-      await this.fallback(runtimeName, 'No active patch clients')
-      return
-    }
     let patch: RuntimePatchResult | undefined
     try {
-      patch = await this.controller?.applyPatch(runtimeName, updates)
-      if (patch?.deliveredFiles.length) {
-        await this.watcher?.request('patch-delivered', {
-          runtimeName,
-          filenames: patch.deliveredFiles,
-        })
-      }
+      patch = await this.controller?.applyPatch(runtimeName, update)
     } catch (error) {
       if (isOperationAborted(error) || this.stopped) return
       // An unavailable runtime is already recovering; a reload on top of

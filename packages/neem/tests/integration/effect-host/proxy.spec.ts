@@ -187,19 +187,13 @@ it('keeps a stopping host unready when the stop interrupts a patch in flight', a
   try {
     await Effect.runPromise(host.start())
     expect(native.published.at(-1)).toBe(true)
-    const [thread] = host.getHealth().runtimes[0]!.threads
     const patching = Effect.runFork(
-      host.applyPatch('app', [
-        {
-          clientId: thread!.id,
-          update: {
-            type: 'Patch',
-            filename: 'patch.js',
-            seq: 1,
-            changedIds: [],
-          },
-        },
-      ]),
+      host.applyPatch('app', {
+        type: 'Changed',
+        changedIds: [],
+        staleIds: [],
+        gen: 1,
+      }),
     )
     await workers.waitFor('held:patch')
     expect(native.published.at(-1)).toBe(false)

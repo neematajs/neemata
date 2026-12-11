@@ -21,7 +21,7 @@ async function writeFiles(root: string, files: Record<string, unknown>) {
 
 // Entries follow Rolldown's tsconfig handling, not standalone oxc-resolver 11.25.
 describe('resolveBuildEntry', () => {
-  it('ignores tsconfig customConditions', async () => {
+  it('applies tsconfig customConditions', async () => {
     const root = await realpath(await createTempDir('neem-resolver-'))
     await writeFiles(root, {
       'tsconfig.json': {
@@ -40,7 +40,7 @@ describe('resolveBuildEntry', () => {
 
     expect(
       resolveBuildEntry(resolve(root, 'neem.runtime.ts'), '@demo/worker'),
-    ).toBe(resolve(root, 'node_modules/@demo/worker/index.js'))
+    ).toBe(resolve(root, 'node_modules/@demo/worker/dev.js'))
   })
 
   it('applies tsconfig paths only to files the tsconfig includes', async () => {

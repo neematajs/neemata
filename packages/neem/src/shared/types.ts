@@ -75,6 +75,11 @@ export type NeemResolvedArtifact = {
   owner: NeemArtifactOwner
   file: string
   outDir: string
+  /**
+   * Development worker output only: the DevEngine HMR generation the output
+   * was rendered at, which its threads start from.
+   */
+  hmrGeneration?: number
 }
 
 export type NeemArtifactRegistry = {

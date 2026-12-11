@@ -12,7 +12,7 @@ import {
 
 import type { MaybePromise } from '@nmtjs/common'
 import type { OutputOptions, PreRenderedAsset, RolldownOutput } from 'rolldown'
-import type { BindingClientHmrUpdate } from 'rolldown/experimental'
+import type { BindingHmrUpdate } from 'rolldown/experimental'
 import { createFuture } from '@nmtjs/common'
 import * as rolldown from 'rolldown'
 import { dev } from 'rolldown/experimental'
@@ -26,6 +26,7 @@ import type {
   NeemResolvedArtifact,
   NeemRolldownPlugin,
 } from '../../shared/types.ts'
+import type { RenderedPatch } from '../patch-channel.ts'
 import type {
   BuildGraph,
   BuildGroup,
@@ -33,7 +34,7 @@ import type {
   PluginBuildNode,
   RuntimeBuildNode,
 } from './graph.ts'
-import type { WorkerUpdate, WorkerUpdateBatch } from './updates.ts'
+import type { WorkerUpdate } from './updates.ts'
 import { mergeRolldownOptions } from '../../shared/rolldown.ts'
 import { normalizeError, toFilePath } from '../utils.ts'
 import { NEEM_DEV_RUNTIME } from './dev-runtime.ts'
@@ -88,9 +89,7 @@ export type TargetWatcher = {
 }
 
 type PatchController = {
-  addClient: (clientId: string) => Promise<void>
-  removeClient: (clientId: string) => Promise<void>
-  delivered: (filenames: readonly string[]) => Promise<void>
+  renderPatch: (query: string) => Promise<RenderedPatch>
   ensureOutput: () => Promise<void>
 }
 
@@ -100,12 +99,7 @@ type WatchHandlers = {
 }
 
 export type GraphWatcher = {
-  addPatchClient: (runtimeName: string, clientId: string) => Promise<void>
-  removePatchClient: (runtimeName: string, clientId: string) => Promise<void>
-  notifyPatchDelivered: (
-    runtimeName: string,
-    filenames: readonly string[],
-  ) => Promise<void>
+  renderPatch: (runtimeName: string, query: string) => Promise<RenderedPatch>
   ensureWorkerOutput: (runtimeName: string) => Promise<void>
   ready: Promise<CompiledGraph>
   snapshot: () => CompiledGraph
@@ -163,7 +157,7 @@ export async function watchGraph(
     onError?: (error: Error) => MaybePromise<void>
     onUpdates?: (
       runtimeName: string,
-      updates: WorkerUpdateBatch,
+      update: WorkerUpdate,
     ) => MaybePromise<void>
     onUpdateError?: (runtimeName: string, error: Error) => MaybePromise<void>
   } = {},
@@ -195,7 +189,7 @@ export async function watchGraph(
         {
           onRebuild,
           onError: handlers.onError,
-          onUpdates: (updates) => handlers.onUpdates?.(runtimeName, updates),
+          onUpdates: (update) => handlers.onUpdates?.(runtimeName, update),
           onUpdateError: (error) =>
             handlers.onUpdateError?.(runtimeName, error),
         },
@@ -218,14 +212,15 @@ export async function watchGraph(
 
   return {
     ready,
-    async addPatchClient(runtimeName, clientId) {
-      await controllers.get(runtimeName)?.addClient(clientId)
-    },
-    async removePatchClient(runtimeName, clientId) {
-      await controllers.get(runtimeName)?.removeClient(clientId)
-    },
-    async notifyPatchDelivered(runtimeName, filenames) {
-      await controllers.get(runtimeName)?.delivered(filenames)
+    async renderPatch(runtimeName, query) {
+      const controller = controllers.get(runtimeName)
+      if (!controller) {
+        return {
+          type: 'Reload',
+          reason: `Runtime [${runtimeName}] has no development worker`,
+        }
+      }
+      return controller.renderPatch(query)
     },
     async ensureWorkerOutput(runtimeName) {
       await controllers.get(runtimeName)?.ensureOutput()
@@ -472,7 +467,7 @@ function resolvePollingOptions(config: NeemBuildWatchConfig | undefined): {
 async function watchWorkerTarget(
   target: BuildTarget,
   handlers: WatchHandlers & {
-    onUpdates: (updates: WorkerUpdateBatch) => MaybePromise<void>
+    onUpdates: (update: WorkerUpdate) => MaybePromise<void>
     onUpdateError: (error: Error) => MaybePromise<void>
   },
   watchConfig?: NeemBuildWatchConfig,
@@ -481,7 +476,6 @@ async function watchWorkerTarget(
   const ready = createFuture<CompiledTarget>()
   void ready.promise.catch(() => {})
   let initial = true
-  let chunks: string[] = []
   // Each link reports its own failure and resolves, so one failure never
   // rejects every later link of a long dev session.
   let outputApplied = Promise.resolve()
@@ -489,6 +483,7 @@ async function watchWorkerTarget(
   let updatesApplied = Promise.resolve()
   // A failed asset write fails the next update, which needs those assets.
   let assetFailure: Error | undefined
+  const patchFiles = new Map<string, Promise<void>>()
 
   await mkdir(target.outDir, { recursive: true })
   const { output, ...input } = createRolldownOptions(target, metadata)
@@ -527,10 +522,13 @@ async function watchWorkerTarget(
         ...resolvePollingOptions(watchConfig),
       },
     },
-    onOutput(result) {
+    onOutput(result, info) {
       // DevEngine does not await callbacks. Keep the application promise so a
       // fresh-output request also waits for the compiled snapshot to catch up.
-      outputApplied = settle(applyOutput(result), handlers.onError)
+      outputApplied = settle(
+        applyOutput(result, info?.hmrGeneration),
+        handlers.onError,
+      )
     },
     onAdditionalAssets(result) {
       assetsWritten = assetsWritten.then(() =>
@@ -540,9 +538,12 @@ async function watchWorkerTarget(
         }),
       )
     },
+    // Returns nothing: a returned promise would hold DevEngine's next
+    // rebuild, and applying an update pulls through `renderPatch`, which
+    // waits for that build.
     onHmrUpdates(result) {
       updatesApplied = updatesApplied.then(() =>
-        settle(applyUpdates(result), handlers.onUpdateError),
+        settle(applyUpdate(result), handlers.onUpdateError),
       )
     },
   })
@@ -562,17 +563,7 @@ async function watchWorkerTarget(
     target,
     ready: ready.promise,
     patches: {
-      async addClient(clientId) {
-        await engine.registerClient(clientId)
-        // A full bundle has already delivered every chunk to the new thread.
-        for (const filename of chunks)
-          await engine.notifyPayloadDelivered(filename)
-      },
-      removeClient: (clientId) => engine.removeClient(clientId),
-      async delivered(filenames) {
-        for (const filename of filenames)
-          await engine.notifyPayloadDelivered(filename)
-      },
+      renderPatch,
       async ensureOutput() {
         onWatchBuildStarted()
         try {
@@ -597,12 +588,13 @@ async function watchWorkerTarget(
     },
   }
 
-  async function applyUpdates(
-    result: Error | { updates: BindingClientHmrUpdate[] },
+  async function applyUpdate(
+    result: Error | { update: BindingHmrUpdate },
   ): Promise<void> {
     if (result instanceof Error) throw result
-    // DevEngine reports the assets a patch emitted right after the patch,
-    // from a later callback; yield so they join the chain awaited below.
+    // DevEngine reports the assets an update emitted right after it, from a
+    // later callback; yield so they join the chain awaited below. Threads
+    // pull and run the update's code only once they are written.
     await new Promise<void>((resolve) => setImmediate(resolve))
     await assetsWritten
     const failure = assetFailure
@@ -613,29 +605,56 @@ async function watchWorkerTarget(
         { cause: failure },
       )
     }
-    for (const { update } of result.updates) {
-      if (update.type !== 'Patch') continue
-      await writeOutputFile(target.outDir, update.filename, update.code)
-      if (update.sourcemap && update.sourcemapFilename) {
-        await writeOutputFile(
-          target.outDir,
-          update.sourcemapFilename,
-          update.sourcemap,
-        )
-      }
-    }
-    await handlers.onUpdates(result.updates.map(toWorkerUpdate))
+    await handlers.onUpdates(toWorkerUpdate(result.update))
   }
 
-  async function applyOutput(result: Error | RolldownOutput): Promise<void> {
+  // Threads of one runtime usually send the same query, so a patch is named
+  // by its content and written once; a second writer would truncate the file
+  // under a thread importing it.
+  async function renderPatch(query: string): Promise<RenderedPatch> {
+    const response = await engine.renderPatch(query)
+    if (response.type === 'Reload') return response
+    const { code, sourcemap } = response
+    const name = `__neem_patch_${createHash('sha256')
+      .update(code)
+      .update(sourcemap ?? '')
+      .digest('hex')
+      .slice(0, 16)}.js`
+    let written = patchFiles.get(name)
+    if (!written) {
+      // The map is prepared for a patch file in outDir. Without a map,
+      // `code` is either unmapped or ends with an inline one.
+      written = (async () => {
+        if (sourcemap) {
+          await writeOutputFile(target.outDir, `${name}.map`, sourcemap)
+        }
+        await writeOutputFile(
+          target.outDir,
+          name,
+          sourcemap && output?.sourcemap !== 'hidden'
+            ? `${code}\n//# sourceMappingURL=${name}.map\n`
+            : code,
+        )
+      })()
+      patchFiles.set(name, written)
+      written.catch(() => patchFiles.delete(name))
+    }
+    await written
+    return { type: 'Patch', file: resolve(target.outDir, name) }
+  }
+
+  async function applyOutput(
+    result: Error | RolldownOutput,
+    hmrGeneration: number | undefined,
+  ): Promise<void> {
     if (result instanceof Error) {
       if (initial) ready.reject(result)
       throw result
     }
-    chunks = result.output
-      .filter((item) => item.type === 'chunk')
-      .map((item) => item.fileName)
-    const artifact = createResolvedArtifact(target, result, metadata)
+    const artifact = {
+      ...createResolvedArtifact(target, result, metadata),
+      hmrGeneration,
+    }
     const compiled = { target, artifact }
     if (initial) {
       initial = false
@@ -647,25 +666,19 @@ async function watchWorkerTarget(
 }
 
 // The only place a DevEngine update crosses into Neem's own types.
-function toWorkerUpdate({ clientId, update }: BindingClientHmrUpdate): {
-  clientId: string
-  update: WorkerUpdate
-} {
+function toWorkerUpdate(update: BindingHmrUpdate): WorkerUpdate {
   switch (update.type) {
-    case 'Patch':
+    case 'Changed':
       return {
-        clientId,
-        update: {
-          type: 'Patch',
-          filename: update.filename,
-          seq: update.seq,
-          changedIds: update.changedIds,
-        },
+        type: 'Changed',
+        changedIds: update.changedIds,
+        staleIds: update.staleIds,
+        gen: update.gen,
       }
     case 'FullReload':
-      return { clientId, update: { type: 'FullReload', reason: update.reason } }
+      return { type: 'FullReload', reason: update.reason }
     case 'Noop':
-      return { clientId, update: { type: 'Noop' } }
+      return { type: 'Noop' }
   }
 }
 

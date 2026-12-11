@@ -23,15 +23,6 @@ const server = serveRpc<WatcherCommands, WatcherEvent>(
       })
       return service.start()
     },
-    'patch-client-started': async ({ runtimeName, clientId }) => {
-      await service?.addPatchClient(runtimeName, clientId)
-    },
-    'patch-client-stopped': async ({ runtimeName, clientId }) => {
-      await service?.removePatchClient(runtimeName, clientId)
-    },
-    'patch-delivered': async ({ runtimeName, filenames }) => {
-      await service?.notifyPatchDelivered(runtimeName, filenames)
-    },
     'ensure-worker-output': ({ runtimeName }) =>
       service?.ensureWorkerOutput(runtimeName),
     stop: async (_params, { exitAfterReply }) => {

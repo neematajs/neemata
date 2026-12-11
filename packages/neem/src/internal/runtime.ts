@@ -19,7 +19,7 @@ import type {
   NeemWorkerPoolState,
   NeemWorkerState,
 } from '../shared/types.ts'
-import type { WorkerUpdateBatch } from './build/updates.ts'
+import type { WorkerUpdate } from './build/updates.ts'
 import type { HostContext } from './context.ts'
 import type { RecoveryOptions, RecoveryPolicy } from './host/recovery.ts'
 import type { Deadline } from './lifetime.ts'
@@ -63,8 +63,7 @@ export type RuntimeSupervisorOptions = {
 }
 
 type PatchOutcome = {
-  update: WorkerUpdateBatch[number]['update']
-  thread: Thread | undefined
+  thread: Thread
   result: WorkerPatchResult
 }
 
@@ -175,13 +174,15 @@ export class RuntimeSupervisor {
   }
 
   /**
-   * Applies one DevEngine update to every thread. A thread whose runtime
+   * Applies one DevEngine update to every thread. Each thread tells from the
+   * update's generation whether the output it loaded already has it, or
+   * whether it missed earlier ones and must catch up. A thread whose runtime
    * instance the patch retired without a replacement fails as if it had
    * crashed, so recovery restarts the runtime from the output on disk. A replacement may
    * serve other upstreams, such as a newly assigned port; routing follows
    * before the runtime reports ready again.
    */
-  applyPatch(updates: WorkerUpdateBatch): Effect.Effect<RuntimePatchResult> {
+  applyPatch(update: WorkerUpdate): Effect.Effect<RuntimePatchResult> {
     return Effect.suspend(() => {
       if (this.state !== 'ready') {
         return Effect.succeed(rejected(`Runtime [${this.name}] is not ready`))
@@ -197,41 +198,19 @@ export class RuntimeSupervisor {
           reset: true as const,
         })
       }
-      // A thread registered after DevEngine computed this update may have
-      // loaded output without it.
-      const clients = new Set(updates.map(({ clientId }) => clientId))
-      const missed = threads.find((thread) => !clients.has(thread.id))
-      if (missed) {
-        return Effect.succeed(
-          rejected(`Worker [${missed.name}] started without this update`),
-        )
-      }
-      const byId = new Map(threads.map((thread) => [thread.id, thread]))
       const run = this.current
       const served = this.getUpstreams()
       const patch = Effect.forEach(
-        updates,
-        ({ clientId, update }): Effect.Effect<PatchOutcome> => {
-          const thread = byId.get(clientId)
-          if (!thread) {
-            return Effect.succeed({
-              update,
-              thread,
-              result: patchResult(
-                'rejected',
-                `Patch client [${clientId}] is no longer running`,
-              ),
-            })
-          }
-          return thread.applyPatch(update).pipe(
+        threads,
+        (thread): Effect.Effect<PatchOutcome> =>
+          thread.applyPatch(update).pipe(
             // A timed-out patch or a worker gone mid-patch: neither shows
             // that the runtime instance survived.
             Effect.catch((error) =>
               Effect.succeed(patchResult('unavailable', error.message)),
             ),
-            Effect.map((result) => ({ update, thread, result })),
-          )
-        },
+            Effect.map((result) => ({ thread, result })),
+          ),
         { concurrency: 'unbounded' },
       ).pipe(
         Effect.map((results) => this.summarizePatch(results)),
@@ -275,28 +254,24 @@ export class RuntimeSupervisor {
   private summarizePatch(results: readonly PatchOutcome[]): RuntimePatchResult {
     let rejectedReason: string | undefined
     let unavailable: string | undefined
-    const delivered = new Set<string>()
-    for (const { update, thread, result } of results) {
-      if (result.delivered && update.type === 'Patch')
-        delivered.add(update.filename)
+    for (const { thread, result } of results) {
       if (result.outcome === 'rejected') rejectedReason ??= result.reason
       if (result.outcome === 'unavailable') {
         unavailable ??= result.reason
-        thread?.reportFailure(
+        thread.reportFailure(
           new Error(
             `Worker [${thread.name}] has no running runtime after a failed patch: ${result.reason}`,
           ),
         )
       }
     }
-    const deliveredFiles = [...delivered]
     if (unavailable !== undefined) {
-      return { outcome: 'unavailable', reason: unavailable, deliveredFiles }
+      return { outcome: 'unavailable', reason: unavailable }
     }
     if (rejectedReason !== undefined) {
-      return { outcome: 'rejected', reason: rejectedReason, deliveredFiles }
+      return { outcome: 'rejected', reason: rejectedReason }
     }
-    return { outcome: 'applied', deliveredFiles }
+    return { outcome: 'applied' }
   }
 
   private runStop(deadline: Deadline): Effect.Effect<readonly Error[]> {
@@ -725,17 +700,17 @@ function poolState(
 }
 
 function rejected(reason: string): RuntimePatchResult {
-  return { outcome: 'rejected', deliveredFiles: [], reason }
+  return { outcome: 'rejected', reason }
 }
 
 function patchResult(
   outcome: 'rejected' | 'unavailable',
   reason: string,
 ): WorkerPatchResult {
-  return { outcome, delivered: false, patches: 0, reason }
+  return { outcome, patches: 0, reason }
 }
 
-export type RuntimePatchResult = (
+export type RuntimePatchResult =
   | { outcome: 'applied' }
   // `reset` marks the patch budget: the runtime restarts although nothing
   // failed, so the next bundle carries every patch.
@@ -743,4 +718,3 @@ export type RuntimePatchResult = (
   // A thread was left without a runtime instance, so recovery is already
   // restarting the runtime.
   | { outcome: 'unavailable'; reason: string }
-) & { deliveredFiles: readonly string[] }

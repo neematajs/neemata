@@ -198,7 +198,7 @@ export default defineConfig({
     const crashed = neem.events().length
     await writeFile(crashFile, '')
     await instances(fixture, neem, 'v2', 1)
-    // Recovery-created threads must also be registered as patch clients.
+    // Recovery-created threads must accept patches too.
     await patchClients(neem, crashed)
     await editMarker(fixture, neem, 'v2', 'v3')
     await instances(fixture, neem, 'v3', 2)
@@ -317,7 +317,7 @@ export default defineConfig({
     )
   }, 60_000)
 
-  it('refreshes full output when an update has no active clients', async () => {
+  it('refreshes full output for threads that start after an update reached none', async () => {
     const fixture = await createFixture()
     await replaceInFile(
       fixture.plannerFile,
@@ -328,10 +328,11 @@ export default defineConfig({
     await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
 
     await editMarker(fixture, neem, 'v1', 'v2')
+    // Applied to no thread, the update exists only in source and the patch
+    // channel; the next start loads refreshed output.
     await neem.waitForEvent(
       (event) =>
-        event.event === 'runtime:patch-fallback' &&
-        event.reason === 'No active patch clients',
+        event.event === 'runtime:patch-applied' && event.runtimeName === 'api',
       30_000,
     )
     await replaceInFile(
@@ -454,8 +455,8 @@ export default defineConfig({
       (event) => event.event === 'watcher:restarted',
       30_000,
     )
-    // The new watcher's build restarts the runtime, whose threads register
-    // with it as patch clients.
+    // The new watcher's build restarts the runtime, whose threads then pull
+    // patches from it.
     await instances(fixture, neem, 'v1', 1, 4)
     await patchClients(neem, crashed)
 
@@ -517,8 +518,8 @@ function start(
   )
 }
 
-// Edits made before the threads register as patch clients fall back to a
-// restart, so tests that expect patches start from registered threads.
+// Edits made before the runtime is ready fall back to a restart, so tests
+// that expect patches start from threads of a ready runtime.
 async function startWithPatchClients(
   fixture: Awaited<ReturnType<typeof createFixture>>,
   env: NodeJS.ProcessEnv = {},

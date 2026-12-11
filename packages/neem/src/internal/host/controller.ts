@@ -5,7 +5,7 @@ import type {
   NeemRuntimeServerSnapshot,
   NeemRuntimeUpstream,
 } from '../../shared/types.ts'
-import type { WorkerUpdateBatch } from '../build/updates.ts'
+import type { WorkerUpdate } from '../build/updates.ts'
 import type { RuntimeSnapshot } from '../manifest/snapshot.ts'
 import type { RuntimePatchResult } from '../runtime.ts'
 import type { OperationScope } from './lifecycle.ts'
@@ -43,9 +43,9 @@ export class HostController {
 
   applyPatch(
     runtimeName: string,
-    updates: WorkerUpdateBatch,
+    update: WorkerUpdate,
   ): Promise<RuntimePatchResult> {
-    return runPromise(this.host.applyPatch(runtimeName, updates))
+    return runPromise(this.host.applyPatch(runtimeName, update))
   }
 
   /** Only the deadline of a caller's scope is used: one budget for the whole stop. */

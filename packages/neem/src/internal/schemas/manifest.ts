@@ -38,6 +38,7 @@ const createManifestArtifactSchema = (
     owner: manifestArtifactOwnerSchema,
     file: manifestPathSchema,
     outDir: manifestPathSchema,
+    hmrGeneration: Schema.optionalKey(Schema.Int),
   })
 
 const manifestArtifactSchema = createManifestArtifactSchema()
