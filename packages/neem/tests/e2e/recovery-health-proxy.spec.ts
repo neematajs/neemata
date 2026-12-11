@@ -12,7 +12,7 @@ import {
   spawnNeem,
   updateFileAtomically,
   waitFor,
-  waitForPatchClients,
+  waitForPatchableRuntime,
 } from './support/e2e.ts'
 
 describe('Neem recovery health and proxy behavior', () => {
@@ -384,7 +384,7 @@ describe('Neem readiness during worker patches', () => {
         },
       },
     )
-    await waitForPatchClients(neem, { threads: 2, runtimeName: 'api' })
+    await waitForPatchableRuntime(neem, { threads: 2, runtimeName: 'api' })
     await waitForJson(
       readyUrl,
       (response) => response.status === 200,

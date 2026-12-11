@@ -317,7 +317,7 @@ export async function editWorkerFile(
  * restarted the runtime. Edits made earlier fall back to replacing the threads
  * instead of patching them.
  */
-export async function waitForPatchClients(
+export async function waitForPatchableRuntime(
   neem: SpawnedNeem,
   options: { threads: number; runtimeName?: string; since?: number },
 ): Promise<void> {
@@ -327,7 +327,7 @@ export async function waitForPatchClients(
   await waitFor(
     () => {
       const events = neem.events().filter((event) => event.sequence > since)
-      const registered = events.filter(
+      const started = events.filter(
         (event) => event.event === 'runtime:thread-started' && ofRuntime(event),
       )
       const ready = events.some(
@@ -335,7 +335,7 @@ export async function waitForPatchClients(
           event.event === 'runtime:ready' ||
           (event.event === 'runtime:recovered' && ofRuntime(event)),
       )
-      return ready && registered.length >= threads
+      return ready && started.length >= threads
     },
     35_000,
     () =>
