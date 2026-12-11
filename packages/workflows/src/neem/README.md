@@ -92,7 +92,8 @@ of a group run in one thread instead:
   sized for a thread, a database pool for one, serves the `concurrency` of
   every pool there: `ctx.data.serves` lists them with their options. A
   service that differs from pool to pool is given to its implementations
-  with `Implementation.provide`.
+  with `Implementation.provide`, as a layer for each: one layer value given
+  to implementations of several pools of the thread is one instance.
 - They end together. A pool whose worker fails ends the thread, which
   interrupts the handlers of the others and gives their commands back. A
   handler of any of them that outlives its cleanup keeps the services of
