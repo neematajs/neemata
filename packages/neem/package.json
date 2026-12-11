@@ -1,6 +1,6 @@
 {
   "name": "@nmtjs/neem",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Neem application host built on Effect: builds, development reloads, and supervised worker lifecycles.",
   "type": "module",
   "repository": {
