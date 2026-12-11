@@ -249,6 +249,50 @@ describe.skipIf(!postgres.url)('Neem hosting on PostgreSQL', () => {
   )
 
   hosted(
+    'runs the pools of a group on one thread, each revision still on its own pool',
+    (spec, built) =>
+      Effect.gen(function* () {
+        const ws = yield* workspace
+        const v1 = generation('v1', 'io')
+        const v2 = generation('v2', 'heavy')
+        const neem = yield* deploy(built, spec, ws.env, 'v1,v2', {
+          ...plan(['io', 'heavy'], { leaseMs: 30_000 }),
+          groups: { shared: ['io', 'heavy'] },
+        })
+
+        const runs = [
+          [yield* Client.start(v1.Parent, 'x'), revisionOutput('x', 'v1')],
+          [yield* Client.start(v2.Parent, 'y'), revisionOutput('y', 'v2')],
+        ] as const
+        for (const [run, output_] of runs) {
+          const done = yield* reached(run.id, 'completed', {
+            details: () => output(neem),
+          })
+          expect(done.run.output).toEqual(output_)
+        }
+        yield* stop(neem)
+
+        // The handlers of both pools ran in the one thread of their group,
+        // which built their services once and released them as it stopped.
+        const events = yield* ws.events
+        const stamped = events.filter(({ event }) => event === 'stamped')
+        expect(new Set(stamped.map(({ revision }) => revision))).toEqual(
+          new Set(['v1', 'v2']),
+        )
+        expect(new Set(stamped.map(({ servedBy }) => servedBy))).toEqual(
+          new Set(['io+heavy']),
+        )
+        expect(new Set(stamped.map(({ thread }) => thread)).size).toBe(1)
+        for (const event of ['acquire', 'release']) {
+          expect(
+            events.filter((recorded) => recorded.event === event),
+          ).toHaveLength(1)
+        }
+        expect(yield* Client.listDeadCommands()).toEqual({ commands: [] })
+      }),
+  )
+
+  hosted(
     'replaces a thread whose handler outlived its cleanup, and finishes the work it held once',
     (spec, built) =>
       Effect.gen(function* () {

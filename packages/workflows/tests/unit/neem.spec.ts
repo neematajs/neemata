@@ -8,7 +8,11 @@ import * as Layer from 'effect/Layer'
 import * as Schema from 'effect/Schema'
 import { onTestFinished, vi } from 'vitest'
 
-import type { WorkerData, WorkflowsPlan } from '../../src/neem/index.ts'
+import type {
+  ServedPool,
+  WorkerData,
+  WorkflowsPlan,
+} from '../../src/neem/index.ts'
 import type { WorkerContext } from '../../src/neem/worker.ts'
 import {
   Activity,
@@ -17,6 +21,7 @@ import {
   InMemory,
   schedule,
   StaticWorkflow,
+  StorageError,
   Store,
   Implementation,
   Task,
@@ -61,10 +66,8 @@ const plan = async (layout: WorkflowsPlan) => {
     name: 'workflows',
     logger: logger().logger,
   })
-  return planned.workers as Record<
-    'coordinator' | 'execution',
-    readonly WorkerData[]
-  >
+  // Under `coordinator` and `execution`, and under the name of each group.
+  return planned.workers as Record<string, readonly WorkerData[]>
 }
 
 /** One worker thread's runtime, as Neem would create it from its data. */
@@ -137,20 +140,26 @@ const coordinator: WorkerData = {
   options: fast,
   pools: ['io'],
 }
-const execution: WorkerData = {
+/** An execution thread of these pools, each a worker with `options`. */
+const serving = (
+  pools: readonly string[],
+  options: ServedPool['options'] = fast,
+  planned = pools,
+): WorkerData => ({
   role: 'execution',
-  pool: 'io',
-  options: fast,
-  pools: ['io'],
-}
+  serves: pools.map((pool) => ({ pool, options })),
+  pools: planned,
+})
+const execution = serving(['io'])
 
 describe('the workflows planner', () => {
   it('plans the coordinator and pool threads with their options', async () => {
     const pools = ['io', 'pdf']
     const pdf = {
       role: 'execution',
-      pool: 'pdf',
-      options: { concurrency: 1, cleanupTimeoutMs: 1_000 },
+      serves: [
+        { pool: 'pdf', options: { concurrency: 1, cleanupTimeoutMs: 1_000 } },
+      ],
       pools,
     }
     const coordinator = {
@@ -179,7 +188,7 @@ describe('the workflows planner', () => {
     ).toStrictEqual({
       coordinator: [coordinator, coordinator],
       execution: [
-        { role: 'execution', pool: 'io', options: {}, pools },
+        { role: 'execution', serves: [{ pool: 'io', options: {} }], pools },
         pdf,
         pdf,
       ],
@@ -228,6 +237,88 @@ describe('the workflows planner', () => {
     ).rejects.toThrow(
       'Workflows planner takes no schedules: register them with defineWorkflowsWorker({ schedules })',
     )
+  })
+
+  it('plans one thread for the pools of a group, under the group`s name', async () => {
+    const pools = ['chat', 'pdf', 'mail', 'sweep']
+    const planned = await plan({
+      pools: {
+        chat: { concurrency: 30, leaseMs: 6_000 },
+        pdf: { threads: 2 },
+        mail: { concurrency: 1, cleanupTimeoutMs: 1_000 },
+        sweep: {},
+      },
+      groups: { background: ['mail', 'sweep'], interactive: ['chat'] },
+    })
+
+    // Neem names a thread after the key it is planned under: what is not
+    // grouped keeps the names it has without groups.
+    expect(Object.keys(planned)).toStrictEqual([
+      'coordinator',
+      'execution',
+      'background',
+      'interactive',
+    ])
+    const pdf = {
+      role: 'execution',
+      serves: [{ pool: 'pdf', options: {} }],
+      pools,
+    }
+    expect(planned.execution).toStrictEqual([pdf, pdf])
+    // Each pool with its own options, in the order the group names them.
+    expect(planned.background).toStrictEqual([
+      {
+        role: 'execution',
+        serves: [
+          {
+            pool: 'mail',
+            options: { concurrency: 1, cleanupTimeoutMs: 1_000 },
+          },
+          { pool: 'sweep', options: {} },
+        ],
+        pools,
+      },
+    ])
+    expect(planned.interactive).toStrictEqual([
+      {
+        role: 'execution',
+        serves: [
+          { pool: 'chat', options: { concurrency: 30, leaseMs: 6_000 } },
+        ],
+        pools,
+      },
+    ])
+    expect(structuredClone(planned)).toStrictEqual(planned)
+  })
+
+  it.each([
+    {
+      groups: { shared: ['io', 'pfd'] },
+      error:
+        'Workflows thread group [shared] names execution pool [pfd], which is not declared',
+    },
+    {
+      groups: { one: ['io'], other: ['pdf', 'io'] },
+      error:
+        'Execution pool [io] is placed twice, in thread groups [one] and [other]',
+    },
+    {
+      groups: { shared: ['io', 'heavy'] },
+      error:
+        'Execution pool [heavy] runs on the thread of group [shared]: it takes no thread count',
+    },
+    {
+      groups: { shared: [] },
+      error: 'Workflows thread group [shared] names no pool',
+    },
+    ...['coordinator', 'execution', '', 'a:b'].map((name) => ({
+      groups: { [name]: ['io', 'pdf'] },
+      error: `Invalid workflows thread group name [${name}]`,
+    })),
+  ])('refuses the groups $groups', async ({ groups, error }) => {
+    await expect(
+      plan({ pools: { io: {}, pdf: {}, heavy: { threads: 1 } }, groups }),
+    ).rejects.toThrow(error)
   })
 
   it('rejects thread counts that are not positive integers', async () => {
@@ -308,7 +399,7 @@ describe('a workflows worker', () => {
     const pools = ['billing', 'payments']
     for (const data of [
       { ...coordinator, pools },
-      { ...execution, pool: 'billing', pools },
+      serving(['billing'], fast, pools),
     ]) {
       await (await thread(worker, data)).start()
     }
@@ -487,12 +578,7 @@ describe('a workflows worker', () => {
       ).start(),
     ).rejects.toThrow('Worker reaping everyMs must be positive')
     await expect(
-      (
-        await thread(worker, {
-          ...execution,
-          options: { cleanupTimeoutMs: -1 },
-        })
-      ).start(),
+      (await thread(worker, serving(['io'], { cleanupTimeoutMs: -1 }))).start(),
     ).rejects.toThrow(
       'Worker cleanupTimeoutMs must be a finite non-negative number',
     )
@@ -632,7 +718,7 @@ describe('a workflows worker', () => {
             Effect.addFinalizer(() => Effect.sync(withdrawn)),
           ),
       }),
-      { ...execution, options: { ...fast, cleanupTimeoutMs: 20 } },
+      serving(['io'], { ...fast, cleanupTimeoutMs: 20 }),
     )
     await runtime.start()
     await run(Client.start(Stuck, 'a'))
@@ -669,7 +755,7 @@ describe('a workflows worker', () => {
             Effect.addFinalizer(() => Effect.sync(withdrawn)),
           ),
       }),
-      { ...execution, options: { ...fast, cleanupTimeoutMs: 20 } },
+      serving(['io'], { ...fast, cleanupTimeoutMs: 20 }),
     )
     await runtime.start()
     await run(Client.start(Stuck, 'a'))
@@ -769,6 +855,299 @@ describe('a workflows worker', () => {
     ])
     expect(calls.debug).not.toHaveBeenCalled()
   })
+})
+
+describe('a thread that several pools share', () => {
+  const One = Task.make('neem.one', { ...io, pool: 'one' })
+  const Many = Task.make('neem.many', { ...io, pool: 'many' })
+  /** The thread of a group of both pools, each with options of its own. */
+  const both = (
+    one: ServedPool['options'] = {},
+    many: ServedPool['options'] = {},
+  ): WorkerData => ({
+    role: 'execution',
+    serves: [
+      { pool: 'one', options: { ...fast, ...one } },
+      { pool: 'many', options: { ...fast, ...many } },
+    ],
+    pools: ['one', 'many'],
+  })
+  /** A store whose claims for `One` fail, or die, once it is broken. */
+  function failing(store: ReturnType<typeof shared>['store']) {
+    const state = {
+      broken: false,
+      defect: false,
+      failure: new StorageError({ cause: 'claim failed' }),
+    }
+    const layer = () =>
+      Layer.effect(
+        Store,
+        Effect.map(Effect.service(Store), (inner) =>
+          Store.of({
+            ...inner,
+            claim: (options) =>
+              state.broken &&
+              options.lanes.some(({ routes }) =>
+                routes.some(({ name }) => name === One.name),
+              )
+                ? state.defect
+                  ? Effect.die(state.failure)
+                  : Effect.fail(state.failure)
+                : inner.claim(options),
+          }),
+        ),
+      ).pipe(Layer.provide(store()))
+    return { state, layer }
+  }
+
+  it('runs a workflow with the coordinator, building its services once', async () => {
+    const { store, acquired, released, run } = shared()
+    const provided = vi.fn()
+    const withdrawn = vi.fn()
+    const worker = defineWorkflowsWorker({
+      ...billing,
+      store,
+      layer: () =>
+        Layer.merge(
+          payments,
+          Layer.effectDiscard(
+            Effect.acquireRelease(Effect.sync(provided), () =>
+              Effect.sync(withdrawn),
+            ),
+          ),
+        ),
+    })
+    const workers = await plan({
+      coordinator: fast,
+      pools: { billing: fast, payments: fast },
+      groups: { shared: ['billing', 'payments'] },
+    })
+    expect(workers.execution).toStrictEqual([])
+    const runtimes = await Promise.all(
+      [...workers.coordinator!, ...workers.shared!].map((data) =>
+        thread(worker, data),
+      ),
+    )
+    await Promise.all(runtimes.map((runtime) => runtime.start()))
+
+    const started = await run(
+      Client.start(Billing, { id: 'o-4', mode: 'automatic', cents: 900 }),
+    )
+    const done = await eventually(async () => {
+      const records = await run(Client.get(started.id))
+      return records?.run.status === 'completed' ? records.run : undefined
+    })
+    // The handlers of `billing` and of `payments` ran on the one thread.
+    expect(done.output).toStrictEqual({
+      order: 'o-4',
+      invoice: 'inv-o-4',
+      paidBy: 'card for inv-o-4: 900',
+    })
+
+    await Promise.all(runtimes.map((runtime) => runtime.stop()))
+    for (const { finished } of runtimes) {
+      await expect(finished).resolves.toBeUndefined()
+    }
+    // One store for each thread, and one layer for the thread of both pools.
+    expect(acquired).toHaveBeenCalledTimes(2)
+    expect(released).toHaveBeenCalledTimes(2)
+    expect(provided).toHaveBeenCalledOnce()
+    expect(withdrawn).toHaveBeenCalledOnce()
+  })
+
+  it('holds each pool to its own concurrency and its own lease', async () => {
+    const { store, run, inspect } = shared()
+    const running = { one: 0, many: 0 }
+    const peak = { one: 0, many: 0 }
+    const endless = (pool: 'one' | 'many') => () =>
+      Effect.sync(() => {
+        running[pool] += 1
+        peak[pool] = Math.max(peak[pool], running[pool])
+      }).pipe(Effect.andThen(Effect.never))
+    const runtime = await thread(
+      defineWorkflowsWorker({
+        tasks: [One, Many],
+        implementations: [
+          One.implement(endless('one')),
+          Many.implement(endless('many')),
+        ],
+        store,
+      }),
+      both({ concurrency: 1, leaseMs: 6_000 }, { concurrency: 3 }),
+    )
+    await runtime.start()
+    for (const input of ['a', 'b', 'c', 'd']) {
+      await run(Client.start(One, input))
+      await run(Client.start(Many, input))
+    }
+
+    await eventually(() =>
+      running.one === 1 && running.many === 3 ? true : undefined,
+    )
+    // Long enough for a pool that takes more than its own share to do so.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(peak).toStrictEqual({ one: 1, many: 3 })
+
+    // What each pool claimed it holds for its own lease.
+    const now = Date.now()
+    const leases = (name: string) =>
+      inspect
+        .queue()
+        .filter(({ command, claim }) => command.name === name && claim)
+        .map(({ claim }) => claim!.expiresAt - now)
+    expect(leases(One.name)).toHaveLength(1)
+    for (const lease of leases(One.name)) {
+      expect(lease).toBeGreaterThan(0)
+      expect(lease).toBeLessThanOrEqual(6_000)
+    }
+    expect(leases(Many.name)).toHaveLength(3)
+    for (const lease of leases(Many.name)) {
+      expect(lease).toBeGreaterThan(20_000)
+      expect(lease).toBeLessThanOrEqual(30_000)
+    }
+  })
+
+  it('stops its pools together, giving their commands back before the store is released', async () => {
+    const { store, released, run, inspect } = shared()
+    const events: string[] = []
+    const endless = (pool: string) => () =>
+      Effect.sync(() => events.push(`${pool} started`)).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() =>
+          Effect.sync(() => events.push(`${pool} interrupted`)),
+        ),
+      )
+    released.mockImplementation(() => events.push('released'))
+    const runtime = await thread(
+      defineWorkflowsWorker({
+        tasks: [One, Many],
+        implementations: [
+          One.implement(endless('one')),
+          Many.implement(endless('many')),
+        ],
+        store,
+      }),
+      both(),
+    )
+    await runtime.start()
+    await run(Client.start(One, 'a'))
+    await run(Client.start(Many, 'a'))
+    await eventually(() => (events.length === 2 ? true : undefined))
+
+    await runtime.stop()
+
+    await expect(runtime.finished).resolves.toBeUndefined()
+    expect(events.slice(2).toSorted()).toStrictEqual([
+      'many interrupted',
+      'one interrupted',
+      'released',
+    ])
+    expect(events.at(-1)).toBe('released')
+    // Uncounted and unclaimed, the work of both pools.
+    expect(inspect.queue()).toMatchObject([
+      { command: { name: One.name }, deliveries: 0 },
+      { command: { name: Many.name }, deliveries: 0 },
+    ])
+    for (const { claim } of inspect.queue()) expect(claim).toBeUndefined()
+  })
+
+  it('ends when the store fails one of its pools, giving back what the others ran', async () => {
+    const { store, released, run, inspect } = shared()
+    const { state, layer } = failing(store)
+    let started = false
+    const runtime = await thread(
+      defineWorkflowsWorker({
+        tasks: [One, Many],
+        implementations: [
+          One.implement((text) => Effect.succeed(text)),
+          Many.implement(() =>
+            Effect.andThen(
+              Effect.sync(() => (started = true)),
+              Effect.never,
+            ),
+          ),
+        ],
+        store: layer,
+      }),
+      both(),
+    )
+    await runtime.start()
+    const held = await run(Client.start(Many, 'a'))
+    await eventually(() => started || undefined)
+    state.broken = true
+
+    // As a thread of the one pool fails: with what the store failed it with.
+    await expect(runtime.finished).rejects.toBe(state.failure)
+    // The handler of the other pool was interrupted, and its work is
+    // another worker's to take at once.
+    expect(inspect.queue()).toMatchObject([
+      { command: { kind: 'runTask', runId: held.id }, deliveries: 0 },
+    ])
+    expect(inspect.queue()[0]!.claim).toBeUndefined()
+    expect(released).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { ending: 'fails', defect: false },
+    // What the others failed with is then a defect in the cause as well.
+    { ending: 'dies', defect: true },
+  ])(
+    'keeps its services when a pool that $ending leaves a handler of another behind',
+    async ({ defect }) => {
+      const { store, released, run } = shared()
+      const { state, layer } = failing(store)
+      state.defect = defect
+      const withdrawn = vi.fn()
+      let started = false
+      const runtime = await thread(
+        defineWorkflowsWorker({
+          tasks: [One, Many],
+          implementations: [
+            One.implement((text) => Effect.succeed(text)),
+            Many.implement(() =>
+              Effect.uninterruptible(
+                Effect.andThen(
+                  Effect.sync(() => (started = true)),
+                  Effect.never,
+                ),
+              ),
+            ),
+          ],
+          store: layer,
+          layer: () =>
+            Layer.effectDiscard(
+              Effect.addFinalizer(() => Effect.sync(withdrawn)),
+            ),
+        }),
+        both({}, { cleanupTimeoutMs: 20 }),
+      )
+      await runtime.start()
+      await run(Client.start(Many, 'a'))
+      await eventually(() => started || undefined)
+      state.broken = true
+
+      // It says why it ended and what it left running: the failure of the
+      // pool that was stopped is not lost to the one that ended the thread.
+      const error = await runtime.finished.then(
+        () => undefined,
+        (error: Error) => error,
+      )
+      const failures = (error!.cause as Cause.Cause<unknown>).reasons.flatMap(
+        (reason) =>
+          Cause.isFailReason(reason)
+            ? [reason.error]
+            : Cause.isDieReason(reason)
+              ? [reason.defect]
+              : [],
+      )
+      expect(failures).toHaveLength(2)
+      expect(failures).toContain(state.failure)
+      expect(failures).toContainEqual(new CleanupTimeout({ timeoutMs: 20 }))
+      // The handler is still there, and so is everything it may use.
+      expect(released).not.toHaveBeenCalled()
+      expect(withdrawn).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('what a worker definition must provide', () => {

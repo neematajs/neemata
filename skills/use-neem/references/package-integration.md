@@ -41,7 +41,7 @@ export default defineWorkflowsPlanner(() => ({
 ```
 
 `defineWorkflowsPlanner` takes a zero-argument sync/async factory returning
-`{ coordinator?, pools }`. At least one named execution pool is required, and
+`{ coordinator?, pools, groups? }`. At least one named execution pool is required, and
 every pool a contract names must be planned. The coordinator and each pool
 take `threads` (default 1, a positive integer) plus the options of the worker
 they run, passed through unchanged: `concurrency` (1), `leaseMs` (30,000) and
@@ -50,6 +50,12 @@ maintenance options (`reaping`, `runTimeouts`, `scheduling`, `retention`) for
 the coordinator. Concurrency is per thread, not cluster-wide. The plan is
 copied to threads as data, so schedules belong to the worker. Neem names the
 threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`.
+
+`groups: { background: ['reports', 'exports'] }` runs those pools in one
+thread, `<runtime>:background:0`, to save the memory of a thread each. Every
+pool keeps its own options and its own claiming; the pools of a group share
+the thread's event loop, store and `layer`. A grouped pool takes no
+`threads`, and the coordinator always has threads of its own.
 
 ### Worker
 

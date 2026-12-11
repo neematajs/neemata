@@ -25,7 +25,7 @@ import {
   waitForPatchableRuntime,
 } from '../../../neem/tests/e2e/support/e2e.ts'
 import { createTempDir } from '../../../neem/tests/support/temp.ts'
-import { Greeting } from '../fixtures/neem/app.ts'
+import { Greeting, Whisper } from '../fixtures/neem/app.ts'
 
 const serverReady = 'NEEM_SERVER_READY\n'
 const modes = ['production', 'development'] as const
@@ -34,9 +34,11 @@ type Mode = (typeof modes)[number]
 /** What the planner of the fixture lays out, as Neem names its threads. */
 const threads = [
   'workflows:coordinator:0',
+  // The two of the `heavy` pool.
   'workflows:execution:0',
   'workflows:execution:1',
-  'workflows:execution:2',
+  // The one the `io` and `quiet` pools share, named after their group.
+  'workflows:light:0',
 ]
 
 type Recorded = {
@@ -145,7 +147,7 @@ describe.each(modes)('Neem hosting the workflow workers in %s', (mode) => {
     const acquired = events.filter(({ event }) => event === 'acquired')
     const completed = events.filter(({ event }) => event === 'completed')
     const heavy = acquired
-      .filter(({ name }) => /execution:[12]$/.test(name!))
+      .filter(({ name }) => /execution:[01]$/.test(name!))
       .map(({ thread }) => thread)
     expect(
       completed.map(({ thread, output }) => ({ thread, output })),
@@ -166,7 +168,7 @@ describe.each(modes)('Neem hosting the workflow workers in %s', (mode) => {
     expect(logged).toHaveLength(2)
     for (const line of logged) {
       expect(line).toMatch(
-        /\[runtime:workflows:execution:[12]\] shouting hello$/,
+        /\[runtime:workflows:execution:[01]\] shouting hello$/,
       )
     }
 
@@ -306,17 +308,21 @@ it.skipIf(!url)(
         })
         yield* Effect.promise(() => ready(neem))
 
+        const completed = (id: string) =>
+          Effect.gen(function* () {
+            for (;;) {
+              const records = yield* Client.get(id)
+              if (records?.run.status === 'completed') return records.run
+              yield* Effect.sleep('50 millis')
+            }
+          }).pipe(
+            Effect.timeout('30 seconds'),
+            Effect.tapError(() =>
+              Effect.sync(() => console.error(output(neem))),
+            ),
+          )
         const started = yield* Client.start(Greeting, 'Ada')
-        const run = yield* Effect.gen(function* () {
-          for (;;) {
-            const records = yield* Client.get(started.id)
-            if (records?.run.status === 'completed') return records.run
-            yield* Effect.sleep('50 millis')
-          }
-        }).pipe(
-          Effect.timeout('30 seconds'),
-          Effect.tapError(() => Effect.sync(() => console.error(output(neem)))),
-        )
+        const run = yield* completed(started.id)
         const { greeted, shouted } = decodeRun(Greeting, run).output!
         expect(greeted.text).toBe('Hello, Ada')
         expect(shouted.text).toBe('HELLO, ADA')
@@ -328,11 +334,19 @@ it.skipIf(!url)(
         )
         const threadOf = (name: string) =>
           acquired.find((recorded) => recorded.name === name)!.thread
-        expect(greeted.thread).toBe(threadOf('workflows:execution:0'))
+        expect(greeted.thread).toBe(threadOf('workflows:light:0'))
         expect([
+          threadOf('workflows:execution:0'),
           threadOf('workflows:execution:1'),
-          threadOf('workflows:execution:2'),
         ]).toContain(shouted.thread)
+
+        // A task of the pool that shares that thread ran on it too.
+        const whispering = yield* Client.start(Whisper, 'Ada')
+        const whispered = yield* completed(whispering.id)
+        expect(decodeRun(Whisper, whispered).output).toStrictEqual({
+          text: 'ada',
+          thread: threadOf('workflows:light:0'),
+        })
 
         yield* Effect.promise(() => stop(neem))
         expect(

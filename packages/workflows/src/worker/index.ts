@@ -17,7 +17,7 @@ import { registry as registryOf } from '../program.ts'
 import { Store } from '../store.ts'
 import { runAttempt } from './attempt.ts'
 import { jobs, periodically, reconcileSchedules } from './maintenance.ts'
-import { backoffMs, pool, resolve, surviving } from './pool.ts'
+import { backoffMs, pool, resolve, surviving, together } from './pool.ts'
 import { providing } from './provided.ts'
 import { running, serving, verify } from './serve.ts'
 
@@ -218,7 +218,10 @@ function executing(
 /**
  * A coordinator and an execution worker of every pool, in one Effect: for
  * tests and for applications of one process. It checks what it serves with
- * `verify` before it starts, and ends when either worker fails.
+ * `verify` before it starts, and ends when either worker fails: with that
+ * failure, and with what the other failed with as it was stopped. Stopped
+ * over a handler that does not end in time, it fails with `CleanupTimeout`
+ * as an execution worker does.
  */
 export function serve<const L extends AnyImplementation = never>(
   options: Served<L> &
@@ -248,7 +251,7 @@ export function serve<const L extends AnyImplementation = never>(
         ? {}
         : { schedules: options.schedules }),
     })
-    return Effect.raceFirst(
+    return together<CleanupTimeout | DefinitionConflict | StorageError, Store>([
       coordinator({
         ...coordinating,
         ...served,
@@ -261,7 +264,7 @@ export function serve<const L extends AnyImplementation = never>(
         CleanupTimeout | StorageError,
         Store
       >,
-    )
+    ])
   }) as Effect.Effect<
     never,
     | CleanupTimeout
