@@ -138,6 +138,34 @@ describe('Neem compiler', () => {
     expect(filter.id.test('/app/src/index.ts')).toBe(false)
   })
 
+  it('leaves dependency code out of maps unless it is included, or there is no map file', async () => {
+    const unmapped = async (edit: (target: BuildTarget) => void) => {
+      const target = await createTarget()
+      edit(target)
+      rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
+      await compileTarget(target)
+      const options = rolldownMock.build.mock.lastCall?.[0] as BuildOptions
+      return normalizePluginOptions(options.plugins).some(
+        (plugin) =>
+          isRecord(plugin) && plugin.name === 'neem:unmapped-dependencies',
+      )
+    }
+
+    expect(await unmapped(() => {})).toBe(true)
+    expect(
+      await unmapped((target) => {
+        target.artifact.sourcemapDependencies = 'include'
+      }),
+    ).toBe(false)
+    for (const sourcemap of [false, 'inline'] as const) {
+      expect(
+        await unmapped((target) => {
+          target.artifact.rolldown = { output: { sourcemap } }
+        }),
+      ).toBe(false)
+    }
+  })
+
   it('compiles infra targets with one multi-entry rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
     const graph = createCompilerGraph(root)
@@ -241,7 +269,10 @@ describe('Neem compiler', () => {
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(options.output).toMatchObject({
       codeSplitting: {
-        groups: [localGroup, { name: 'deps', test: /node_modules/ }],
+        groups: [
+          localGroup,
+          { name: 'deps', test: /node_modules/, entriesAware: true },
+        ],
       },
     })
   })

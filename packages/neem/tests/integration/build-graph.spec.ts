@@ -234,6 +234,7 @@ describe('createBuildGraph', () => {
           minify: 'dce-only',
           sourcemap: 'hidden',
           sourcemapSources: 'exclude',
+          sourcemapDependencies: 'include',
         },
         runtimes: {
           api: runtimeDeclaration('api', {
@@ -244,6 +245,7 @@ describe('createBuildGraph', () => {
                   transform: {
                     define: { __NEEM_SHARED__: JSON.stringify('worker') },
                   },
+                  output: { charset: 'ascii' },
                 },
               },
             },
@@ -271,7 +273,16 @@ describe('createBuildGraph', () => {
       minify: 'dce-only',
       sourcemap: 'hidden',
       sourcemapExcludeSources: true,
+      charset: 'ascii',
     })
+    // A runtime's output options are its own artifacts'.
+    expect(graph.startEntry.artifact.rolldown?.output).not.toHaveProperty(
+      'charset',
+    )
+    expect(api?.planner.artifact.rolldown?.output).not.toHaveProperty('charset')
+    for (const target of graph.targets) {
+      expect(target.artifact.sourcemapDependencies).toBe('include')
+    }
   })
 
   it('gives every runtime its own output directory', () => {

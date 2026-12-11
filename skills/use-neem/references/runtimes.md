@@ -27,6 +27,9 @@ export default defineConfig({
 - `env`: `Record<string, string>` baked into the manifest, not env-file paths.
 - `logger`: `NeemLoggerOptions` or a string/file URL module entry; see below.
 - `build`: `sourcemap`, `sourcemapSources: 'include' | 'exclude'`,
+  `sourcemapDependencies: 'include' | 'exclude'` (default `'exclude'`: maps
+  leave `node_modules` code out, which every thread would otherwise hold
+  parsed once source maps are enabled),
   `minify: boolean | 'dce-only'`, `define: Record<string, string>`,
   `watch: { buildDelay?, debounceDelay? }` (delays in milliseconds), and
   `updates: { maxPatches? }` (dev patches a thread accepts before the next
@@ -69,7 +72,10 @@ Runtime declarations additionally accept `env`, `proxy`, and
 `worker.build`/`host.build`. Build options have `rolldown` and `chunks` fields:
 `chunks` is `false` or `{ groups?: readonly NeemChunkGroup[] }`;
 `rolldown` exposes a restricted set of plugin, external, resolve, transform,
-module type, check, and tsconfig options, not arbitrary output options.
+module type, check, and tsconfig options, and of output only `charset` and
+`comments`. The default `deps` group is `entriesAware`: a dependency reached
+only through a dynamic `import()` is in a chunk that loads with that import,
+not with the entry.
 `host.build` also applies to the planner artifact.
 
 Use package helpers for their defaults; their call shapes differ. See

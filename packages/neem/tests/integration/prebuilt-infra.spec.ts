@@ -117,7 +117,7 @@ describe('prebuilt runtime infrastructure', () => {
     const deps = { effect: '4.1.4', pino: '10.4.0' }
     await writeFakePrebuiltInfra(prebuiltDir, deps)
 
-    // Inline maps and embedded sources require Rolldown.
+    // Inline maps, embedded sources and mapped dependencies require Rolldown.
     expect(
       await tryMaterializePrebuiltInfra(
         createInfraTargets(resolve(root, 'inline'), { sourcemap: 'inline' }),
@@ -128,6 +128,14 @@ describe('prebuilt runtime infrastructure', () => {
       await tryMaterializePrebuiltInfra(
         createInfraTargets(resolve(root, 'include-sources'), {
           sourcemapSources: 'include',
+        }),
+        { prebuiltDir, dependencyVersions: deps, allowSourceEntries: true },
+      ),
+    ).toBeUndefined()
+    expect(
+      await tryMaterializePrebuiltInfra(
+        createInfraTargets(resolve(root, 'include-dependencies'), {
+          sourcemapDependencies: 'include',
         }),
         { prebuiltDir, dependencyVersions: deps, allowSourceEntries: true },
       ),

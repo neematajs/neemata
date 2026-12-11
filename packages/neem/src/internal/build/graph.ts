@@ -44,6 +44,8 @@ export type BuildTarget = {
     entry: NeemArtifactEntry
     rolldown?: RolldownOptions
     chunks?: NeemChunkingOptions
+    /** `build.sourcemapDependencies`; dependency code is unmapped when unset. */
+    sourcemapDependencies?: NeemBuildConfig['sourcemapDependencies']
   }
   owner: NeemArtifactOwner
   outDir: string
@@ -133,6 +135,11 @@ export function createBuildGraph(options: {
   }
   for (const { entry } of plugins) {
     if (entry) targets.push(entry)
+  }
+  // One setting for every artifact, and not a Rolldown option that could
+  // travel with the others.
+  for (const target of targets) {
+    target.artifact.sourcemapDependencies = config.build?.sourcemapDependencies
   }
 
   const buildGroups: BuildGroup[] = [

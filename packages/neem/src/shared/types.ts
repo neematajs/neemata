@@ -46,12 +46,22 @@ export type NeemRolldownTransformOptions = Pick<
   'define' | 'inject' | 'dropLabels' | 'jsx'
 >
 
+/**
+ * The output options an application may set: how the emitted text is
+ * written. Where it goes and how it is split stay Neem's.
+ */
+export type NeemRolldownOutputOptions = Pick<
+  OutputOptions,
+  'charset' | 'comments'
+>
+
 export type NeemRolldownOptions = Pick<
   RolldownOptions,
   'plugins' | 'external' | 'moduleTypes' | 'checks' | 'tsconfig'
 > & {
   resolve?: NeemRolldownResolveOptions
   transform?: NeemRolldownTransformOptions
+  output?: NeemRolldownOutputOptions
 }
 
 type NeemCodeSplittingOptions = Extract<
@@ -106,6 +116,14 @@ export type NeemBuildConfig = {
   sourcemap?: OutputOptions['sourcemap']
   /** Defaults to include for application artifacts, exclude for Neem infrastructure. */
   sourcemapSources?: 'include' | 'exclude'
+  /**
+   * Whether maps cover dependency code: modules under `node_modules`.
+   * Defaults to `'exclude'`, which keeps application frames mapped and leaves
+   * dependency frames at their bundled position. With source maps enabled,
+   * every thread holds the parsed map of the code it loaded, and dependency
+   * code is most of it.
+   */
+  sourcemapDependencies?: 'include' | 'exclude'
   /**
    * Minification for application artifacts (`worker`, `host`, `planner`,
    * `plugin`, `logger`). Defaults to `false` in `dev` and minifying with
