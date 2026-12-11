@@ -62,7 +62,8 @@ coordinator builds none, and a worker given `pool` only those of its pool.
 The handler sees the layer's services before the worker's; what the layer
 requires, and its build error, become that worker's. One layer value given
 to several implementations, or also around the worker, is one instance per
-worker; a layer made by calling a function twice is two. Sharing follows
+worker; a layer made by calling a function twice is two. Under Neem the
+instance is the thread's: the pools of a group share it. Sharing follows
 Effect's memoization, by the layer and not by what it is fed: one `Db` layer
 given to two implementations with a configuration layer each is one `Db`,
 built from the first, so use `Layer.fresh(Db)` for one each. The attempt's
@@ -886,6 +887,18 @@ export default defineWorkflowsWorker({
 
 ## Upgrading
 
+### From 0.20
+
+Pools can share a Neem thread through the plan's `groups`. Two things
+change for existing code:
+
+- An execution thread's `ctx.data` has `serves`, an array of
+  `{ pool, options }`, in place of `pool` and `options`. `role` and a
+  coordinator's data are unchanged.
+- `Worker.serve` interrupted over a handler that outlives its
+  `cleanupTimeoutMs` fails with `CleanupTimeout` beside the interruption, as
+  `Worker.execution` does.
+
 ### From 0.19
 
 0.20 splits every declaration into a contract and an implementation; the
@@ -926,7 +939,7 @@ activities; turning a started task into an activity is a new revision.
 (`defineTask` / `implementTask`, `createWorkflowRuntimeClient`,
 `/effect`, `/runtime`, Standard Schema, `lifecycle.signal`). Its code does not
 carry over: follow the README's "Upgrading → From the Promise engine" tables
-to 0.19's API, then "From 0.19". Runs in flight are never converted: drain
+to 0.19's API, then "From 0.19" and "From 0.20". Runs in flight are never converted: drain
 and stop the old engine first. PostgreSQL then migrates schema generation 4,
 which `0.18.0-alpha.4` installs, to 8 (`Postgres.migrateFrom4` or
 `MIGRATION_FROM_4_SQL`, which refuse while runs or commands are in flight;

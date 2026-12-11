@@ -88,8 +88,8 @@ thread.
   there are none, and is built only in execution threads.
 - `workflows` and `tasks` are roots: every child workflow and task they can
   start is served with them. `implementations` are what the contracts'
-  `.implement` returned; each thread takes the programs of its role and pool
-  from them.
+  `.implement` returned; each thread takes the programs of its role and
+  pools from them.
 - Before acquiring anything, the thread deduplicates roots and
   implementations and runs `Worker.verify` with the planned `pools` and the
   schedules: a contract a root or schedule can start without an
@@ -102,8 +102,8 @@ thread.
   pool in `serves`, side by side, and ends when any of them fails, keeping
   what the others failed with as they stopped. A coordinator never builds
   `layer`.
-- An execution thread also builds the layers its pool's implementations
-  were given with `Implementation.provide`, in the thread's scope, after
+- An execution thread also builds the layers the implementations of its
+  pools were given with `Implementation.provide`, in the thread's scope, after
   `store` and `layer` and with their services, and signals readiness only
   after that. A failed build fails startup and releases what was built.
 - `Effect.log*` is routed to `ctx.logger` around everything the thread runs,
@@ -112,7 +112,8 @@ thread.
   given back, then handler services and the store are released in a scope
   the helper owns. When the worker fails with `CleanupTimeout`, those layers
   are deliberately not released, because a handler still running may use
-  them; the thread fails and Neem replaces it.
+  them; the thread fails and Neem replaces it. On a thread of several pools
+  that holds for a handler of any of them, and keeps the layers of all.
 
 `cleanupTimeoutMs` sets the engine's per-handler cleanup deadline. It cannot
 extend Neem's hard 5,000 ms worker stop deadline. Keep the package deadline
