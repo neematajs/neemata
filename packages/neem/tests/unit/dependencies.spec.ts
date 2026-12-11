@@ -31,29 +31,42 @@ describe('a source map without some of its sources', () => {
     return [entry.originalSource, entry.name]
   }
 
-  it('resolves kept code as before and dropped code to no source', () => {
+  it('drops their segments and marks where unmapped code begins', () => {
     const rewritten = withoutSources(map, dependency)!
 
     expect(rewritten.sources).toEqual(['app.ts', 'other.ts'])
     expect(rewritten.sourcesContent).toEqual(['app', 'other'])
     expect(rewritten.names).toEqual(['a', 'c'])
     expect(rewritten.ignoreList).toEqual([1])
-    expect(at(rewritten, 0, 0)).toEqual(at(map, 0, 0))
-    expect(at(rewritten, 1, 6)).toEqual(at(map, 1, 6))
-    // Not the application code before it, on its line or on the next.
-    expect(at(rewritten, 0, 4)).toEqual([undefined, undefined])
-    expect(at(rewritten, 1, 0)).toEqual([undefined, undefined])
+    // A segment of one field at 0:4, and none for the code it already covers.
+    expect(rewritten.mappings).toBe('AAAAA,I;MCAAC')
+    expect(
+      withoutSources({ ...map, mappings: 'AAAAA,ICAAC' }, dependency)!.mappings,
+    ).toBe('AAAAA,I;')
   })
 
-  it('resolves dropped code that ends the map to no source', () => {
-    const rewritten = withoutSources(
-      { ...map, mappings: 'AAAAA,ICAAC' },
-      dependency,
-    )!
+  // Bun's `SourceMap` resolves a segment of one field to the source before
+  // it; it maps stack traces with a consumer of its own.
+  it.skipIf(process.versions.bun)(
+    'has Node resolve kept code as before and dropped code to no source',
+    () => {
+      const rewritten = withoutSources(map, dependency)!
 
-    expect(at(rewritten, 0, 0)).toEqual(['app.ts', 'a'])
-    expect(at(rewritten, 0, 4)).toEqual([undefined, undefined])
-  })
+      expect(at(rewritten, 0, 0)).toEqual(at(map, 0, 0))
+      expect(at(rewritten, 1, 6)).toEqual(at(map, 1, 6))
+      // Not the application code before it, on its line or on the next.
+      expect(at(rewritten, 0, 4)).toEqual([undefined, undefined])
+      expect(at(rewritten, 1, 0)).toEqual([undefined, undefined])
+
+      // Nor where it ends the map.
+      const last = withoutSources(
+        { ...map, mappings: 'AAAAA,ICAAC' },
+        dependency,
+      )!
+      expect(at(last, 0, 0)).toEqual(['app.ts', 'a'])
+      expect(at(last, 0, 4)).toEqual([undefined, undefined])
+    },
+  )
 
   it('is left alone when it names none of them', () => {
     expect(withoutSources(map, () => false)).toBeUndefined()
