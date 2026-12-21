@@ -258,4 +258,27 @@ describe('Neem public runtime API', () => {
       sni: 'api.localhost',
     })
   })
+
+  it('inherits, replaces or disables a preset’s dev externalization policy', () => {
+    const preset = createRuntime({
+      worker: {
+        entry: './worker.ts',
+        build: { dev: { externalize: 'installed' } },
+      },
+    })
+    const inherited = preset({ worker: { build: { chunks: false } } })
+    expect(inherited.worker?.build?.dev?.externalize).toBe('installed')
+    const policy = {
+      include: 'installed',
+      exclude: ['@app/transformed'],
+    } as const
+    const custom = preset({
+      worker: { build: { dev: { externalize: policy } } },
+    })
+    expect(custom.worker?.build?.dev?.externalize).toEqual(policy)
+    const disabled = preset({
+      worker: { build: { dev: { externalize: false } } },
+    })
+    expect(disabled.worker?.build?.dev?.externalize).toBe(false)
+  })
 })

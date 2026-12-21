@@ -306,6 +306,45 @@ cleans up resources already acquired. The `Host` methods return Effects.
 Conventional runtime and planner lookup recognizes `.ts`, `.mts`, `.js` and
 `.mjs` files.
 
+## Reducing worker memory in development
+
+Each runtime has its own incremental worker build. When several runtimes
+import large packages, each build can keep a copy of the dependency graph.
+Set `worker.build.dev.externalize` to `'installed'` on the runtimes where
+the JavaScript runtime can load those packages directly.
+
+```ts
+import { defineRuntime } from '@nmtjs/neem'
+
+export default defineRuntime({
+  name: 'api',
+  planner: './neem.planner.ts',
+  worker: {
+    entry: './neem.worker.ts',
+    build: { dev: { externalize: 'installed' } },
+  },
+})
+```
+
+In `neem dev`, Neem resolves static ESM imports and literal `import()` calls
+from their original importer using the worker's Rolldown settings. Installed
+`.js`, `.mjs` and `.cjs` files under `node_modules` load by file URL. This
+preserves the package version a workspace resolves even when the generated
+worker cannot import the package by name. Linked workspace sources outside
+`node_modules` stay bundled and editable. CommonJS `require()` calls keep
+their normal bundling behavior.
+
+External packages run without Rolldown transforms or hot updates. Restart
+dev after changing them. To keep a package and its subpaths in the bundle,
+use `externalize: { include: 'installed', exclude: ['@app/transformed'] }`.
+An external package loads its own dependencies directly, so exclude its
+importers too if they need the same transformed copy. Explicit
+`rolldown.external` settings still apply.
+
+The default is `false`, which also overrides a runtime preset's opt-in.
+This setting leaves other roles, hosts, planners, `neem build` and
+`neem preview` unchanged.
+
 ## Runtime restart
 
 `neem dev` builds runtime workers with Rolldown DevEngine. An edit to a worker

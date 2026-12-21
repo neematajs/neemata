@@ -78,6 +78,13 @@ only through a dynamic `import()` is in a chunk that loads with that import,
 not with the entry.
 `host.build` also applies to the planner artifact.
 
+For lower dev memory, opt a role into
+`worker.build.dev.externalize: 'installed'`. Static ESM imports and literal
+`import()` calls to installed JS load by resolved file URL. Linked workspaces
+stay bundled. Use `{ include: 'installed', exclude: ['pkg'] }` for packages
+that need transforms, or `false` to override a preset. External packages
+need a dev restart after edits. Build and preview ignore this option.
+
 Use package helpers for their defaults; their call shapes differ. See
 [package integration](package-integration.md) and [Effect](effect.md). For a
 fully app-owned declaration:
