@@ -6,24 +6,24 @@ import type { Plugin } from 'rolldown'
 import { RolldownMagicString } from 'rolldown'
 import { parseSync } from 'rolldown/experimental'
 
-/** Match the innermost installation, including pnpm's peer-specific store paths. */
-async function installedUrl(id: string, exclude: readonly string[]) {
-  if (
-    !isAbsolute(id) ||
-    !/[\\/]node_modules[\\/]/.test(id) ||
-    !/\.[cm]?js$/.test(id)
-  )
-    return
-  // With resolve.symlinks disabled a workspace link can still appear under
-  // node_modules. Keep the actual workspace sources available for hot updates.
-  let file: string
+const nodeModules = /[\\/]node_modules[\\/]/
+
+async function dependencyRealpath(id: string) {
+  if (!isAbsolute(id) || !nodeModules.test(id)) return
   try {
-    file = await realpath(id)
+    return await realpath(id)
   } catch (error) {
     // A plugin may supply a virtual file.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
     throw error
   }
+}
+
+/** Match the innermost installation, including pnpm's peer-specific store paths. */
+async function installedUrl(id: string, exclude: readonly string[]) {
+  if (!/\.[cm]?js$/.test(id)) return
+  const file = await dependencyRealpath(id)
+  if (!file) return
   const path = file.replaceAll('\\', '/')
   const start = path.lastIndexOf('/node_modules/')
   if (start < 0) return
@@ -49,6 +49,18 @@ export function externalizeInstalled(exclude: readonly string[] = []): Plugin {
       if (!resolved || resolved.external) return resolved
       const url = await installedUrl(resolved.id, exclude)
       return url ? { id: url, external: true } : resolved
+    },
+    load: {
+      // Register before a worker's own loader can return the module.
+      order: 'pre',
+      filter: { id: nodeModules },
+      async handler(id) {
+        // With resolve.symlinks disabled, Rolldown keys a linked workspace
+        // by its symlink, but macOS reports edits at the real path.
+        const file = await dependencyRealpath(id)
+        if (file && !nodeModules.test(file)) this.addWatchFile(file)
+        return null
+      },
     },
     transform: {
       // Rolldown 1.5 renders external import() calls with the original source
