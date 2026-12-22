@@ -18,11 +18,24 @@ export function createNeemMetricsLifecycle(options: {
     labelNames: ['event'],
     registers: [registry],
   })
-  const runtimeReady = new Gauge({
+  new Gauge({
     name: 'neem_runtime_ready',
     help: 'Neem runtime readiness by runtime name.',
     labelNames: ['runtime'],
     registers: [registry],
+    // Recovery commits readiness after runtime:ready hooks succeed. There
+    // may be no later hook, so read the runtime's own flag at collection.
+    collect() {
+      const { runtimeNames, runtimes } = options.getHealth()
+      const readiness = new Map(
+        runtimes.map(({ name, ready }) => [name, ready]),
+      )
+      // A failed reload leaves the runtime configured but without a supervisor.
+      this.reset()
+      for (const runtime of runtimeNames) {
+        this.set({ runtime }, readiness.get(runtime) ? 1 : 0)
+      }
+    },
   })
   const runtimePoolThreads = new Gauge({
     name: 'neem_runtime_pool_threads',
@@ -38,11 +51,7 @@ export function createNeemMetricsLifecycle(options: {
 
   function recordHealth() {
     const health = options.getHealth()
-    for (const { name: runtime, ready, pool } of health.runtimes) {
-      // Lifecycle readiness, not the pool: a recovering runtime has no
-      // threads for a moment and an empty pool would count as ready.
-      runtimeReady.set({ runtime }, ready ? 1 : 0)
-
+    for (const { name: runtime, pool } of health.runtimes) {
       for (const state of ['ready', 'failed', 'stopped', 'starting'] as const) {
         runtimePoolThreads.set({ runtime, state }, pool[state])
       }

@@ -135,9 +135,15 @@ describe('Neem recovery health and proxy behavior', () => {
     await neem.stop()
   }, 60_000)
 
-  it('reports /ready as unavailable during worker recovery and ready after recovery', async () => {
+  it('keeps /ready and the runtime readiness gauge in sync through worker recovery', async () => {
     const fixture = await createNeemFixture({ config: 'recovery-health' })
-    const [serverPort, firstPort, secondPort] = await getDistinctFreePorts(3)
+    const [serverPort, firstPort, secondPort, metricsPort] =
+      await getDistinctFreePorts(4)
+    const scrape = async () => {
+      const response = await fetch(`http://127.0.0.1:${metricsPort}/metrics`)
+      expect(response.status).toBe(200)
+      return response.text()
+    }
     const markerFile = resolve(fixture.dir, 'recovery-health-marker')
     const releaseFile = resolve(fixture.dir, 'recovery-health-release')
     await rm(markerFile, { force: true })
@@ -148,6 +154,7 @@ describe('Neem recovery health and proxy behavior', () => {
       {
         env: {
           NEEM_SERVER_PORT: String(serverPort),
+          NEEM_METRICS_PORT: String(metricsPort),
           NEEM_RECOVERY_HEALTH_FIRST_PORT: String(firstPort),
           NEEM_RECOVERY_HEALTH_SECOND_PORT: String(secondPort),
           NEEM_RECOVERY_HEALTH_MARKER: markerFile,
@@ -165,6 +172,7 @@ describe('Neem recovery health and proxy behavior', () => {
       () => formatSpawnedOutput(neem),
     )
     expect(initialReady.body).toEqual({ ok: true, healthy: true, ready: true })
+    expect(await scrape()).toContain('neem_runtime_ready{runtime="api"} 1')
 
     const crash = await fetchJson(`http://127.0.0.1:${firstPort}/crash`)
     expect(crash?.status).toBe(200)
@@ -182,6 +190,7 @@ describe('Neem recovery health and proxy behavior', () => {
       status: 503,
       body: { ok: false, healthy: true, ready: false },
     })
+    expect(await scrape()).toContain('neem_runtime_ready{runtime="api"} 0')
     await writeFile(releaseFile, '')
 
     const recoveredReady = await waitForJson(
@@ -195,6 +204,8 @@ describe('Neem recovery health and proxy behavior', () => {
       healthy: true,
       ready: true,
     })
+    // No subsequent lifecycle event should be needed to refresh the gauge.
+    expect(await scrape()).toContain('neem_runtime_ready{runtime="api"} 1')
 
     const recoveredUpstream = await waitForJson(
       `http://127.0.0.1:${secondPort}/health-check`,
