@@ -103,6 +103,10 @@ Merge rules:
   applies to the worker. Public Rolldown options customize compilation, not
   input/output topology: Neem strips unsupported fields, and of `output`
   keeps only `charset` and `comments`.
+- Only `worker.build` accepts `dev.externalize`. The caller can replace the
+  preset's policy with `'installed'`, `{ include: 'installed', exclude: ['pkg'] }`
+  or `false` (the default). This lets dev workers load installed JS imports
+  directly. Keep packages that need transforms bundled.
 - `chunks: false` disables Neem's default dependency chunk group; otherwise a
   `deps` group is added unless the user supplies one with that name. It is
   `entriesAware`, so it is one chunk per set of entries that reach a

@@ -196,6 +196,18 @@ export type NeemPluginInput = {
 export type NeemRuntimeBuildConfig = {
   rolldown?: NeemRolldownOptions
   chunks?: NeemChunkingOptions
+  /** Applies only to this runtime's worker in `neem dev`. */
+  dev?: {
+    /**
+     * Load installed JavaScript dependencies from their resolved files to
+     * keep them out of the incremental build. Defaults to false. Exclude
+     * whole packages by name when they need bundling or transforms.
+     */
+    externalize?:
+      | false
+      | 'installed'
+      | { include: 'installed'; exclude?: readonly string[] }
+  }
 }
 
 export type NeemRuntimeWorkerDeclaration = {
@@ -359,7 +371,7 @@ export type NeemRuntimePlanner<Options = unknown, Data = unknown> = (
 
 export type NeemRuntimeHostDeclaration = {
   entry?: NeemEntryInput
-  build?: NeemRuntimeBuildConfig
+  build?: Omit<NeemRuntimeBuildConfig, 'dev'>
 }
 
 export type NeemRuntimeDeclaration = {

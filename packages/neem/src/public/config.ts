@@ -120,11 +120,17 @@ function mergeRuntimeBuildConfig(
     commonBuild?.rolldown,
   )
   const chunks = userBuild?.chunks ?? commonBuild?.chunks
-  if (Object.keys(rolldown).length === 0 && chunks === undefined) {
+  const externalize =
+    userBuild?.dev?.externalize ?? commonBuild?.dev?.externalize
+  if (
+    Object.keys(rolldown).length === 0 &&
+    chunks === undefined &&
+    externalize === undefined
+  )
     return undefined
-  }
   return {
     ...(Object.keys(rolldown).length > 0 ? { rolldown } : {}),
     ...(chunks !== undefined ? { chunks } : {}),
+    ...(externalize !== undefined ? { dev: { externalize } } : {}),
   }
 }

@@ -41,6 +41,7 @@ import {
   createUnmappedDependenciesPlugin,
   NEEM_PACKAGE_DIR,
 } from './dependencies.ts'
+import { externalizeInstalled } from './dev-externalize.ts'
 import { NEEM_DEV_RUNTIME } from './dev-runtime.ts'
 import {
   DEFAULT_PROD_MINIFY,
@@ -495,7 +496,15 @@ async function watchWorkerTarget(
     ...input.experimental,
     devMode: { implement: NEEM_DEV_RUNTIME, lazy: false },
   }
+  const externalize = target.artifact.dev?.externalize
   input.plugins = [
+    ...(externalize
+      ? [
+          externalizeInstalled(
+            externalize === 'installed' ? [] : externalize.exclude,
+          ),
+        ]
+      : []),
     ...normalizePlugins(input.plugins),
     {
       name: 'neem:runtime-restart-boundary',
