@@ -74,7 +74,7 @@ pub struct ProxyTimeoutOptions {
     pub upstream_read: Option<u32>,
     /// Idle timeout while writing request data upstream, in milliseconds (default: 60000 ms / 60s / 1min).
     pub upstream_write: Option<u32>,
-    /// Downstream HTTP/1 keep-alive idle timeout, in seconds (default: 75 seconds / 1m15s). Pingora currently no-ops this for downstream HTTP/2.
+    /// How long a downstream connection may stay open without a request in flight, in seconds (default: 75 seconds / 1m15s).
     pub downstream_keep_alive: Option<u32>,
 }
 
@@ -96,6 +96,7 @@ pub struct StickySessionOptions {
 pub struct ListenerTlsOptions {
     pub cert_path: String,
     pub key_path: String,
+    /// Offers HTTP/2 next to HTTP/1.1; the client picks during the TLS handshake (default: true).
     pub enable_h2: Option<bool>,
 }
 
@@ -195,7 +196,7 @@ pub fn parse_proxy_options(env: &Env, options: ProxyOptions) -> Result<ProxyOpti
     let tls = options.tls.map(|tls| ListenerTlsOptionsParsed {
         cert_path: tls.cert_path,
         key_path: tls.key_path,
-        enable_h2: tls.enable_h2.unwrap_or(false),
+        enable_h2: tls.enable_h2.unwrap_or(true),
     });
 
     let limits = parse_limits_options(env, options.limits)?;
