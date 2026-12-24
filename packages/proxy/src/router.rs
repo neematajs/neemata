@@ -18,7 +18,7 @@ use pingora::protocols::http::ServerSession;
 use pingora::protocols::l4::socket::SocketAddr as PeerAddr;
 use pingora::proxy::{FailToProxy, ProxyHttp, Session};
 use pingora::upstreams::peer::{HttpPeer, Peer};
-use pingora::{Error, ErrorSource, ErrorType, Result};
+use pingora::{Error, ErrorSource, ErrorType, OrErr, Result};
 
 const MAX_UPSTREAM_H2_STREAMS: usize = 100;
 
@@ -656,6 +656,8 @@ impl ProxyHttp for SharedRouter {
         upstream_request: &mut RequestHeader,
         ctx: &mut Self::CTX,
     ) -> Result<()> {
+        join_cookies(upstream_request)?;
+
         let Some(seg) = ctx.path_rewrite_segment.as_deref() else {
             return Ok(());
         };
@@ -669,20 +671,42 @@ impl ProxyHttp for SharedRouter {
             return Ok(());
         };
 
-        let uri = Uri::builder()
-            .path_and_query(new_path_and_query.as_ref())
-            .build()
-            .map_err(|e| {
-                Error::because(
-                    ErrorType::InternalError,
-                    "failed to rewrite upstream uri",
-                    e,
-                )
-            })?;
+        // The rest of the URI stays: it holds the only copy of an HTTP/2 client's authority.
+        let mut parts = upstream_request.uri.clone().into_parts();
+        parts.path_and_query = Some(
+            new_path_and_query
+                .parse()
+                .explain_err(ErrorType::InternalError, |e| {
+                    format!("failed to rewrite upstream path: {e}")
+                })?,
+        );
+        let uri = Uri::from_parts(parts).map_err(|e| {
+            Error::because(
+                ErrorType::InternalError,
+                "failed to rewrite upstream uri",
+                e,
+            )
+        })?;
 
         upstream_request.set_uri(uri);
         Ok(())
     }
+}
+
+/// HTTP/2 clients may split cookies over several headers, which have to be joined again before
+/// they reach anything but HTTP/2 (RFC 9113 section 8.2.3). HTTP/2 upstreams accept both forms.
+fn join_cookies(request: &mut RequestHeader) -> Result<()> {
+    let mut cookies = request.headers.get_all(header::COOKIE).iter();
+    let (Some(first), Some(second)) = (cookies.next(), cookies.next()) else {
+        return Ok(());
+    };
+
+    let mut joined = first.as_bytes().to_vec();
+    for cookie in std::iter::once(second).chain(cookies) {
+        joined.extend_from_slice(b"; ");
+        joined.extend_from_slice(cookie.as_bytes());
+    }
+    request.insert_header(header::COOKIE, joined)
 }
 
 /// Whether a request may go to the pool member at `addr`: it is healthy, and a retry never
@@ -1367,16 +1391,13 @@ fn duration_ms(value: u32) -> Duration {
 }
 
 fn extract_host(session: &Session) -> Option<Cow<'_, str>> {
-    let headers = &session.req_header().headers;
-
-    let host_str = headers
+    let req = session.req_header();
+    // HTTP/2 clients usually send `:authority`, which Pingora keeps in the URI, and no `Host`.
+    let host_str = req
+        .headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .or_else(|| {
-            headers
-                .get(http::HeaderName::from_static(":authority"))
-                .and_then(|v| v.to_str().ok())
-        })?;
+        .or_else(|| req.uri.authority().map(|authority| authority.as_str()))?;
 
     let host_without_port = strip_port_str(host_str);
 
@@ -1389,13 +1410,16 @@ fn extract_host(session: &Session) -> Option<Cow<'_, str>> {
 }
 
 fn extract_cookie_value(session: &Session, cookie_name: &str) -> Option<String> {
-    let raw = session
+    // HTTP/2 clients may split cookies over several headers.
+    let mut pairs = session
         .req_header()
         .headers
-        .get(header::COOKIE)
-        .and_then(|v| v.to_str().ok())?;
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|raw| raw.split(';'));
 
-    raw.split(';').find_map(|pair| {
+    pairs.find_map(|pair| {
         let (name, value) = pair.trim().split_once('=')?;
         if name == cookie_name {
             let value = value.trim();

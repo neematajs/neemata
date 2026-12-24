@@ -239,7 +239,7 @@ impl Proxy {
 
     #[napi]
     pub fn start<'env>(&self, env: &'env Env) -> Result<PromiseRaw<'env, ()>> {
-        let (listen, tls, threads, proxy_runtime, server, inner, shared_router, mut start_rx) = {
+        let (listen, options, proxy_runtime, server, inner, shared_router, mut start_rx) = {
             let mut guard = self
                 .inner
                 .lock()
@@ -281,8 +281,7 @@ impl Proxy {
             guard.start_notifier = Some(start_notifier);
 
             let listen = guard.options.listen.clone();
-            let tls = guard.options.tls.clone();
-            let threads = guard.options.threads;
+            let options = guard.options.clone();
             let proxy_runtime = self.runtime.clone();
             let server = guard.server.clone();
             let inner = self.inner.clone();
@@ -290,8 +289,7 @@ impl Proxy {
                 router::SharedRouter::new(guard.router.clone(), proxy_runtime.clone());
             (
                 listen,
-                tls,
-                threads,
+                options,
                 proxy_runtime,
                 server,
                 inner,
@@ -306,10 +304,9 @@ impl Proxy {
         // startup is fully wired.
         let runtime = proxy_runtime.handle().clone();
         spawn_deferred_result(env, proxy_runtime, async move {
-            let listen_for_setup = listen.clone();
             // A failed setup task takes the reset path below, so start and stop waiters settle.
             let setup_result =
-                tokio::task::spawn_blocking(move || build_start_resources(&listen_for_setup, tls))
+                tokio::task::spawn_blocking(move || build_start_resources(&options, shared_router))
                     .await
                     .unwrap_or_else(|e| {
                         Err(DeferredJsError::generic(
@@ -318,7 +315,7 @@ impl Proxy {
                         ))
                     });
 
-            let (std_listener, tls_settings, listen_address) = match setup_result {
+            let (std_listener, mut svc, conf, listen_address) = match setup_result {
                 Ok(resources) => resources,
                 Err(err) => {
                     if let Ok(mut guard) = inner.lock() {
@@ -373,23 +370,6 @@ impl Proxy {
 
             #[cfg(unix)]
             let listen_fds: pingora::server::ListenFds = Arc::new(fds.into());
-
-            // Scale Pingora's internal shutdown-notify sharding and per-thread upstream keepalive
-            // pool budget to match the configured worker threads.
-            let conf = Arc::new(pingora::server::configuration::ServerConf {
-                threads,
-                ..Default::default()
-            });
-            let mut svc = pingora::proxy::http_proxy_service_with_name(
-                &conf,
-                shared_router,
-                "Neemata Proxy (HTTP)",
-            );
-            if let Some(settings) = tls_settings {
-                svc.add_tls_with_settings(&listen, None, settings);
-            } else {
-                svc.add_tcp(&listen);
-            }
 
             let (shutdown, shutdown_rx) = watch::channel(false);
             // Pingora spawns connection tasks onto the runtime running `start_service`.
@@ -930,14 +910,21 @@ where
     Ok(PromiseRaw::new(env.raw(), promise.raw()))
 }
 
+type HttpService =
+    pingora::services::listening::Service<pingora::proxy::HttpProxy<router::SharedRouter>>;
+
+/// Blocking: reads the TLS files and the system's root certificates. Pingora panics when it
+/// cannot load the latter, which the caller turns into a failed start.
 fn build_start_resources(
-    listen: &str,
-    tls: Option<options::ListenerTlsOptionsParsed>,
+    options: &options::ProxyOptionsParsed,
+    router: router::SharedRouter,
 ) -> DeferredResult<(
     std::net::TcpListener,
-    Option<pingora::listeners::tls::TlsSettings>,
+    HttpService,
+    Arc<pingora::server::configuration::ServerConf>,
     BoundListenAddress,
 )> {
+    let listen = options.listen.as_str();
     let std_listener = std::net::TcpListener::bind(listen).map_err(|e| {
         DeferredJsError::generic(
             errors::codes::LISTEN_BIND_FAILED,
@@ -959,29 +946,104 @@ fn build_start_resources(
         )
     })?;
 
-    let tls_settings = if let Some(tls) = tls {
-        let mut settings =
-            pingora::listeners::tls::TlsSettings::intermediate(&tls.cert_path, &tls.key_path)
-                .map_err(|e| {
-                    DeferredJsError::type_error(
-                        errors::codes::INVALID_PROXY_OPTIONS,
-                        format!(
-                            "Failed to configure TLS using cert '{}' and key '{}': {e}",
-                            tls.cert_path, tls.key_path
-                        ),
-                    )
-                })?;
-
-        if tls.enable_h2 {
-            settings.enable_h2();
-        }
-
-        Some(settings)
+    // Scale Pingora's internal shutdown-notify sharding and per-thread upstream keepalive
+    // pool budget to match the configured worker threads.
+    let conf = Arc::new(pingora::server::configuration::ServerConf {
+        threads: options.threads,
+        ..Default::default()
+    });
+    let mut svc =
+        pingora::proxy::http_proxy_service_with_name(&conf, router, "Neemata Proxy (HTTP)");
+    if let Some(app) = svc.app_logic_mut() {
+        let mut server_options = pingora::apps::HttpServerOptions::default();
+        // HTTP/1 connections get theirs per request, in the router.
+        server_options.h2_idle_timeout = Some(Duration::from_secs(
+            options
+                .timeouts
+                .downstream_keep_alive_timeout_seconds
+                .into(),
+        ));
+        app.server_options = Some(server_options);
+        app.h2_options = Some(downstream_h2_options(&options.limits));
+    }
+    if let Some(tls) = &options.tls {
+        svc.add_tls_with_settings(listen, None, tls_settings(tls)?);
     } else {
-        None
+        svc.add_tcp(listen);
+    }
+
+    Ok((std_listener, svc, conf, listen_address.into()))
+}
+
+/// Flow-control window of a downstream HTTP/2 connection and of each of its streams, which
+/// bounds the upload data buffered for a connection. The protocol's default of 64 KiB would limit
+/// all uploads of a connection together to about 1 MiB/s at a round trip of 60 ms.
+const DOWNSTREAM_H2_WINDOW_BYTES: u32 = 1024 * 1024;
+
+/// What a request's headers may take when `limits.maxRequestHeaderSize` is disabled.
+const UNLIMITED_H2_HEADER_BYTES: usize = 1024 * 1024;
+
+fn downstream_h2_options(
+    limits: &options::ProxyLimitsOptionsParsed,
+) -> pingora::protocols::http::v2::server::H2Options {
+    // HTTP/2 counts 32 bytes more per header than the router does. Leaving room for them, and for
+    // the pseudo-headers, lets the router decide about every request within its own limits.
+    const HEADER_OVERHEAD: usize = 32;
+    const PSEUDO_HEADERS: usize = 8;
+    let headers = limits
+        .max_request_headers
+        .unwrap_or(options::defaults::MAX_REQUEST_HEADERS);
+    let header_list_bytes = limits
+        .max_request_header_bytes
+        .unwrap_or(UNLIMITED_H2_HEADER_BYTES)
+        .saturating_add(
+            headers
+                .saturating_add(PSEUDO_HEADERS)
+                .saturating_mul(HEADER_OVERHEAD),
+        );
+
+    let mut h2 = pingora::protocols::http::v2::server::default_h2_options();
+    h2.max_header_list_size(u32::try_from(header_list_bytes).unwrap_or(u32::MAX))
+        .initial_window_size(DOWNSTREAM_H2_WINDOW_BYTES)
+        .initial_connection_window_size(DOWNSTREAM_H2_WINDOW_BYTES);
+    h2
+}
+
+/// Loads the certificate here because Pingora loads it only once the listener starts, where an
+/// unusable one panics after `start()` has resolved.
+fn tls_settings(
+    tls: &options::ListenerTlsOptionsParsed,
+) -> DeferredResult<pingora::listeners::tls::TlsSettings> {
+    use pingora::tls::{CryptoProvider, sign};
+
+    let invalid = |reason: String| {
+        DeferredJsError::type_error(
+            errors::codes::INVALID_PROXY_OPTIONS,
+            format!(
+                "Failed to configure TLS using cert '{}' and key '{}': {reason}",
+                tls.cert_path, tls.key_path
+            ),
+        )
     };
 
-    Ok((std_listener, tls_settings, listen_address.into()))
+    let (certs, key) = pingora::tls::load_certs_and_key_files(&tls.cert_path, &tls.key_path)
+        .map_err(|e| invalid(e.to_string()))?
+        .ok_or_else(|| {
+            invalid("the files must hold a PEM certificate and an unencrypted PEM key".to_string())
+        })?;
+    pingora::tls::install_default_crypto_provider();
+    let provider = CryptoProvider::get_default().expect("the provider was just installed");
+    let certified =
+        sign::CertifiedKey::from_der(certs, key, provider).map_err(|e| invalid(e.to_string()))?;
+
+    let mut settings =
+        pingora::listeners::tls::TlsSettings::intermediate(&tls.cert_path, &tls.key_path)
+            .map_err(|e| invalid(e.to_string()))?;
+    settings.set_cert_resolver(Arc::new(sign::SingleCertAndKey::from(certified)));
+    if tls.enable_h2 {
+        settings.enable_h2();
+    }
+    Ok(settings)
 }
 
 fn build_router_config(
@@ -1237,7 +1299,12 @@ async fn new_pool(
     members.set(addrs);
     let mut lb = lb::RoundRobinPool::new(members.clone());
     if secure {
-        lb.set_health_check(TcpHealthCheck::new_tls(&verify_hostname));
+        let mut check = TcpHealthCheck::new_tls(&verify_hostname);
+        if transport == lb::TransportKind::Http2 {
+            // Offered like for requests: some servers fail the handshake without it.
+            check.peer_template.options.set_http_version(2, 2);
+        }
+        lb.set_health_check(check);
     } else {
         lb.set_health_check(TcpHealthCheck::new());
     }
