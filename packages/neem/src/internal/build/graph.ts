@@ -22,7 +22,6 @@ import {
   normalizeRuntimeNames,
 } from '../runtime-selection.ts'
 import { sanitizePathPart, toSafeDirName } from '../utils.ts'
-import { resolveBuildEntry, resolveRequiredBuildEntry } from './resolver.ts'
 
 export type BuildTargetKind =
   | 'runtime-worker'
@@ -42,7 +41,13 @@ export type BuildTarget = {
   artifact: {
     id: string
     kind: NeemArtifactKind
+    /** As declared, until `resolveGraphEntries` replaces it with its file. */
     entry: NeemArtifactEntry
+    /**
+     * The file that declares the entry, which a specifier resolves from. Unset
+     * for Neem's own entries.
+     */
+    importer?: string
     rolldown?: RolldownOptions
     chunks?: NeemChunkingOptions
     dev?: NeemRuntimeBuildConfig['dev']
@@ -70,18 +75,8 @@ export type PluginBuildNode = {
   options?: unknown
 }
 
-export type BuildGroup =
-  | {
-      key: 'runtime:infra'
-      kind: 'infra'
-      targets: readonly [BuildTarget, BuildTarget, BuildTarget]
-    }
-  | {
-      key: string
-      kind: 'target'
-      target: BuildTarget
-      targets: readonly [BuildTarget]
-    }
+/** Targets that one Rolldown build produces. */
+export type BuildGroup = { targets: readonly BuildTarget[] }
 
 export type BuildGraph = {
   configFile: string
@@ -111,9 +106,8 @@ export function createBuildGraph(options: {
   const infraRolldown = createInfraBuildRolldownOptions(config.build)
   const plugins = createPluginNodes(configFile, outDir, config, rootRolldown)
   const pluginRolldown = mergePluginRolldownOptions(plugins)
-  const startEntry = createStartEntryTarget(outDir, infraRolldown)
-  const workerEntry = createWorkerEntryTarget(outDir, infraRolldown)
-  const hostRunnerEntry = createHostRunnerEntryTarget(outDir, infraRolldown)
+  const infraTargets = createInfraTargets(outDir, infraRolldown)
+  const [startEntry, workerEntry, hostRunnerEntry] = infraTargets
   const logger = createLoggerTarget(configFile, outDir, config, rootRolldown)
   const runtimes: RuntimeBuildNode[] = []
   for (const [name, runtime] of Object.entries(config.runtimes)) {
@@ -129,7 +123,6 @@ export function createBuildGraph(options: {
     )
   }
 
-  const infraTargets = [startEntry, workerEntry, hostRunnerEntry] as const
   const targets: BuildTarget[] = [...infraTargets]
   if (logger) targets.push(logger)
   for (const { worker, host, planner } of runtimes) {
@@ -147,16 +140,11 @@ export function createBuildGraph(options: {
   }
 
   const buildGroups: BuildGroup[] = [
-    { key: 'runtime:infra', kind: 'infra', targets: infraTargets },
+    { targets: infraTargets },
+    ...targets
+      .slice(infraTargets.length)
+      .map((target) => ({ targets: [target] })),
   ]
-  for (const target of targets.slice(infraTargets.length)) {
-    buildGroups.push({
-      key: target.key,
-      kind: 'target',
-      target,
-      targets: [target],
-    })
-  }
 
   return {
     configFile,
@@ -185,7 +173,7 @@ function createPluginNodes(
       throw new Error(`Neem plugin at index [${index}] must have a name`)
 
     const key = `${String(index).padStart(3, '0')}-${sanitizePathPart(name)}`
-    const entry = resolveBuildEntry(configFile, plugin.entry, rootRolldown)
+    const { entry } = plugin
 
     return {
       key,
@@ -198,6 +186,7 @@ function createPluginNodes(
               id: 'plugin',
               kind: 'module',
               entry,
+              importer: configFile,
               rolldown: rootRolldown,
             },
             owner: { type: 'config' },
@@ -210,75 +199,37 @@ function createPluginNodes(
   })
 }
 
-function createWorkerEntryTarget(
-  outDir: string,
-  rootRolldown?: RolldownOptions,
-): BuildTarget {
-  return {
+// Neem's own entries, built together and with their dependencies.
+function createInfraTargets(outDir: string, rolldown?: RolldownOptions) {
+  const target = (
+    kind: BuildTargetKind,
+    owner: string,
+    artifact: Pick<BuildTarget['artifact'], 'id' | 'kind' | 'entry'>,
+  ): BuildTarget => ({
     bundleDependencies: true,
-    key: 'runtime:worker-entry',
-    kind: 'worker-entry',
-    artifact: {
-      id: 'worker-entry',
-      kind: 'worker',
-      entry: resolveInternalEntry('../worker/entry'),
-      rolldown: mergeOptionalRolldownOptions(
-        { output: { entryFileNames: 'worker-entry.js' } },
-        rootRolldown,
-      ),
-    },
-    owner: { type: 'runtime', name: 'worker' },
+    key: `runtime:${kind}`,
+    kind,
+    artifact: { ...artifact, rolldown },
+    owner: { type: 'runtime', name: owner },
     outDir: resolve(outDir, 'runtime'),
-  }
-}
-
-function createHostRunnerEntryTarget(
-  outDir: string,
-  rootRolldown?: RolldownOptions,
-): BuildTarget {
-  return {
-    bundleDependencies: true,
-    key: 'runtime:host-runner-entry',
-    kind: 'host-runner-entry',
-    artifact: {
-      id: 'host-runner-entry',
-      kind: 'worker',
-      entry: resolveInternalEntry('../host/runner-entry'),
-      rolldown: mergeOptionalRolldownOptions(
-        { output: { entryFileNames: 'runner-entry.js' } },
-        rootRolldown,
-      ),
-    },
-    owner: { type: 'runtime', name: 'host-runner' },
-    outDir: resolve(outDir, 'runtime'),
-  }
-}
-
-function createStartEntryTarget(
-  outDir: string,
-  rootRolldown?: RolldownOptions,
-): BuildTarget {
-  return {
-    bundleDependencies: true,
-    key: 'runtime:start-entry',
-    kind: 'start-entry',
-    artifact: {
+  })
+  return [
+    target('start-entry', 'start', {
       id: 'start',
       kind: 'module',
       entry: resolveInternalEntry('../standalone/entry'),
-      rolldown: mergeOptionalRolldownOptions(
-        {
-          output: {
-            entryFileNames: 'start.js',
-            chunkFileNames: '[name]-[hash].js',
-          },
-        },
-        rootRolldown,
-      ),
-    },
-    owner: { type: 'runtime', name: 'start' },
-    outDir: resolve(outDir, 'runtime'),
-  }
+    }),
+    target('worker-entry', 'worker', {
+      id: 'worker-entry',
+      kind: 'worker',
+      entry: resolveInternalEntry('../worker/entry'),
+    }),
+    target('host-runner-entry', 'host-runner', {
+      id: 'host-runner-entry',
+      kind: 'worker',
+      entry: resolveInternalEntry('../host/runner-entry'),
+    }),
+  ] as const
 }
 
 function createLoggerTarget(
@@ -298,7 +249,8 @@ function createLoggerTarget(
     artifact: {
       id: 'logger',
       kind: 'module',
-      entry: resolveRequiredBuildEntry(configFile, logger, rootRolldown),
+      entry: logger,
+      importer: configFile,
       rolldown: rootRolldown,
     },
     owner: { type: 'config' },
@@ -345,23 +297,9 @@ function createRuntimeNode(options: {
     normalizeUserRolldownOptions(declaration.host?.build?.rolldown),
     options.rootRolldown,
   )
-  const workerEntry = declaration.worker
-    ? resolveRequiredBuildEntry(
-        options.runtime.file,
-        declaration.worker.entry,
-        workerRolldown,
-      )
-    : undefined
-  const hostEntry = resolveBuildEntry(
-    options.runtime.file,
-    declaration.host?.entry,
-    hostRolldown,
-  )
-  const plannerEntry = resolveRequiredBuildEntry(
-    options.runtime.file,
-    options.runtime.planner,
-    hostRolldown,
-  )
+  const importer = options.runtime.file
+  const workerEntry = declaration.worker?.entry
+  const hostEntry = declaration.host?.entry
   if (!workerEntry && !hostEntry) {
     throw new Error(
       `Runtime [${options.name}] must configure a worker or host entry`,
@@ -379,6 +317,7 @@ function createRuntimeNode(options: {
             id: 'worker',
             kind: 'worker',
             entry: workerEntry,
+            importer,
             rolldown: workerRolldown,
             chunks: declaration.worker?.build?.chunks,
             dev: declaration.worker?.build?.dev,
@@ -395,6 +334,7 @@ function createRuntimeNode(options: {
             id: 'host',
             kind: 'module',
             entry: hostEntry,
+            importer,
             rolldown: hostRolldown,
             chunks: declaration.host?.build?.chunks,
           },
@@ -408,7 +348,8 @@ function createRuntimeNode(options: {
       artifact: {
         id: 'planner',
         kind: 'module',
-        entry: plannerEntry,
+        entry: options.runtime.planner,
+        importer,
         rolldown: hostRolldown,
         chunks: declaration.host?.build?.chunks,
       },

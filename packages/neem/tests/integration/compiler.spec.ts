@@ -4,22 +4,17 @@ import {
   mkdir,
   readdir,
   readFile,
+  realpath,
   rm,
   symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
-import type {
-  BuildOptions,
-  OutputBundle,
-  RolldownOptions,
-  RolldownOutput,
-} from 'rolldown'
+import type { BuildOptions, RolldownOptions } from 'rolldown'
 import { createFuture } from '@nmtjs/common'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { BuildTarget } from '../../src/internal/build/graph.ts'
 import type {
@@ -29,21 +24,28 @@ import type {
 } from '../../src/shared/types.ts'
 import {
   compileGraph,
-  compileTarget,
+  compileTargets,
   watchGraph,
-  watchTarget,
+  watchTargets,
 } from '../../src/internal/build/compiler.ts'
 import { createBuildGraph } from '../../src/internal/build/graph.ts'
 import { DEFAULT_PROD_MINIFY } from '../../src/internal/build/infra.ts'
+import { resolveGraphEntries } from '../../src/internal/build/resolver.ts'
 import { raceWithTimeout } from '../../src/internal/utils.ts'
 import { defineRuntime } from '../../src/public/config.ts'
 import { createTempDir } from '../support/temp.ts'
 
+// Builds are real; the spy records the options Neem hands Rolldown. Watchers
+// are replaced, so a test decides when they report.
 const rolldownMock = vi.hoisted(() => ({ build: vi.fn(), watch: vi.fn() }))
 // The DevEngine stays real; the spy records the options Neem hands it.
 const devSpy = vi.hoisted(() => ({ dev: vi.fn() }))
 
-vi.mock('rolldown', () => rolldownMock)
+vi.mock('rolldown', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('rolldown')>()
+  rolldownMock.build.mockImplementation(actual.build)
+  return { ...actual, ...rolldownMock }
+})
 vi.mock('rolldown/experimental', async (importOriginal) => {
   const actual = await importOriginal<typeof import('rolldown/experimental')>()
   devSpy.dev.mockImplementation(actual.dev)
@@ -51,7 +53,7 @@ vi.mock('rolldown/experimental', async (importOriginal) => {
 })
 
 beforeEach(() => {
-  rolldownMock.build.mockReset()
+  rolldownMock.build.mockClear()
   rolldownMock.watch.mockReset()
   devSpy.dev.mockClear()
 })
@@ -85,8 +87,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     target.bundleDependencies = true
     target.artifact.rolldown = { external: () => true }
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
-    await compileTarget(target)
+    await compileTargets([target])
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(isExternal(options.external, 'effect/Effect')).toBe(false)
@@ -96,8 +97,7 @@ describe('Neem compiler', () => {
   it('matches runtime builtins and declarative application externals', async () => {
     const target = await createTarget()
     target.artifact.rolldown = { external: ['pg', /^@aws-sdk\//] }
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
-    await compileTarget(target)
+    await compileTargets([target])
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(isExternal(options.external, 'node:fs')).toBe(true)
@@ -111,8 +111,9 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     const matcher = vi.fn((id: string) => id === 'pg')
     target.artifact.rolldown = { external: matcher }
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
-    await compileTarget(target)
+    await compileTargets([target])
+    // The build itself asks about the resolved entry.
+    matcher.mockClear()
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(isExternal(options.external, 'node:fs')).toBe(true)
@@ -125,8 +126,7 @@ describe('Neem compiler', () => {
 
   it('filters the native addon loader to .node modules', async () => {
     const target = await createTarget()
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
-    await compileTarget(target)
+    await compileTargets([target])
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     const plugin = normalizePluginOptions(options.plugins).find(
@@ -143,8 +143,7 @@ describe('Neem compiler', () => {
     const unmapped = async (edit: (target: BuildTarget) => void) => {
       const target = await createTarget()
       edit(target)
-      rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
-      await compileTarget(target)
+      await compileTargets([target])
       const options = rolldownMock.build.mock.lastCall?.[0] as BuildOptions
       return normalizePluginOptions(options.plugins).some(
         (plugin) =>
@@ -169,9 +168,12 @@ describe('Neem compiler', () => {
 
   it('fails only once no other bundle still writes', async () => {
     const root = await createTempDir('neem-compiler-')
-    const graph = createCompilerGraph(root)
+    await writeRuntimeFiles(root)
+    const graph = await createCompilerGraph(root)
     const writing = createFuture<void>()
     let written = 0
+    const build = rolldownMock.build.getMockImplementation()!
+    onTestFinished(() => void rolldownMock.build.mockImplementation(build))
     rolldownMock.build.mockImplementation(async ({ input }: BuildOptions) => {
       if (input === graph.runtimes[0].planner.artifact.entry) {
         throw new Error('planner is broken')
@@ -193,30 +195,89 @@ describe('Neem compiler', () => {
     expect(written).toBe(3)
   })
 
+  it('builds each runtime entry with the resolve options of its own artifact', async () => {
+    const root = await createTempDir('neem-compiler-')
+    const pkg = resolve(root, 'node_modules/demo')
+    await mkdir(pkg, { recursive: true })
+    await writeFile(
+      resolve(pkg, 'package.json'),
+      JSON.stringify({
+        type: 'module',
+        exports: { worker: './worker.js', host: './host.js' },
+      }),
+    )
+    for (const name of ['worker', 'host']) {
+      await writeFile(resolve(pkg, `${name}.js`), `export default '${name}'\n`)
+    }
+    const conditions = (name: string) => ({
+      entry: 'demo',
+      build: { rolldown: { resolve: { conditionNames: [name] } } },
+    })
+    const graph = await resolveGraphEntries(
+      createBuildGraph({
+        configFile: resolve(root, 'neem.config.ts'),
+        outDir: resolve(root, 'dist'),
+        config: {
+          runtimes: {
+            api: {
+              name: 'api',
+              file: resolve(root, 'neem.runtime.ts'),
+              directory: root,
+              planner: 'demo',
+              declaration: defineRuntime({
+                name: 'api',
+                worker: conditions('worker'),
+                host: conditions('host'),
+              }),
+            },
+          },
+        },
+      }),
+    )
+
+    const [runtime] = (await compileGraph(graph)).runtimes
+    const built = async (file: string) => (await import(file)).default
+
+    expect(await built(runtime!.worker!.artifact.file)).toBe('worker')
+    expect(await built(runtime!.host!.artifact.file)).toBe('host')
+    // The planner builds with the host's options.
+    expect(await built(runtime!.planner.artifact.file)).toBe('host')
+  })
+
+  it('reports an entry under the name a plugin gave its file', async () => {
+    const target = await createTarget()
+    target.artifact.rolldown = {
+      plugins: {
+        name: 'test:rename',
+        generateBundle: {
+          order: 'post',
+          handler(_options, bundle) {
+            for (const chunk of Object.values(bundle)) {
+              if (chunk.type === 'chunk') chunk.fileName = 'renamed.js'
+            }
+          },
+        },
+      },
+    }
+
+    const [compiled] = await compileTargets([target])
+
+    expect(compiled?.artifact.file).toBe(resolve(target.outDir, 'renamed.js'))
+  })
+
   it('compiles infra targets with one multi-entry rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
-    const graph = createCompilerGraph(root)
-    rolldownMock.build.mockImplementation(async (options: BuildOptions) => {
-      const input = options.input
-      if (isRecord(input)) {
-        return { output: multiOutput(input) } as unknown as RolldownOutput
-      }
-      const target = graph.targets.find(
-        (target) => target.artifact.entry === input,
-      )
-      if (!target) throw new Error(`Unknown test input: ${String(input)}`)
-      return rolldownOutput('index.js', target)
-    })
-
+    await writeRuntimeFiles(root)
+    const graph = await createCompilerGraph(root)
     const compiled = await compileGraph(graph)
 
     expect(rolldownMock.build).toHaveBeenCalledTimes(4)
     const infraOptions = findInfraOptions(rolldownMock.build.mock.calls)
-    expect(infraOptions.input).toEqual({
-      start: entryPath(graph.startEntry),
-      'worker-entry': entryPath(graph.workerEntry),
-      'runner-entry': entryPath(graph.hostRunnerEntry),
-    })
+    expect(Object.keys(infraOptions.input ?? {})).toEqual([
+      'start',
+      'worker-entry',
+      'runner-entry',
+    ])
     expect(infraOptions.output).toMatchObject({
       dir: resolve(root, 'dist/runtime'),
       entryFileNames: '[name].js',
@@ -250,37 +311,26 @@ describe('Neem compiler', () => {
     )
   })
 
-  it('does not retain rolldown output objects after compiling a target', async () => {
+  it('minifies an artifact by default', async () => {
     const target = await createTarget()
-    const output = rolldownOutput('compiled-entry.js', target)
-    rolldownMock.build.mockResolvedValue(output)
 
-    const compiled = await compileTarget(target)
+    await compileTargets([target])
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
 
-    expect(compiled.artifact.file).toBe(
-      resolve(target.outDir, 'compiled-entry.js'),
-    )
-    expect(compiled.bundle).toBeUndefined()
     expect(options.treeshake).toBeUndefined()
     expect(options.output).toMatchObject({ minify: DEFAULT_PROD_MINIFY })
   })
 
   it('defaults user targets to unminified in watch mode and honors explicit minify overrides', async () => {
     const target = await createTarget()
-    const watcher = createWatcher()
-    rolldownMock.watch.mockReturnValue(watcher)
+    rolldownMock.watch.mockReturnValue(createWatcher())
 
-    const watched = await watchTarget(target)
+    watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watchOptions.output).toMatchObject({ minify: false })
-    watcher.emit('event', { code: 'END' })
-    await watched.ready
-    await watched.close()
 
     target.artifact.rolldown = { output: { minify: false } }
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
-    await compileTarget(target)
+    await compileTargets([target])
     const buildOptions = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(buildOptions.output).toMatchObject({ minify: false })
   })
@@ -289,9 +339,8 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     const localGroup = { name: 'local', test: /perf-large-ts-modules/ }
     target.artifact.chunks = { groups: [localGroup] }
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
 
-    await compileTarget(target)
+    await compileTargets([target])
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(options.output).toMatchObject({
@@ -308,9 +357,8 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     const depsGroup = { name: 'deps', test: /node_modules\/zod/ }
     target.artifact.chunks = { groups: [depsGroup] }
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
 
-    await compileTarget(target)
+    await compileTargets([target])
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(options.output).toMatchObject({
@@ -321,9 +369,8 @@ describe('Neem compiler', () => {
   it('disables code splitting when chunks is false', async () => {
     const target = await createTarget()
     target.artifact.chunks = false
-    rolldownMock.build.mockResolvedValue(rolldownOutput('index.js', target))
 
-    await compileTarget(target)
+    await compileTargets([target])
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect((options.output as { codeSplitting?: unknown }).codeSplitting).toBe(
@@ -337,7 +384,7 @@ describe('Neem compiler', () => {
       const target = { ...(await createTarget()), kind }
       rolldownMock.watch.mockReturnValue(createWatcher())
 
-      await watchTarget(target)
+      watchTargets([target])
 
       const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
       // The dev host imports these in-process; a changed build needs a new path.
@@ -353,7 +400,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTarget(target)
+    watchTargets([target])
 
     const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watched.output).toMatchObject({
@@ -366,7 +413,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTarget(target)
+    watchTargets([target])
 
     const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watched.output).toMatchObject({
@@ -376,35 +423,59 @@ describe('Neem compiler', () => {
 
   it('uses the watcher initial build as ready output', async () => {
     const target = await createTarget()
-    rolldownMock.build.mockResolvedValue(
-      rolldownOutput('wasted-build.js', target),
-    )
     const watcher = createWatcher()
     rolldownMock.watch.mockReturnValue(watcher)
 
-    const targetWatcher = await watchTarget(target)
+    const targetWatcher = watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
-    collectEntryMetadata(watchOptions, outputBundle('watch-entry.js', target))
+    await buildWatched(watchOptions)
 
     const initialResult = { close: vi.fn(async () => {}) }
     watcher.emit('event', { code: 'BUNDLE_END', result: initialResult })
     watcher.emit('event', { code: 'END' })
 
-    const compiled = await targetWatcher.ready
+    const [compiled] = await targetWatcher.ready
 
     expect(rolldownMock.build).not.toHaveBeenCalled()
-    expect(compiled.artifact.file).toBe(
-      resolve(target.outDir, 'watch-entry.js'),
-    )
-    expect(compiled.bundle).toBeUndefined()
+    expect(compiled?.artifact.file).toBe(resolve(target.outDir, 'worker.js'))
     expect(initialResult.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a failed first watch build once', async () => {
+    const watcher = createWatcher()
+    rolldownMock.watch.mockReturnValue(watcher)
+    // Also when reporting it fails.
+    const onError = vi.fn(() => {
+      throw new Error('reporter failed')
+    })
+    const { ready } = watchTargets([await createTarget()], { onError })
+    const failure = new Error('broken source')
+
+    // Rolldown ends a failed build too.
+    watcher.emit('event', { code: 'ERROR', error: failure })
+    watcher.emit('event', { code: 'END' })
+
+    await expect(ready).rejects.toBe(failure)
+    expect(onError.mock.calls).toEqual([[failure]])
+  })
+
+  it('fails a watch build whose entry was not written', async () => {
+    const watcher = createWatcher()
+    rolldownMock.watch.mockReturnValue(watcher)
+    const onError = vi.fn()
+    const { ready } = watchTargets([await createTarget()], { onError })
+
+    watcher.emit('event', { code: 'END' })
+
+    await expect(ready).rejects.toThrow('emitted no entry')
+    expect(onError).toHaveBeenCalledTimes(1)
   })
 
   it('does not set a default watcher build delay', async () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTarget(target)
+    watchTargets([target])
 
     const options = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(options.watch).toMatchObject({
@@ -416,6 +487,7 @@ describe('Neem compiler', () => {
 
   it('gives each plugin the build context before any Rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
+    await writeRuntimeFiles(root)
     const calls: string[] = []
     const plugin = (name: string): NeemRolldownPlugin => ({
       name,
@@ -423,23 +495,21 @@ describe('Neem compiler', () => {
         calls.push(`${name}:${command}:${mode}:${sourcemap}`),
     })
     // The planner shares the host's build, so both targets carry the plugins.
-    const graph = createPluginGraph(root, [
+    const graph = await createPluginGraph(root, [
       plugin('shared'),
       Promise.resolve([plugin('nested'), false]),
     ])
-    rolldownMock.build.mockImplementation(async (options: BuildOptions) => {
+    const build = rolldownMock.build.getMockImplementation()!
+    rolldownMock.build.mockImplementation((options: BuildOptions) => {
       calls.push('build')
-      const input = options.input
-      if (isRecord(input)) {
-        return { output: multiOutput(input) } as unknown as RolldownOutput
-      }
-      const target = graph.targets.find(
-        (target) => target.artifact.entry === input,
-      )
-      return rolldownOutput('index.js', target!)
+      return build(options)
     })
 
-    await compileGraph(graph, 'preview')
+    try {
+      await compileGraph(graph, 'preview')
+    } finally {
+      rolldownMock.build.mockImplementation(build)
+    }
     expect(calls.slice(0, 3)).toEqual([
       'shared:preview:production:true',
       'nested:preview:production:true',
@@ -449,35 +519,26 @@ describe('Neem compiler', () => {
 
     calls.length = 0
     rolldownMock.watch.mockImplementation(() => createWatcher())
-    await watchGraph(createPluginGraph(root, [plugin('watched')]))
+    await watchGraph(await createPluginGraph(root, [plugin('watched')]))
     expect(calls).toEqual(['watched:dev:development:true'])
   })
 
   it('resolves the build context source maps from the config, else the command', async () => {
     const root = await createTempDir('neem-compiler-')
+    await writeRuntimeFiles(root)
     const contexts: NeemBuildContext[] = []
     const plugin: NeemRolldownPlugin = {
       name: 'record',
       configureNeemBuild: (context) => contexts.push(context),
     }
-    let graph = createPluginGraph(root, [plugin])
-    rolldownMock.build.mockImplementation(async (options: BuildOptions) => {
-      const input = options.input
-      if (isRecord(input)) {
-        return { output: multiOutput(input) } as unknown as RolldownOutput
-      }
-      return rolldownOutput(
-        'index.js',
-        graph.targets.find((target) => target.artifact.entry === input)!,
-      )
-    })
+    let graph = await createPluginGraph(root, [plugin])
     rolldownMock.watch.mockImplementation(() => createWatcher())
 
     // Frameworks keep their production defaults in a regular build.
     await compileGraph(graph, 'build')
-    graph = createPluginGraph(root, [plugin], { sourcemap: 'hidden' })
+    graph = await createPluginGraph(root, [plugin], { sourcemap: 'hidden' })
     await compileGraph(graph, 'preview')
-    graph = createPluginGraph(root, [plugin], { sourcemap: false })
+    graph = await createPluginGraph(root, [plugin], { sourcemap: false })
     await watchGraph(graph)
     expect(
       contexts.map(({ command, sourcemap }) => [command, sourcemap]),
@@ -490,7 +551,8 @@ describe('Neem compiler', () => {
 
   it('uses root watch config for build delay and debounce', async () => {
     const root = await createTempDir('neem-compiler-')
-    const graph = createCompilerGraph(
+    await writeRuntimeFiles(root)
+    const graph = await createCompilerGraph(
       root,
       {
         watch: { buildDelay: 125, debounceDelay: 25 },
@@ -528,10 +590,11 @@ describe('Neem compiler', () => {
 
   it('passes polling options to the bundle watcher only when enabled', async () => {
     const root = await createTempDir('neem-compiler-')
+    await writeRuntimeFiles(root)
     rolldownMock.watch.mockImplementation(() => createWatcher())
 
     await watchGraph(
-      createCompilerGraph(root, { watch: { pollInterval: 25 } }, false),
+      await createCompilerGraph(root, { watch: { pollInterval: 25 } }, false),
     )
     for (const [options] of rolldownMock.watch.mock.calls) {
       const watcher = fileWatcherOptions(options as BuildOptions)
@@ -541,7 +604,7 @@ describe('Neem compiler', () => {
 
     rolldownMock.watch.mockClear()
     await watchGraph(
-      createCompilerGraph(
+      await createCompilerGraph(
         root,
         { watch: { usePolling: true, pollInterval: 25 } },
         false,
@@ -567,7 +630,7 @@ describe('Neem compiler', () => {
       )
       const depFile = resolve(storePkgDir, 'index.js')
       const linkCopy = resolve(root, 'dep-hardlink.js')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await mkdir(storePkgDir, { recursive: true })
       // Seed nlink >= 2 before watcher startup to mirror a pnpm store file:
       // on Linux, Rolldown installs a direct file-level inotify watch on
@@ -585,13 +648,12 @@ describe('Neem compiler', () => {
         "import { dep } from 'dep'\nimport { value } from './value.ts'\nexport default `${dep}:${value}`\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root)
+      const graph = await createCompilerGraph(root)
       const workerGraph = {
         ...graph,
         runtimes: [],
         buildGroups: graph.buildGroups.filter(
-          (group) =>
-            group.kind === 'target' && group.target.kind === 'runtime-worker',
+          (group) => group.targets[0]?.kind === 'runtime-worker',
         ),
       }
       const received: unknown[] = []
@@ -641,21 +703,20 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       const valueFile = resolve(root, 'api/value.ts')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await writeFile(
         resolve(root, 'api/worker.ts'),
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root, {
+      const graph = await createCompilerGraph(root, {
         watch: { usePolling: true, pollInterval: 25 },
       })
       const workerGraph = {
         ...graph,
         runtimes: [],
         buildGroups: graph.buildGroups.filter(
-          (group) =>
-            group.kind === 'target' && group.target.kind === 'runtime-worker',
+          (group) => group.targets[0]?.kind === 'runtime-worker',
         ),
       }
       const settled = createFuture<unknown>()
@@ -687,20 +748,19 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       const valueFile = resolve(root, 'api/value.ts')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await writeFile(
         resolve(root, 'api/worker.ts'),
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root)
+      const graph = await createCompilerGraph(root)
       // DevEngine is real here; only the worker group is watched.
       const workerGraph = {
         ...graph,
         runtimes: [],
         buildGroups: graph.buildGroups.filter(
-          (group) =>
-            group.kind === 'target' && group.target.kind === 'runtime-worker',
+          (group) => group.targets[0]?.kind === 'runtime-worker',
         ),
       }
       let settled = createFuture<unknown>()
@@ -741,19 +801,18 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       const valueFile = resolve(root, 'api/value.ts')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await writeFile(
         resolve(root, 'api/worker.ts'),
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root)
+      const graph = await createCompilerGraph(root)
       const workerGraph = {
         ...graph,
         runtimes: [],
         buildGroups: graph.buildGroups.filter(
-          (group) =>
-            group.kind === 'target' && group.target.kind === 'runtime-worker',
+          (group) => group.targets[0]?.kind === 'runtime-worker',
         ),
       }
       const worker = graph.targets.find(
@@ -820,9 +879,8 @@ describe('Neem compiler', () => {
     'keeps the patch files of the latest runtime run only',
     async () => {
       const root = await createTempDir('neem-compiler-')
-      await mkdir(resolve(root, 'api'), { recursive: true })
-      await writeFile(resolve(root, 'api/worker.ts'), 'export default 1\n')
-      const graph = createCompilerGraph(root)
+      await writeRuntimeFiles(root)
+      const graph = await createCompilerGraph(root)
       const worker = graph.targets.find(
         (target) => target.kind === 'runtime-worker',
       )!
@@ -843,7 +901,7 @@ describe('Neem compiler', () => {
         ...graph,
         runtimes: [],
         buildGroups: graph.buildGroups.filter(
-          (group) => group.kind === 'target' && group.target === worker,
+          ({ targets }) => targets[0] === worker,
         ),
       })
       const pull = async (run: number, query: string) => {
@@ -896,7 +954,8 @@ describe('Neem compiler', () => {
 
   it('watches infra targets with one watcher and reports one rebuild for all infra metadata', async () => {
     const root = await createTempDir('neem-compiler-')
-    const graph = createCompilerGraph(root, undefined, false)
+    await writeRuntimeFiles(root)
+    const graph = await createCompilerGraph(root, undefined, false)
     const watchers: Array<EventEmitter & { close: () => Promise<void> }> = []
     rolldownMock.watch.mockImplementation(() => {
       const watcher = createWatcher()
@@ -912,35 +971,12 @@ describe('Neem compiler', () => {
     )
     const infraWatcher = watchers[infraWatcherIndex]
     if (!infraWatcher) throw new Error('Expected infra watcher')
-    expect(watchOptions.input).toEqual({
-      start: entryPath(graph.startEntry),
-      'worker-entry': entryPath(graph.workerEntry),
-      'runner-entry': entryPath(graph.hostRunnerEntry),
-    })
-
-    emitBundle(infraWatcher, watchOptions, {
-      'start.js': outputChunk('start.js', graph.startEntry),
-      'worker-entry.js': outputChunk('worker-entry.js', graph.workerEntry),
-      'runner-entry.js': outputChunk('runner-entry.js', graph.hostRunnerEntry),
-    })
-    for (
-      let index = 0;
-      index < rolldownMock.watch.mock.results.length;
-      index++
-    ) {
-      if (index === infraWatcherIndex) continue
-      const watcher = watchers[index]
-      if (!watcher) throw new Error(`Missing watcher ${index}`)
-      const targetOptions = rolldownMock.watch.mock.calls[
-        index
-      ]?.[0] as BuildOptions
-      const target = graph.targets.find(
-        (target) => target.artifact.entry === targetOptions.input,
+    for (const [index, watcher] of watchers.entries()) {
+      await buildWatched(
+        rolldownMock.watch.mock.calls[index]?.[0] as BuildOptions,
       )
-      if (!target) throw new Error(`Missing target ${index}`)
-      emitBundle(watcher, targetOptions, {
-        'index.js': outputChunk('index.js', target),
-      })
+      watcher.emit('event', { code: 'BUNDLE_END', result: { close: vi.fn() } })
+      watcher.emit('event', { code: 'END' })
     }
 
     const ready = await graphWatcher.ready
@@ -950,25 +986,18 @@ describe('Neem compiler', () => {
       resolve(root, 'dist/runtime/start.js'),
       resolve(root, 'dist/runtime/worker-entry.js'),
       resolve(root, 'dist/runtime/runner-entry.js'),
-      resolve(root, 'dist/runtime/api/host/index.js'),
-      resolve(root, 'dist/runtime/api/planner/index.js'),
+      resolve(root, 'dist/runtime/api/host/host.js'),
+      resolve(root, 'dist/runtime/api/planner/planner.js'),
     ])
 
     const rebuiltResult = { close: vi.fn(async () => {}) }
-    collectEntryMetadata(watchOptions, {
-      'start.js': outputChunk('start.js', graph.startEntry),
-      'worker-entry.js': outputChunk('worker-entry.js', graph.workerEntry),
-      'runner-entry.js': outputChunk('runner-entry.js', graph.hostRunnerEntry),
-    })
     infraWatcher.emit('event', { code: 'BUNDLE_END', result: rebuiltResult })
     infraWatcher.emit('event', { code: 'END' })
     await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1))
 
     const change = onChange.mock.calls[0]?.[0]
     expect(change.target).toBe(graph.startEntry)
-    expect(
-      change.compiledTargets.map((target) => target.artifact.file),
-    ).toEqual([
+    expect(change.compiled.map((target) => target.artifact.file)).toEqual([
       resolve(root, 'dist/runtime/start.js'),
       resolve(root, 'dist/runtime/worker-entry.js'),
       resolve(root, 'dist/runtime/runner-entry.js'),
@@ -988,7 +1017,9 @@ describe('Neem compiler', () => {
 })
 
 async function createTarget(): Promise<BuildTarget> {
-  const root = await createTempDir('neem-compiler-')
+  // An entry is a real path once resolved; macOS links its temp directory.
+  const root = await realpath(await createTempDir('neem-compiler-'))
+  await writeFile(resolve(root, 'worker.ts'), 'export default {}\n')
   return {
     key: 'runtime:api:worker',
     kind: 'runtime-worker',
@@ -1002,32 +1033,41 @@ async function createTarget(): Promise<BuildTarget> {
   }
 }
 
-function createCompilerGraph(
+async function writeRuntimeFiles(root: string): Promise<void> {
+  await mkdir(resolve(root, 'api'), { recursive: true })
+  for (const file of ['worker.ts', 'host.ts', 'planner.ts']) {
+    await writeFile(resolve(root, 'api', file), 'export default {}\n')
+  }
+}
+
+async function createCompilerGraph(
   root: string,
-  build?: ReturnType<typeof createBuildGraph>['config']['build'],
+  build?: NeemBuildConfig,
   worker = true,
 ) {
-  return createBuildGraph({
-    configFile: resolve(root, 'neem.config.ts'),
-    outDir: resolve(root, 'dist'),
-    config: {
-      build,
-      runtimes: {
-        api: {
-          name: 'api',
-          file: resolve(root, 'api/neem.runtime.ts'),
-          directory: resolve(root, 'api'),
-          planner: './planner.ts',
-          declaration: defineRuntime({
+  return resolveGraphEntries(
+    createBuildGraph({
+      configFile: resolve(root, 'neem.config.ts'),
+      outDir: resolve(root, 'dist'),
+      config: {
+        build,
+        runtimes: {
+          api: {
             name: 'api',
-            worker: worker ? { entry: './worker.ts' } : undefined,
-            host: { entry: './host.ts' },
+            file: resolve(root, 'api/neem.runtime.ts'),
+            directory: resolve(root, 'api'),
             planner: './planner.ts',
-          }),
+            declaration: defineRuntime({
+              name: 'api',
+              worker: worker ? { entry: './worker.ts' } : undefined,
+              host: { entry: './host.ts' },
+              planner: './planner.ts',
+            }),
+          },
         },
       },
-    },
-  })
+    }),
+  )
 }
 
 function fileWatcherOptions(options: BuildOptions) {
@@ -1036,64 +1076,33 @@ function fileWatcherOptions(options: BuildOptions) {
   return watch.watcher
 }
 
-function createPluginGraph(
+async function createPluginGraph(
   root: string,
   plugins: NonNullable<RolldownOptions['plugins']>,
   build?: NeemBuildConfig,
 ) {
-  return createBuildGraph({
-    configFile: resolve(root, 'neem.config.ts'),
-    outDir: resolve(root, 'dist'),
-    config: {
-      build,
-      runtimes: {
-        api: {
-          name: 'api',
-          file: resolve(root, 'api/neem.runtime.ts'),
-          directory: resolve(root, 'api'),
-          planner: './planner.ts',
-          declaration: defineRuntime({
+  return resolveGraphEntries(
+    createBuildGraph({
+      configFile: resolve(root, 'neem.config.ts'),
+      outDir: resolve(root, 'dist'),
+      config: {
+        build,
+        runtimes: {
+          api: {
             name: 'api',
-            host: { entry: './host.ts', build: { rolldown: { plugins } } },
+            file: resolve(root, 'api/neem.runtime.ts'),
+            directory: resolve(root, 'api'),
             planner: './planner.ts',
-          }),
+            declaration: defineRuntime({
+              name: 'api',
+              host: { entry: './host.ts', build: { rolldown: { plugins } } },
+              planner: './planner.ts',
+            }),
+          },
         },
       },
-    },
-  })
-}
-
-function rolldownOutput(fileName: string, target: BuildTarget): RolldownOutput {
-  return {
-    output: [outputChunk(fileName, target)],
-  } as unknown as RolldownOutput
-}
-
-function outputBundle(fileName: string, target: BuildTarget): OutputBundle {
-  return {
-    [fileName]: outputChunk(fileName, target),
-  } as unknown as OutputBundle
-}
-
-function outputChunk(
-  fileName: string,
-  target: BuildTarget,
-): OutputBundle[string] {
-  return {
-    type: 'chunk',
-    fileName,
-    isEntry: true,
-    facadeModuleId: entryPath(target),
-  } as unknown as OutputBundle[string]
-}
-
-function multiOutput(input: Record<string, unknown>): RolldownOutput['output'] {
-  return Object.entries(input).map(([name, entry]) => ({
-    type: 'chunk',
-    fileName: `${name}.js`,
-    isEntry: true,
-    facadeModuleId: entry,
-  })) as unknown as RolldownOutput['output']
+    }),
+  )
 }
 
 function createWatcher(): EventEmitter & { close: () => Promise<void> } {
@@ -1104,31 +1113,10 @@ function createWatcher(): EventEmitter & { close: () => Promise<void> } {
   return watcher
 }
 
-function emitBundle(
-  watcher: EventEmitter,
-  options: BuildOptions,
-  bundle: OutputBundle,
-): void {
-  collectEntryMetadata(options, bundle)
-  watcher.emit('event', { code: 'BUNDLE_END', result: { close: vi.fn() } })
-  watcher.emit('event', { code: 'END' })
-}
-
-function collectEntryMetadata(
-  options: BuildOptions,
-  bundle: OutputBundle,
-): void {
-  const plugin = normalizePluginOptions(options.plugins).find(
-    (plugin): plugin is Record<string, unknown> =>
-      typeof plugin === 'object' &&
-      plugin !== null &&
-      'name' in plugin &&
-      plugin.name === 'neem-entry-metadata',
-  )
-  const handler = getHookHandler(plugin?.writeBundle ?? plugin?.generateBundle)
-  if (!handler) throw new Error('Expected Neem metadata plugin hook')
-
-  handler.call({}, {}, bundle)
+// Builds what a replaced watcher was given, as its first bundle.
+async function buildWatched(options: BuildOptions): Promise<void> {
+  const { build } = await vi.importActual<typeof import('rolldown')>('rolldown')
+  await build({ ...options, watch: undefined })
 }
 
 // How Rolldown applies an `external` option to an unresolved id.
@@ -1147,15 +1135,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function findInfraOptions(calls: unknown[][]): BuildOptions {
   const options = calls.find(([options]) =>
-    isRecord((options as BuildOptions | undefined)?.input),
+    Object.hasOwn(
+      Object((options as BuildOptions | undefined)?.input),
+      'start',
+    ),
   )?.[0] as BuildOptions | undefined
   if (!options) throw new Error('Expected infra build options')
   return options
-}
-
-function entryPath(target: BuildTarget): string {
-  const entry = target.artifact.entry
-  return entry instanceof URL ? fileURLToPath(entry) : entry
 }
 
 function getCodeSplittingGroups(options: BuildOptions): readonly unknown[] {
@@ -1170,21 +1156,4 @@ function normalizePluginOptions(
 ): unknown[] {
   if (!plugins) return []
   return Array.isArray(plugins) ? plugins : [plugins]
-}
-
-function getHookHandler(
-  hook: unknown,
-): ((...args: readonly unknown[]) => unknown) | undefined {
-  if (typeof hook === 'function') {
-    return hook as unknown as (...args: readonly unknown[]) => unknown
-  }
-  if (
-    typeof hook === 'object' &&
-    hook !== null &&
-    'handler' in hook &&
-    typeof hook.handler === 'function'
-  ) {
-    return hook.handler as unknown as (...args: readonly unknown[]) => unknown
-  }
-  return undefined
 }

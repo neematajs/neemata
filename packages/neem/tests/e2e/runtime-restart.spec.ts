@@ -1,4 +1,4 @@
-import { readdir, writeFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -50,6 +50,21 @@ describe('Neem runtime restart', () => {
         ),
       )
     }
+  }, 60_000)
+
+  it('replaces the instance of a worker entry that accepts its own updates', async () => {
+    const fixture = await createFixture()
+    const worker = resolve(fixture.caseDir, 'api.worker.ts')
+    await writeFileAtomically(
+      worker,
+      `${await readFile(worker, 'utf8')}\nimport.meta.hot?.accept()\n`,
+    )
+    const neem = await startPatchable(fixture)
+    await instances(fixture, neem, 'v1', 1)
+
+    await editMarker(fixture, neem, 'v1', 'v2')
+    await instances(fixture, neem, 'v2', 2)
+    await applied(neem, 1)
   }, 60_000)
 
   it('keeps both threads running after an edit that changes no code', async () => {

@@ -18,6 +18,7 @@ import { assertSafeNeemOutDir, cleanNeemOutDir } from '../build/clean.ts'
 import { watchGraph } from '../build/compiler.ts'
 import { resolveNeemRuntimeDeclarations } from '../build/declarations.ts'
 import { createBuildGraph } from '../build/graph.ts'
+import { resolveGraphEntries } from '../build/resolver.ts'
 import { createLoggerFromConfigInput } from '../logger.ts'
 import {
   createManifest,
@@ -127,12 +128,14 @@ export class WatcherService {
       this.options.configFile,
       config,
     )
-    const graph = createBuildGraph({
-      configFile: this.options.configFile,
-      outDir: this.options.outDir,
-      config: resolvedConfig,
-      runtimes: this.options.runtimes,
-    })
+    const graph = await resolveGraphEntries(
+      createBuildGraph({
+        configFile: this.options.configFile,
+        outDir: this.options.outDir,
+        config: resolvedConfig,
+        runtimes: this.options.runtimes,
+      }),
+    )
     this.logger?.debug('Neem build graph ready')
     this.logger?.trace(
       {

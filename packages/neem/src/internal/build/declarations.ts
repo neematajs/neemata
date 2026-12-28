@@ -4,12 +4,12 @@ import { pathToFileURL } from 'node:url'
 
 import type {
   NeemConfig,
+  NeemEntryInput,
   NeemMarkedRuntimeDeclaration,
   NeemResolvedConfig,
   NeemResolvedRuntimeDeclaration,
 } from '../../shared/types.ts'
 import { isNeemRuntimeDeclaration } from '../../public/config.ts'
-import { resolveBuildEntry } from './resolver.ts'
 
 const runtimeDeclarationFiles = [
   'neem.runtime.ts',
@@ -161,14 +161,8 @@ function resolveRuntimeDeclarationFile(directory: string): string | undefined {
 function resolveRuntimePlanner(
   declarationFile: string,
   declaration: NeemMarkedRuntimeDeclaration,
-): string {
-  // The planner builds with the host's Rolldown options.
-  const explicit = resolveBuildEntry(
-    declarationFile,
-    declaration.planner,
-    declaration.host?.build?.rolldown,
-  )
-  if (explicit) return String(explicit)
+): NeemEntryInput {
+  if (declaration.planner) return declaration.planner
 
   for (const file of plannerFiles) {
     const candidate = resolve(dirname(declarationFile), file)
