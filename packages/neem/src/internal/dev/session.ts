@@ -28,7 +28,7 @@ import {
 } from '../logger.ts'
 import { readManifest } from '../manifest/manifest.ts'
 import { resolveServiceEntry, WorkerServiceClient } from '../services/client.ts'
-import { watchConfigSignal } from '../services/config-signal.ts'
+import { configChanged, watchConfigSignal } from '../services/config-signal.ts'
 import {
   deserializeError,
   normalizeError,
@@ -56,6 +56,9 @@ export class DevSession {
   private watcher: WatcherClient | undefined
   private configSignalWatcher: ConfigSignalWatcher | undefined
   private configSignalFiles: readonly string[] | undefined
+  // What the last closed signal watcher read, always before the watcher that
+  // replaces the current one loads the config.
+  private configContents: ReturnType<ConfigSignalWatcher['contents']>
   private controller: HostController | undefined
   // Only the first host start ends `neem dev` when it fails; a later one waits
   // for the next successful build instead.
@@ -293,20 +296,33 @@ export class DevSession {
   ): Promise<void> {
     await this.stopConfigSignalWatcher()
     if (this.stopped) return
+    const replacing = this.configSignalFiles !== undefined
     this.configSignalFiles = [...files]
     const watcher = await watchConfigSignal({
       files,
       tolerateInitialError: options.tolerateInitialError,
       onInvalidated: () => this.handleConfigSignalInvalidated(),
     })
-    if (this.stopped) await watcher.close()
-    else this.configSignalWatcher = watcher
+    if (this.stopped) {
+      await watcher.close()
+      return
+    }
+    this.configSignalWatcher = watcher
+    // No signal watcher runs while the watcher is replaced, and its replacement
+    // may have loaded the config before an edit that this one took as its
+    // starting point. Comparing contents, not file events, keeps a build that
+    // rewrites a config import unchanged from replacing the watcher forever.
+    if (replacing && configChanged(this.configContents, watcher.contents())) {
+      this.handleConfigSignalInvalidated()
+    }
   }
 
   private async stopConfigSignalWatcher(): Promise<void> {
     const watcher = this.configSignalWatcher
     this.configSignalWatcher = undefined
-    await watcher?.close()
+    if (!watcher) return
+    this.configContents = watcher.contents()
+    await watcher.close()
   }
 
   private handleConfigSignalInvalidated(): void {
