@@ -4,6 +4,7 @@ import { createFuture, OperationQueue } from '@nmtjs/common'
 
 import type { NeemLifecycleConfig } from '../../shared/types.ts'
 import type { ThreadLifecycleEvent } from '../context.ts'
+import type { RuntimeSnapshot } from '../manifest/snapshot.ts'
 import type { RuntimePatchResult } from '../runtime.ts'
 import type { WorkerServiceStopProgressEvent } from '../services/client.ts'
 import type { ConfigSignalWatcher } from '../services/config-signal.ts'
@@ -13,6 +14,7 @@ import type {
   WatcherManifestIdentity,
 } from '../services/protocol.ts'
 import type { NeemTestProbe } from '../test-probe.ts'
+import { createHostHooks } from '../hooks.ts'
 import { loadRuntimeSnapshot } from '../host/bootstrap.ts'
 import { HostController } from '../host/controller.ts'
 import {
@@ -20,13 +22,7 @@ import {
   OperationScope,
   resolveLifecycle,
 } from '../host/lifecycle.ts'
-import {
-  childLogger,
-  createDefaultLogger,
-  flushLogger,
-  resolveManifestLogger,
-} from '../logger.ts'
-import { readManifest } from '../manifest/manifest.ts'
+import { childLogger, createDefaultLogger, flushLogger } from '../logger.ts'
 import { resolveServiceEntry, WorkerServiceClient } from '../services/client.ts'
 import { watchConfigSignal } from '../services/config-signal.ts'
 import {
@@ -54,6 +50,7 @@ export class DevSession {
   private readonly closedFuture = createFuture<void>()
   private readonly events = new OperationQueue()
   private watcher: WatcherClient | undefined
+  private pendingRestart?: { event: WatcherEvent }
   private configSignalWatcher: ConfigSignalWatcher | undefined
   private configSignalFiles: readonly string[] | undefined
   private controller: HostController | undefined
@@ -146,6 +143,7 @@ export class DevSession {
   }
 
   private enqueue(task: () => Promise<unknown>): void {
+    this.pendingRestart = undefined
     void this.events.run(task).catch((error) => {
       // A stop interrupted the event; the stop reports its own outcome.
       if (isOperationAborted(error)) return
@@ -161,6 +159,26 @@ export class DevSession {
       probe: this.options.probe,
       onEvent: (event) => {
         this.options.probe?.emit(`watcher:${event.type}`, normalizeEvent(event))
+        // Consecutive whole-host changes read the same latest manifest.
+        // Keep one queued restart behind an active one, preserving barriers
+        // such as worker updates, config changes and recovery requests.
+        if (
+          event.type === 'plugin-changed' ||
+          event.type === 'logger-changed'
+        ) {
+          if (this.pendingRestart) {
+            this.pendingRestart.event = event
+            return
+          }
+          const pending = { event }
+          this.enqueue(async () => {
+            if (this.pendingRestart === pending) this.pendingRestart = undefined
+            if (this.watcher === watcher)
+              await this.handleWatcherEvent(pending.event)
+          })
+          this.pendingRestart = pending
+          return
+        }
         this.enqueue(() => this.handleWatcherEvent(event))
       },
       onFailure: (error) => {
@@ -335,18 +353,20 @@ export class DevSession {
     this.freshness.restarted()
     let retired = false
     try {
-      const manifest = await readManifest(this.manifestFile)
-      // Dev builds emit the logger under a content-hashed name, so the manifest
-      // points at a new file whenever it changed and a plain import loads it.
-      this.hostLogger = await resolveManifestLogger(manifest.config.logger, {
+      // Resolve the logger and runtime artifacts from one manifest revision
+      // before retiring the host. A failed read leaves the old one serving.
+      const snapshot = await loadRuntimeSnapshot({
         mode: 'development',
         outDir: this.options.outDir,
+        manifestFile: this.manifestFile,
+        runtimes: this.options.runtimes,
       })
+      this.hostLogger = snapshot.logger
       this.logger = childLogger(this.hostLogger, 'neem:server')
       await this.retireController()
       retired = true
       if (this.stopped) return false
-      await this.startController(this.manifestFile)
+      await this.startController(snapshot)
     } catch (error) {
       if (!this.hostStarted) throw error
       if (this.stopped) return false
@@ -381,18 +401,19 @@ export class DevSession {
     }
   }
 
-  private async startController(manifestFile: string): Promise<void> {
-    const snapshot = await loadRuntimeSnapshot({
-      mode: 'development',
-      outDir: this.options.outDir,
-      manifestFile,
-      runtimes: this.options.runtimes,
-      logger: this.hostLogger,
-    })
+  private async startController(snapshot: RuntimeSnapshot): Promise<void> {
     // stop() only reaches a controller once it is published below.
     if (this.stopped) return
     this.lifecycle = snapshot.config.lifecycle
+    const watcher = this.watcher
+    const hooks = createHostHooks()
+    hooks.hook('runtime:stop', async ({ name }) => {
+      if (watcher && this.watcher === watcher && !this.stopped) {
+        await watcher.request('retire-patches', { runtimeName: name })
+      }
+    })
     const controller = new HostController({
+      hooks,
       snapshot,
       failOnWorkerError: true,
       recovery: { attempts: 1 },

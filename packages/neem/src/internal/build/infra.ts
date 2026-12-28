@@ -298,11 +298,12 @@ export async function tryMaterializePrebuiltInfra(
 
   const outDir = firstTarget.outDir
   await mkdir(outDir, { recursive: true })
-  await Promise.all(
+  const copies = await Promise.allSettled(
     meta.files.map((file) =>
       copyPrebuiltFile(prebuiltDir, outDir, file, sourcemapMode),
     ),
   )
+  for (const copy of copies) if (copy.status === 'rejected') throw copy.reason
 
   return targets.map((target) => {
     const fileName = resolveEntryFileName(target, meta)

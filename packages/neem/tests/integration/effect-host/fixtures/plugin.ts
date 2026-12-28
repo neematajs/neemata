@@ -2,10 +2,18 @@ import * as Effect from 'effect/Effect'
 
 import { definePluginHooks } from '../../../../src/public/index.ts'
 
-export default definePluginHooks(({ options }) =>
-  Effect.gen(function* () {
-    const { key } = options as { key: string }
-    const events = Reflect.get(globalThis, key) as string[]
+export default definePluginHooks(({ options }) => {
+  const { events, hang, gate } = options as {
+    events: string[]
+    hang?: boolean
+    gate?: Promise<void>
+  }
+  const dispose = () =>
+    Effect.sync(() => {
+      events.push('dispose')
+    })
+  if (gate) return gate.then(() => ({ dispose }))
+  return Effect.gen(function* () {
     yield* Effect.acquireRelease(
       Effect.sync(() => events.push('acquire')),
       () =>
@@ -13,11 +21,17 @@ export default definePluginHooks(({ options }) =>
           events.push('release')
         }),
     )
-    return {
-      dispose: () =>
-        Effect.sync(() => {
-          events.push('dispose')
-        }),
+    if (hang) {
+      yield* Effect.never.pipe(
+        Effect.onInterrupt(() =>
+          Effect.gen(function* () {
+            events.push('interrupt')
+            yield* Effect.sleep(20)
+            events.push('cleanup')
+          }),
+        ),
+      )
     }
-  }),
-)
+    return { dispose }
+  })
+})

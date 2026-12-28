@@ -18,7 +18,7 @@ const artifact = {
   outDir: 'runtime',
 }
 const manifest = () => ({
-  schemaVersion: 6,
+  schemaVersion: 7,
   runtime: {
     entry: 'start.js',
     start: artifact,
@@ -38,7 +38,7 @@ describe('Effect boundary schemas', () => {
       expect(() => parseManifest(value)).toThrow('relative path')
     }
     expect(parseManifest({ ...manifest(), plugins: undefined })).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
     })
   })
   it('validates runtime results before routes reach the proxy', () => {
@@ -59,7 +59,9 @@ describe('Effect boundary schemas', () => {
     ).toThrow()
   })
   it('preserves structured-clone application data while checking the planner envelope', () => {
-    const schema = RunnerRpcs.requests.get('plan')!.successSchema
+    const schema = Schema.toCodecJson(
+      RunnerRpcs.requests.get('plan')!.successSchema,
+    )
     const data = {
       workers: [
         { count: 5n, map: new Map([['a', 1]]), bytes: new Uint8Array([3, 4]) },

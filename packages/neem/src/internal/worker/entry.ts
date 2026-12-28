@@ -1,3 +1,4 @@
+import { connect } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { parentPort, workerData as rawWorkerData } from 'node:worker_threads'
 
@@ -15,6 +16,10 @@ import type { PatchOutcome } from './protocol.ts'
 import { isNeemRuntimeWorker } from '../../public/worker.ts'
 import { hostSettings } from '../config.ts'
 import { DEFAULT_REQUEST_TIMEOUT_MS, exitBudget } from '../host/lifecycle.ts'
+import {
+  normalizeRuntimeUpstream,
+  toProxyUpstream,
+} from '../host/proxy-config.ts'
 import { attempt, Deadline } from '../lifetime.ts'
 import { childLogger, resolveManifestLogger, runtimeLabel } from '../logger.ts'
 import { createPatchPuller } from '../patch-channel.ts'
@@ -155,7 +160,33 @@ const stop = (exitBy: number) =>
     return yield* Effect.promise(() => exit.exit(0, deadline.remaining()))
   })
 
+// Checking from the worker tests both its event loop and its advertised
+// listeners. Opening a TCP socket never invokes an application route.
+async function probe() {
+  const reachable = await Promise.all(
+    runtime.getUpstreams().map(async (upstream) => {
+      const { hostname, port } = toProxyUpstream(
+        normalizeRuntimeUpstream(upstream),
+      )
+      const open = await new Promise<boolean>((resolve) => {
+        const socket = connect({ host: hostname.replace(/^\[|\]$/g, ''), port })
+        const finish = (ok: boolean) => {
+          socket.destroy()
+          resolve(ok)
+        }
+        const timer = setTimeout(() => finish(false), 750)
+        socket.once('close', () => clearTimeout(timer))
+        socket.once('error', () => finish(false))
+        socket.once('connect', () => finish(true))
+      })
+      return open ? [upstream.type] : []
+    }),
+  )
+  return reachable.flat()
+}
+
 const handlers = ThreadRpcs.toLayer({
+  probe: () => Effect.promise(probe),
   start: () => Deferred.await(runtime.ready),
   patch: ({ update }) =>
     runtime.patch(Effect.promise(() => applyUpdate(update))),

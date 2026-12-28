@@ -17,6 +17,7 @@ export type WatcherCommands = {
     result: WatcherStartResult
   }
   stop: { params: NoParams; result: void }
+  'retire-patches': { params: { runtimeName: string }; result: void }
   'ensure-worker-output': {
     params: { runtimeName: string }
     result: WatcherManifestIdentity | undefined

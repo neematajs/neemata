@@ -1,10 +1,12 @@
 import { existsSync, rmSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
+import { parentPort } from 'node:worker_threads'
 
 import { defineRuntimeWorker } from '@nmtjs/neem'
 
 export type AppWorkerData = {
   id: string
+  payload?: Map<bigint, Uint8Array>
   createDelayMs?: number
   // Crashes once if this file exists, deleting it first.
   crashOnceFile?: string
@@ -17,6 +19,7 @@ export type AppWorkerData = {
   upstream?: string
   // A patch replaces the runtime instance with one advertising this upstream.
   patchUpstream?: string
+  crashOnPatchProbe?: boolean
 }
 
 // Every event reaches the test through this channel.
@@ -26,6 +29,8 @@ const emit = (id: string, event: string) => channel.postMessage({ id, event })
 export default defineRuntimeWorker<AppWorkerData, { app: true }>({
   definition: { app: true },
   async createRuntime({ data }) {
+    if (data.id === 'structured' && data.payload?.get(5n)?.[0] !== 42)
+      throw new Error('invalid planner payload')
     emit(data.id, 'create')
     if (data.createDelayMs) await wait(data.createDelayMs)
     emit(data.id, 'created')
@@ -66,6 +71,12 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
               }),
             }),
           )
+          // After the patch response, the next host request is the route
+          // probe. Exit before replying so the test needs no timing race.
+          if (data.crashOnPatchProbe)
+            parentPort!.once('message', () => {
+              throw new Error('crash during probe')
+            })
           return { outcome: 'applied' }
         },
       }

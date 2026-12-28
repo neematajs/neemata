@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import {
   basename,
@@ -93,6 +93,7 @@ export type TargetWatcher = {
 }
 
 type PatchController = {
+  retire: () => Promise<void>
   renderPatch: (query: string) => Promise<RenderedPatch>
   ensureOutput: () => Promise<void>
 }
@@ -103,6 +104,7 @@ type WatchHandlers = {
 }
 
 export type GraphWatcher = {
+  retirePatches: (runtimeName: string) => Promise<void>
   renderPatch: (runtimeName: string, query: string) => Promise<RenderedPatch>
   ensureWorkerOutput: (runtimeName: string) => Promise<void>
   ready: Promise<CompiledGraph>
@@ -115,10 +117,17 @@ export async function compileGraph(
   command: Exclude<NeemBuildCommand, 'dev'> = 'build',
 ): Promise<CompiledGraph> {
   await configurePlugins(graph, createBuildContext(graph, command))
-  const groups = await Promise.all(
-    graph.buildGroups.map((group) => compileBuildGroup(group)),
+  // Cleanup may remove the staging directory as soon as we reject.
+  const groups = await Promise.allSettled(
+    graph.buildGroups.map(compileBuildGroup),
   )
-  return createCompiledGraph(graph, groups.flat())
+  return createCompiledGraph(
+    graph,
+    groups.flatMap((group) => {
+      if (group.status === 'rejected') throw group.reason
+      return group.value
+    }),
+  )
 }
 
 async function compileBuildGroup(
@@ -225,6 +234,9 @@ export async function watchGraph(
         }
       }
       return controller.renderPatch(query)
+    },
+    async retirePatches(runtimeName) {
+      await controllers.get(runtimeName)?.retire()
     },
     async ensureWorkerOutput(runtimeName) {
       await controllers.get(runtimeName)?.ensureOutput()
@@ -568,6 +580,18 @@ async function watchWorkerTarget(
     ready: ready.promise,
     patches: {
       renderPatch,
+      // runtime:stop runs after all old threads have exited, including
+      // those that could still import a patch or read its source map.
+      async retire() {
+        await Promise.all(
+          Array.from(patchFiles, async ([name, written]) => {
+            await written
+            await rm(resolve(target.outDir, name), { force: true })
+            await rm(resolve(target.outDir, name + '.map'), { force: true })
+            patchFiles.delete(name)
+          }),
+        )
+      },
       async ensureOutput() {
         onWatchBuildStarted()
         try {

@@ -1,11 +1,11 @@
 import type { MessagePort } from 'node:worker_threads'
 import { MessageChannel } from 'node:worker_threads'
 
-import type * as Fiber from 'effect/Fiber'
 import type { Logger } from 'pino'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import { RpcClientError } from 'effect/rpc/RpcClientError'
 import * as Scope from 'effect/Scope'
 
@@ -13,6 +13,7 @@ import type {
   NeemResolvedArtifact,
   NeemRuntimeThreadHandle,
   NeemRuntimeUpstream,
+  NeemRuntimeUpstreamType,
   NeemStartedRuntimeThreadHealth,
   NeemWorkerState,
 } from '../shared/types.ts'
@@ -80,6 +81,7 @@ export class Thread {
     | ((effect: Effect.Effect<void>) => Fiber.Fiber<void>)
     | undefined
   private worker: SpawnedWorker<ThreadRpcs> | undefined
+  private probing = false
   // Fails readiness when the worker dies or reports an error before it.
   private readonly startFailure = Deferred.makeUnsafe<never, Error>()
   private state: NeemWorkerState = 'idle'
@@ -170,11 +172,7 @@ export class Thread {
         entry: snapshot.workerEntry,
         workerData: this.workerData(),
         transferList: [this.transferPort],
-        env: createRuntimeEnv({
-          manifest: snapshot.manifest,
-          runtimeName: this.runtimeName,
-          overrideEnv: snapshot.env,
-        }),
+        env,
         group: ThreadRpcs,
         tracing: settings.tracing,
         registry: this.options.context.registry,
@@ -235,6 +233,30 @@ export class Thread {
         }),
       ),
     )
+  }
+
+  probe(scope: Scope.Scope): Effect.Effect<readonly NeemRuntimeUpstreamType[]> {
+    // Time out the wait only. A blocked event loop cannot process even an
+    // interrupt, so keep at most one request queued until it responds.
+    return Effect.suspend(() => {
+      if (this.probing || !this.worker || this.upstreams.length === 0)
+        return Effect.succeed([])
+      this.probing = true
+      return this.worker.client.probe().pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            this.probing = false
+          }),
+        ),
+        Effect.forkIn(scope),
+        // Recovery can interrupt the probe after a patch was accepted.
+        // Treat that exit as unreachable without cancelling the patch caller.
+        Effect.flatMap(Fiber.await),
+        Effect.map((exit) => (exit._tag === 'Success' ? exit.value : [])),
+        Effect.timeout(1_000),
+        Effect.catch(() => Effect.succeed([])),
+      )
+    })
   }
 
   /** Applies one development update; fails when no reply came. */

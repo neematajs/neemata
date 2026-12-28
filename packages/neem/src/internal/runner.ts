@@ -76,7 +76,23 @@ export class HostRunner {
   }
 
   plan(): Effect.Effect<NeemRuntimePlan, Error> {
-    return this.request('plan', this.worker.client.plan(), this.requestTimeout)
+    return this.request(
+      'plan',
+      this.worker.client.plan(),
+      this.requestTimeout,
+    ).pipe(
+      // The worker port validates cloneability as it sends the plan. Effect
+      // propagates a failed postMessage as a defect rather than a plan error.
+      Effect.catchDefect((cause) =>
+        cause instanceof Error && cause.name === 'DataCloneError'
+          ? Effect.fail(
+              new Error('Planner worker data must be structured-cloneable', {
+                cause,
+              }),
+            )
+          : Effect.die(cause),
+      ),
+    )
   }
 
   start(

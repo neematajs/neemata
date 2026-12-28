@@ -83,18 +83,6 @@ describe('runtime thread topology', () => {
     ).toThrow('planned workers but has no worker artifact')
   })
 
-  it('rejects worker data that cannot cross worker_threads', () => {
-    const snapshot = createSnapshot()
-
-    expect(() =>
-      resolveThreadTopology({
-        snapshot,
-        runtimeName: 'api',
-        plan: { workers: [() => undefined] },
-      }),
-    ).toThrow('data must be structured-cloneable')
-  })
-
   it('rejects invalid planner workers output', () => {
     const snapshot = createSnapshot()
 
@@ -121,7 +109,7 @@ function createSnapshot(
     mode: 'development',
     outDir: '/out',
     manifest: {
-      schemaVersion: 6,
+      schemaVersion: 7,
       runtime: {
         entry: 'runtime/start.js',
         start: artifact('start', 'start', '/out/runtime/start.js'),

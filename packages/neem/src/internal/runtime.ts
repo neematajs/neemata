@@ -27,7 +27,7 @@ import type { RuntimeSnapshot } from './manifest/snapshot.ts'
 import type { WorkerPatchResult } from './protocol.ts'
 import { callHook, hookCall, lifecycleOf } from './context.ts'
 import { createRuntimeEnv } from './host/env.ts'
-import { createRecoveryPolicy } from './host/recovery.ts'
+import { CrashBudget, createRecoveryPolicy } from './host/recovery.ts'
 import {
   resolveRequiredRuntimeArtifact,
   resolveThreadTopology,
@@ -91,6 +91,8 @@ export class RuntimeSupervisor {
   private state: NeemRuntimeState = 'idle'
   private lastError: Error | undefined
   private patching = 0
+  private reachable = true
+  private readonly crashBudget = new CrashBudget()
   private current: RuntimeRun | undefined
   private recovery: Fiber.Fiber<void> | undefined
   private stopping: Fiber.Fiber<readonly Error[]> | undefined
@@ -131,7 +133,7 @@ export class RuntimeSupervisor {
       // before it starts the replacement, so nothing serves the runtime
       // meanwhile, and routing may still hold the upstreams the replacement
       // left.
-      ready: this.state === 'ready' && this.patching === 0,
+      ready: this.state === 'ready' && this.patching === 0 && this.reachable,
       state: this.state,
       pool: this.getPoolHealth(),
       threads: this.listThreads().map((thread) => thread.getHealth()),
@@ -198,7 +200,7 @@ export class RuntimeSupervisor {
           reset: true as const,
         })
       }
-      const run = this.current
+      const run = this.current!
       const served = this.getUpstreams()
       const patch = Effect.forEach(
         threads,
@@ -218,11 +220,12 @@ export class RuntimeSupervisor {
           // Recovery withdraws the routes of threads left without a runtime
           // instance, and a runtime replaced or stopped meanwhile published
           // its own.
+          const updated = this.getUpstreams()
           if (
             summary.outcome === 'unavailable' ||
             this.current !== run ||
             this.state !== 'ready' ||
-            isDeepStrictEqual(served, this.getUpstreams())
+            isDeepStrictEqual(served, updated)
           ) {
             return Effect.void
           }
@@ -232,7 +235,10 @@ export class RuntimeSupervisor {
               this.lifetime.clock,
             ),
             'update',
-          ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
+          ).pipe(
+            Effect.flatMap((error) => this.warnRoutes(error)),
+            Effect.andThen(this.checkRoutes(run)),
+          )
         }),
       )
       // Only readiness changes: the state stays ready, so a thread the patch
@@ -387,6 +393,7 @@ export class RuntimeSupervisor {
         )
         yield* runner.start(run.threads.map((thread) => thread.getHandle()))
         yield* this.hook('runtime:ready', this.getUpstreams())
+        yield* this.checkRoutes(run)
       })
 
       // A member failing while the attempt starts fails the attempt.
@@ -403,6 +410,9 @@ export class RuntimeSupervisor {
           ),
           Effect.forkIn(lifetime.scope),
         )
+        if (this.options.snapshot.config.runtimes[this.name]?.proxy) {
+          yield* this.monitorRoutes(run).pipe(Effect.forkIn(lifetime.scope))
+        }
         this.logger.debug('Neem runtime ready')
         return
       }
@@ -429,6 +439,47 @@ export class RuntimeSupervisor {
     })
   }
 
+  // A healthy sibling can cover a failed listener of the same transport.
+  // Host-only runtimes and workers advertising nothing have nothing to check.
+  private checkRoutes(run: RuntimeRun): Effect.Effect<void> {
+    if (!this.options.snapshot.config.runtimes[this.name]?.proxy)
+      return Effect.void
+    return Effect.gen({ self: this }, function* () {
+      const advertised = run.threads.map((thread) => thread.getUpstreams())
+      const available = yield* Effect.forEach(
+        run.threads,
+        (thread) => thread.probe(run.lifetime.scope),
+        { concurrency: 'unbounded' },
+      )
+      // A patch or replacement can change the listeners while a probe runs.
+      if (
+        this.current !== run ||
+        run.threads.some((thread, i) => thread.getUpstreams() !== advertised[i])
+      )
+        return
+      const transports = new Set(available.flat())
+      this.reachable = advertised.every((list) =>
+        list.every((upstream) => transports.has(upstream.type)),
+      )
+    })
+  }
+
+  private monitorRoutes(run: RuntimeRun): Effect.Effect<void> {
+    const interval = Math.max(
+      100,
+      this.options.snapshot.config.server?.upstreamChecks?.interval ?? 5_000,
+    )
+    return Effect.gen({ self: this }, function* () {
+      while (this.current === run) {
+        yield* Effect.sleep(interval)
+        if (this.state !== 'ready' || this.patching) continue
+        const before = this.reachable
+        yield* this.checkRoutes(run)
+        if (before !== this.reachable) this.options.onStateChange()
+      }
+    })
+  }
+
   private report(run: RuntimeRun, error: Error, source: string): void {
     if (this.current !== run) return
     this.logger.warn({ err: error }, `Neem runtime ${source} failed`)
@@ -442,9 +493,18 @@ export class RuntimeSupervisor {
       this.options.snapshot.mode,
       this.options.recovery,
     )
-    this.setState(policy.attempts === 0 ? 'failed' : 'recovering', error)
+    const exhausted =
+      policy.attempts > 0 &&
+      this.crashBudget.exhausted(
+        this.lifetime.clock.monotonicTimeNanosUnsafe(),
+        policy,
+      )
+    this.setState(
+      policy.attempts === 0 || exhausted ? 'failed' : 'recovering',
+      error,
+    )
     this.recovery = this.runRecovery!(
-      this.recover(error, policy).pipe(
+      this.recover(error, policy, exhausted).pipe(
         Effect.withSpan('neem.runtime.recovery', {
           attributes: { runtime: this.name },
         }),
@@ -465,6 +525,7 @@ export class RuntimeSupervisor {
   private recover(
     initialError: Error,
     policy: RecoveryPolicy,
+    exhausted: boolean,
   ): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       // Detached before hooks and delays, so routing stops reaching the dead
@@ -476,7 +537,14 @@ export class RuntimeSupervisor {
         ),
       ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
       yield* this.failHook(initialError)
-      if (policy.attempts === 0) {
+      if (exhausted || policy.attempts === 0) {
+        if (exhausted) {
+          this.logger.error(
+            { err: initialError },
+            'Neem runtime crash loop exhausted recovery',
+          )
+          yield* this.releaseCurrent()
+        }
         this.options.onFailure(initialError)
         return
       }
@@ -602,6 +670,8 @@ export class RuntimeSupervisor {
   private setState(state: NeemRuntimeState, error?: Error): void {
     if (this.state === 'stopped') return
     if (this.state === 'stopping' && state !== 'stopped') return
+    if (state === 'ready')
+      this.crashBudget.ready(this.lifetime.clock.monotonicTimeNanosUnsafe())
     this.state = state
     this.lastError = error
     this.logger.trace({ state, err: error }, 'Neem runtime state')

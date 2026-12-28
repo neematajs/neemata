@@ -7,11 +7,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Host } from '../../../src/host.ts'
 import { createHostHooks } from '../../../src/internal/hooks.ts'
 import { Deadline } from '../../../src/internal/lifetime.ts'
+import { createRuntimeSnapshot } from '../../../src/internal/manifest/snapshot.ts'
 import { ProxyController } from '../../../src/internal/proxy.ts'
 import { createSupervisor, listenToWorkers } from './support/runtime.ts'
 
 const native = vi.hoisted(() => ({
   attempts: 0,
+  batches: 0,
   fail: 0,
   stopped: 0,
   failRemove: false,
@@ -28,6 +30,14 @@ vi.mock('@nmtjs/proxy', () => ({
     }
     address() {
       throw new Error('address inspection unavailable')
+    }
+    async setUpstreams(
+      entries: { application: string; upstream: { port: number } }[],
+    ) {
+      native.batches++
+      if (native.fail || entries.some((entry) => entry.application !== 'app'))
+        throw new Error('batch rejected')
+      native.registered = new Set(entries.map((entry) => entry.upstream.port))
     }
     async addUpstream(_name: string, upstream: { port: number }) {
       native.attempts++
@@ -48,6 +58,7 @@ vi.mock('@nmtjs/proxy', () => ({
 }))
 
 beforeEach(() => {
+  native.batches = 0
   native.attempts = 0
   native.fail = 0
   native.stopped = 0
@@ -55,12 +66,16 @@ beforeEach(() => {
   native.registered.clear()
   native.published = []
 })
-const desired = [
+const routes = (...ports: number[]) => [
   {
     runtimeName: 'app',
-    upstreams: [{ type: 'http' as const, url: 'http://127.0.0.1:4101' }],
+    upstreams: ports.map((port) => ({
+      type: 'http' as const,
+      url: `http://127.0.0.1:${port}`,
+    })),
   },
 ]
+const desired = routes(4101)
 const test = (body: (proxy: ProxyController) => Effect.Effect<void, Error>) =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -80,6 +95,32 @@ const test = (body: (proxy: ProxyController) => Effect.Effect<void, Error>) =>
   )
 
 describe('Effect proxy reconciliation', () => {
+  it.each([0, 1])(
+    'populates the initial pool in bulk and isolates rejected additions (failures %i)',
+    (fail) =>
+      test((proxy) =>
+        Effect.gen(function* () {
+          native.fail = fail
+          const result = yield* Effect.exit(
+            proxy.setUpstreams(routes(4101, 4102)),
+          )
+          expect(native.batches).toBe(1)
+          expect(native.attempts).toBe(fail ? 2 : 0)
+          expect(result._tag).toBe(fail ? 'Failure' : 'Success')
+          expect(native.registered).toEqual(
+            new Set(fail ? [4102] : [4101, 4102]),
+          )
+          if (fail) yield* TestClock.adjust(100)
+          expect(proxy.getHealth().ready).toBe(true)
+          expect(native.registered).toEqual(new Set([4101, 4102]))
+          native.fail = 0
+          yield* proxy.setUpstreams(routes(4101, 4102, 4103, 4104))
+          expect(native.batches).toBe(2)
+          expect(native.registered).toEqual(new Set([4101, 4102, 4103, 4104]))
+        }),
+      ),
+  )
+
   it('retries transient mutations and restores readiness using the provided clock', () =>
     test((proxy) =>
       Effect.gen(function* () {
@@ -212,4 +253,45 @@ it('keeps a stopping host unready when the stop interrupts a patch in flight', a
     workers.close()
     await Effect.runPromise(host.stop(Deadline.after(1000)))
   }
+})
+
+it('keeps ownership and the original failure until the missing runtime reloads', async () => {
+  const { snapshot: base } = createSupervisor({ plan: [] })
+  const other = structuredClone(base.manifest.runtimes.app!)
+  other.name = 'other'
+  for (const artifact of [other.host, other.planner, other.worker!])
+    artifact.owner = { type: 'runtime', name: 'other' }
+  base.manifest.runtimes.other = other
+  base.manifest.config.runtimes.other = {}
+  const snapshot = createRuntimeSnapshot(base)
+  const hooks = createHostHooks()
+  const host = new Host({ snapshot, hooks })
+  const readyAtReload: boolean[] = []
+  hooks.hook('runtime:reload', () => {
+    readyAtReload.push(host.getHealth().ready)
+  })
+  try {
+    await Effect.runPromise(host.start())
+    const remove = hooks.hook('runtime:start', ({ name }) => {
+      if (name === 'app') throw new Error('broken app')
+    })
+    await Effect.runPromise(host.reloadRuntime('app', snapshot))
+    await expect(Effect.runPromise(host.start())).rejects.toThrow(
+      'Reload or stop',
+    )
+    await Effect.runPromise(host.reloadRuntime('other', snapshot))
+    expect(host.getHealth()).toMatchObject({
+      state: 'failed',
+      ready: false,
+      lastError: { message: 'broken app' },
+    })
+    expect(native.published.at(-1)).toBe(false)
+    remove()
+    await Effect.runPromise(host.reloadRuntime('app', snapshot))
+    expect(host.getHealth().ready).toBe(true)
+    expect(readyAtReload).toEqual([false, true])
+  } finally {
+    await Effect.runPromise(host.stop(Deadline.after(5000)))
+  }
+  expect(native.stopped).toBe(1)
 })

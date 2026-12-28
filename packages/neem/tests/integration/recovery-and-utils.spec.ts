@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 
 import {
+  CrashBudget,
   createRecoveryPolicy,
   getRecoveryDelay,
 } from '../../src/internal/host/recovery.ts'
@@ -35,6 +36,21 @@ describe('runtime recovery policy', () => {
       factor: 1,
       maxDelayMs: 1_000,
     })
+  })
+
+  it('replenishes the crash budget after 30 seconds of stable uptime', () => {
+    const budget = new CrashBudget()
+    const policy = createRecoveryPolicy('production')
+    const second = 1_000_000_000n
+    const crash = (start: bigint, duration: bigint) => {
+      budget.ready(start * second)
+      return budget.exhausted((start + duration) * second, policy)
+    }
+    // Total uptime can exceed the window without a single stable run.
+    for (const start of [0n, 20n, 40n]) expect(crash(start, 19n)).toBe(false)
+    expect(crash(60n, 29n)).toBe(true)
+    expect(crash(90n, 30n)).toBe(false)
+    expect(crash(121n, 1n)).toBe(false)
   })
 
   it('normalizes invalid override values and caps exponential delay', () => {

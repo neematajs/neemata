@@ -117,7 +117,7 @@ runtimes that opt in with their own `proxy`. `NeemConfig.server` is optional:
 `hostname` (default `0.0.0.0` in production, `127.0.0.1` in development),
 `port` (default `3000`), `health: { paths?: { health?, ready? } }`,
 `upstreamChecks: { interval? }` (routed upstream check interval in
-milliseconds), `threads` (worker threads for proxying and upstream checks,
+milliseconds, default 5000), `threads` (worker threads for proxying and upstream checks,
 default `1`), `stickySessions: { enabled?, cookieName?, headerName?, ttlMs?,
 maxEntries? }`, `limits`, and `tls: { keyPath, certPath }`. The server listens
 before runtimes start and stops after they stop.
@@ -155,8 +155,11 @@ set with `server.health.paths`), before routing, so they never reach a runtime:
 
 - `/health` returns 503 once the server failed or began stopping, otherwise 200.
 - `/ready` returns 200 only when the server is running, every runtime pool is
-  ready, and proxy routing has converged; otherwise 503. Use readiness during
-  startup, reload, recovery, and while `neem dev` patches a worker.
+  ready, and proxy routing has converged. Each advertised transport needs a
+  responsive worker with a reachable TCP listener. Checks run at startup, on
+  route changes and at `upstreamChecks.interval` (minimum 100 ms for workers).
+  Failure returns 503 without changing liveness. An unrelated successful
+  runtime reload cannot clear another runtime's failed reload.
 - Bodies are only `{ ok, healthy, ready }`, where `ok` is the probed flag. The
   detailed health report stays in-process: plugins read it with `getHealth()`.
 
@@ -174,7 +177,9 @@ either path can be overridden separately.
 
 ## Logger and Plugins
 
-Inline logger options use `NeemLoggerOptions` (`pinoOptions`, `destinations`),
+Use `logger: { format: 'json' }` for synchronous JSON output. Pretty printing is
+the default. Custom destinations take precedence.
+Inline logger options use `NeemLoggerOptions` (`format`, `pinoOptions`, `destinations`),
 but only JSON-serializable settings survive the manifest. For streams,
 transports, functions, or env-sensitive setup, set `logger` to a module entry
 that default-exports a Pino `Logger`; open resources there. Logger modules load
@@ -188,7 +193,9 @@ JSON-serializable. `build.rolldown` contributes runtime worker build options;
 built as artifacts, and their default export is a factory normally wrapped in
 `definePluginHooks`.
 
-The factory receives `{ name, mode, options, logger, getHealth }` and returns
+Plugin imports, factory calls and hook dispatches each have a
+`lifecycle.hookTimeout` budget (default 5000 ms). A timeout during startup
+fails that start. The factory receives `{ name, mode, options, logger, getHealth }` and returns
 hooks (possibly asynchronously). Hooks include `initialize`, `dispose`,
 `server:start/ready/reload/stop/fail`, `runtime:start/ready/reload/stop/fail`, and
 `worker:start/ready/stop/fail`. Events include `mode` and optional `error`;

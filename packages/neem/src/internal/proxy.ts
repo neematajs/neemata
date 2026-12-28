@@ -1,3 +1,4 @@
+import * as Cause from 'effect/Cause'
 import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
@@ -173,6 +174,33 @@ export class ProxyController {
               (u) => !this.applied.has(upstreamKey(u)),
             )
             this.mutating = removals.length + additions.length > 0
+            // A bulk update replaces the whole set, including other runtimes.
+            // Snapshot the desired set before yielding to the native call.
+            if (removals.length + additions.length > 1) {
+              const native = this.proxy
+              const desired = this.desired
+              const entries = Array.from(
+                desired.values(),
+                ({ runtimeName, proxyUpstream }) => ({
+                  application: runtimeName,
+                  upstream: proxyUpstream,
+                }),
+              )
+              const result = yield* Effect.exit(
+                attempt(() => native.setUpstreams(entries)),
+              )
+              if (Exit.isSuccess(result)) {
+                this.applied = new Map(desired)
+                this.failures.clear()
+                return
+              }
+              // Native validation rejects the whole batch before mutation.
+              // Retry individually to isolate the bad route and serve the rest.
+              this.logger.warn(
+                { err: Cause.squash(result.cause) },
+                'Retrying rejected proxy batch per upstream',
+              )
+            }
             const errors: Error[] = []
             for (const [operation, upstreams] of [
               ['remove', removals],

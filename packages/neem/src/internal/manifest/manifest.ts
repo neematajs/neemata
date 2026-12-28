@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, relative, resolve } from 'node:path'
 
@@ -169,14 +170,18 @@ function assertManifestSchemaVersion(
 export async function writeManifest(
   outDir: string,
   manifest: Manifest,
-): Promise<string> {
+): Promise<{ manifestFile: string; manifestHash: string }> {
   const parsed = await parseManifest(manifest)
   await mkdir(outDir, { recursive: true })
   const manifestFile = resolve(outDir, MANIFEST_FILE)
-  await writeFile(`${manifestFile}.tmp`, `${JSON.stringify(parsed, null, 2)}\n`)
+  const contents = `${JSON.stringify(parsed, null, 2)}\n`
+  await writeFile(`${manifestFile}.tmp`, contents)
   await rename(`${manifestFile}.tmp`, manifestFile)
   await writeStartEntries(outDir, parsed)
-  return manifestFile
+  return {
+    manifestFile,
+    manifestHash: createHash('sha256').update(contents).digest('hex'),
+  }
 }
 
 export function selectManifestRuntimes(

@@ -100,6 +100,8 @@ export type NeemArtifactRegistry = {
 export type NeemEntryInput = NeemArtifactEntry
 
 export type NeemLoggerOptions = {
+  /** Console format when no custom destinations are supplied. Defaults to pretty. */
+  format?: 'pretty' | 'json'
   destinations?: Array<DestinationStream | StreamEntry<Level>>
   pinoOptions?: LoggerOptions
 }
@@ -447,7 +449,8 @@ export type NeemServerConfig = {
    * Bodies carry only `{ ok, healthy, ready }`.
    */
   health?: { paths?: { health?: string; ready?: string } }
-  /** How often routed upstreams are checked, in milliseconds. */
+  /** Native and worker readiness probe interval in milliseconds (default 5000).
+   * Worker checks run at most once per 100 ms and affect /ready. */
   upstreamChecks?: { interval?: number }
   /**
    * Async worker threads the server uses for proxying and upstream checks.
@@ -481,7 +484,7 @@ export type NeemLifecycleConfig = {
   /** How long a worker may take to become ready (default `30000`). */
   startTimeout?: number
   /**
-   * How long one host hook dispatch (every callback of one hook) may take
+   * How long each plugin import, factory call or host hook dispatch may take
    * (default `5000`). A start or ready hook that runs out fails its start;
    * a stop or fail hook that runs out is reported and the lifecycle goes on.
    */

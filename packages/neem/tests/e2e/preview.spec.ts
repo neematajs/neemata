@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { access, readFile, writeFile } from 'node:fs/promises'
+import { access, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -157,7 +157,13 @@ it('stops the build process tree and exits without serving when interrupted duri
       `${startBuildHelper(helperPidFile)}await new Promise((resolve) => setTimeout(resolve, 60_000))\n${source}`,
   )
 
-  const neem = spawnNeem(['preview', '--config', fixture.configFile])
+  const neem = spawnNeem([
+    'preview',
+    '--config',
+    fixture.configFile,
+    '--outDir',
+    fixture.outDir,
+  ])
   const started = await neem.waitForEvent(
     (event) => event.event === 'cli:preview:build:start',
     30_000,
@@ -170,6 +176,11 @@ it('stops the build process tree and exits without serving when interrupted duri
   })
   expect(Date.now() - stoppedAt).toBeLessThan(10_000)
   expect(isAlive(started.buildPid)).toBe(false)
+  expect(
+    (await readdir(fixture.dir)).filter((name) =>
+      name.startsWith('dist.neem-'),
+    ),
+  ).toEqual([])
   // The build process exits on SIGTERM first; escalation still reaches the
   // helper that ignores it.
   expect(isAlive(helperPid)).toBe(false)

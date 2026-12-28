@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import type { MaybePromise } from '@nmtjs/common'
@@ -69,6 +67,10 @@ export class WatcherService {
       manifestFile: manifest.manifestFile,
       configSignalFiles: this.getConfigSignalFiles(graph),
     }
+  }
+
+  async retirePatches(runtimeName: string): Promise<void> {
+    await this.graphWatcher?.retirePatches(runtimeName)
   }
 
   async ensureWorkerOutput(
@@ -226,12 +228,11 @@ export class WatcherService {
   private async writeManifestSnapshot(
     compiled: ReturnType<GraphWatcher['snapshot']>,
   ): Promise<WatcherManifestIdentity> {
-    const manifestFile = await writeManifest(
+    const { manifestFile, manifestHash } = await writeManifest(
       this.options.outDir,
       createManifest(compiled),
     )
     const manifestRevision = ++this.manifestRevision
-    const manifestHash = await hashFile(manifestFile)
     return { manifestFile, manifestRevision, manifestHash }
   }
 }
@@ -258,11 +259,6 @@ function classifyChange(change: TargetChange): WatcherManifestChangeInput {
       // introducing a dedicated event.
       return { type: 'plugin-changed' }
   }
-}
-
-async function hashFile(file: string): Promise<string> {
-  const contents = await readFile(file)
-  return createHash('sha256').update(contents).digest('hex')
 }
 
 function getRuntimeName(change: TargetChange): string {

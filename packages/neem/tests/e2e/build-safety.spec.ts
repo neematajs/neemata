@@ -39,6 +39,30 @@ describe('Neem build output safety', () => {
     )
   }, 60_000)
 
+  it('keeps the complete previous build when a later worker fails to compile', async () => {
+    const fixture = await createNeemFixture()
+    const build = () =>
+      spawnNeem([
+        'build',
+        '--config',
+        fixture.configFile,
+        '--outDir',
+        fixture.outDir,
+      ]).waitForExit()
+    expect((await build()).code).toBe(0)
+    const read = (file: string) =>
+      readFile(resolve(fixture.outDir, file), 'utf8')
+    const manifest = await read('neem.manifest.json')
+    const worker = JSON.parse(manifest).runtimes.api.worker.file
+    const launcher = await read('start.js')
+    const bundle = await read(worker)
+    await writeFile(fixture.appFile, 'export default { invalid: +')
+    expect((await build()).code).not.toBe(0)
+    expect(await read('neem.manifest.json')).toBe(manifest)
+    expect(await read('start.js')).toBe(launcher)
+    expect(await read(worker)).toBe(bundle)
+  }, 60000)
+
   it('writes selected runtime names into both manifest runtime maps', async () => {
     const fixture = await createNeemFixture({ config: 'selection' })
 

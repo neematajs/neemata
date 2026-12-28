@@ -143,6 +143,14 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
               )
             }
             if (stopError) return yield* Effect.die(stopError)
+            // A worker may exit directly without sending a fatal frame.
+            if (exit.value !== 0 && !reported) {
+              return yield* Effect.die(
+                new Error(
+                  `${options.label} exited with code [${exit.value}] during shutdown`,
+                ),
+              )
+            }
           }),
         ).pipe(Scope.provide(lifetime.scope)),
       listen: ({ port, emit, deferred, scope }) => {

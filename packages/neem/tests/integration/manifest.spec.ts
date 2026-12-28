@@ -24,8 +24,8 @@ import { validateManifest } from '../../src/internal/schemas/manifest.ts'
 import { createTempDir } from '../support/temp.ts'
 
 describe('Neem manifest', () => {
-  // 4: the pre-Effect host. 5: workers took a stop budget, not a deadline.
-  it.each([4, 5])(
+  // 4: the pre-Effect host. 5: relative stop budgets. 6: no worker probes.
+  it.each([4, 5, 6])(
     'rejects build output of schema version %i before loading artifacts',
     async (schemaVersion) => {
       const outDir = await createTempDir('neem-old-manifest-')
@@ -104,7 +104,7 @@ describe('Neem manifest', () => {
     )
 
     await expect(readManifest(manifestFile)).rejects.toThrow(
-      /schema version \[1\], expected \[6\]; rebuild it with `neem build`/,
+      /schema version \[1\], expected \[7\]; rebuild it with `neem build`/,
     )
   })
 

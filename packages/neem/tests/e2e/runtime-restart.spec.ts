@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises'
+import { readdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -172,6 +172,11 @@ export default defineConfig({
       neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
     ).toHaveLength(0)
 
+    const patches = async () =>
+      (await readdir(fixture.outDir, { recursive: true })).filter((name) =>
+        name.includes('__neem_patch_'),
+      )
+    expect((await patches()).length).toBeGreaterThan(0)
     await editMarker(fixture, neem, 'v3', 'v4')
     const fallback = await neem.waitForEvent(
       (event) => event.event === 'runtime:patch-fallback',
@@ -179,6 +184,7 @@ export default defineConfig({
     )
     expect(fallback.reason).toContain('patch budget')
     await instances(fixture, neem, 'v4', 1)
+    expect(await patches()).toEqual([])
     expect(
       neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
     ).toHaveLength(2)

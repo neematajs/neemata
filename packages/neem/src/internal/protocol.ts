@@ -14,7 +14,9 @@ export type {
 } from './worker/protocol.ts'
 
 // Only application-owned data bypasses JSON encoding; its envelope is validated.
-const opaque = Transferable.schema(Schema.Unknown, () => [])
+// Effect's JSON codec converts Unknown to JSON values. Any preserves the
+// transferable passthrough used for application data on worker ports.
+const opaque = Transferable.schema(Schema.Any, () => [])
 // Errors cross threads as JSON-shaped data: Bun's structured clone drops `cause`.
 const error = Schema.toCodecJson(Schema.ErrorInstance({ includeStack: true }))
 const startFailure = Schema.Struct({
@@ -62,6 +64,9 @@ const ExitBudget = {
 
 export const ThreadRpcs = RpcGroup.make(
   Rpc.make('start', { success: runtimeUpstreamsSchema, error: startFailure }),
+  Rpc.make('probe', {
+    success: Schema.Array(Schema.Literals(['http', 'http2', 'ws'])),
+  }),
   Rpc.make('patch', {
     payload: { update: workerUpdateSchema },
     success: patchResult,

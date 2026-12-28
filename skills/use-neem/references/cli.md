@@ -73,8 +73,11 @@ default for `dev` and `preview` and off for `start`. `--enable-source-maps`
 or `--no-enable-source-maps`, on the command line or in `NODE_OPTIONS`,
 overrides it for any command.
 
-Build/dev clean Neem-owned `runtime`, `runtimes`, `config`, manifest, and start
-files in the output directory. The output cannot equal or contain the config
+Build and preview compile in a temporary sibling and publish Neem-owned
+`runtime`, `runtimes`, `config`, manifest and start files on success. A failed
+compile leaves previous output runnable. Allow space for both builds and write
+access to the parent. Dev cleans these entries before watching.
+The output cannot equal or contain the config
 directory. Deploy the output together, including shared infrastructure/chunks
 and any external dependencies needed by the artifacts.
 
@@ -105,7 +108,8 @@ planned application worker threads.
   only through a pending dynamic `import()`. The fallback is logged with its
   reason.
 - Planner or runtime host artifact changes restart that runtime.
-- Plugin or logger artifact changes restart the runtime service.
+- Consecutive queued plugin or logger edits share one pending host restart.
+  Once old workers exit, the watcher can discard their patch files and maps.
 - Rebuild errors are reported without automatically exiting. A worker syntax
   error leaves the last good instance running; the fix is patched in. A
   restart never loads worker output older than the running code: when
@@ -162,7 +166,9 @@ Manifest settings/artifacts remain the source of truth, with the documented
   published. Each worker has 30,000 ms to become ready during startup.
 - After readiness, a host/worker failure restarts the whole affected runtime,
   including its sibling workers. CLI dev allows one recovery attempt;
-  production allows three with a one-second delay. Exhaustion is fatal.
+  production allows three with a one-second delay. Repeated short runs permit
+  three automatic restarts. A run that stays ready for 30 seconds resets
+  this limit. Exhaustion fails production. Dev waits for a successful edit.
   A failed worker's upstreams leave the proxy immediately, and the rest when
   the runtime is cleaned up for restart; until recovery re-attaches them the
   proxy answers that route with 503 and `Retry-After: 1`. Successful recovery

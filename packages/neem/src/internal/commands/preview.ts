@@ -1,10 +1,11 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { readdir, readFile } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { dirname, extname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
+import { assertSafeNeemOutDir, buildAndPublish } from '../build/clean.ts'
 import {
   sourceMapsFlag,
   splitNodeOptions,
@@ -15,6 +16,10 @@ export type PreviewBuildRequest = {
   config: string
   outDir: string
   runtimes?: readonly string[]
+}
+
+export type PreviewChildRequest = PreviewBuildRequest & {
+  previewStaging: string
 }
 
 export type PreviewBuildHandlers = { onSpawn?: (pid: number) => void }
@@ -40,13 +45,30 @@ const INSPECTOR_VALUE_FLAGS = new Set([
  * cancelled; a failed build rejects, so stale output from an earlier preview
  * is never served.
  *
- * This module must stay free of build imports: the caller serves the preview
+ * This module must stay free of compiler imports: the caller serves the preview
  * from its own process afterwards.
  */
 export async function runPreviewBuild(
   request: PreviewBuildRequest,
   signal: AbortSignal,
   handlers: PreviewBuildHandlers = {},
+): Promise<boolean> {
+  if (signal.aborted) return false
+  assertSafeNeemOutDir({
+    outDir: request.outDir,
+    configDir: dirname(request.config),
+  })
+  // The child can be killed during compilation. The surviving parent owns
+  // staging and only publishes after all builder processes have exited.
+  return buildAndPublish(request.outDir, (previewStaging) =>
+    runPreviewChild({ ...request, previewStaging }, signal, handlers),
+  )
+}
+
+async function runPreviewChild(
+  request: PreviewChildRequest,
+  signal: AbortSignal,
+  handlers: PreviewBuildHandlers,
 ): Promise<boolean> {
   if (signal.aborted) return false
   // Same extension as this module: sources under test, dist when installed.

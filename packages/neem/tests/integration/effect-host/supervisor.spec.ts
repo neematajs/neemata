@@ -1,4 +1,6 @@
+import { once } from 'node:events'
 import { writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import { join } from 'node:path'
 
 import * as Effect from 'effect/Effect'
@@ -15,6 +17,105 @@ let workers: ReturnType<typeof listenToWorkers>
 afterEach(() => workers?.close())
 
 describe('RuntimeSupervisor', () => {
+  it('delivers structured data through both worker ports and rejects uncloneable data at the runner', async () => {
+    const valid = createSupervisor({ plan: [] })
+    valid.snapshot.env!.NEEM_EFFECT_TEST_PLAN = 'structured'
+    await Effect.runPromise(valid.supervisor.start())
+    expect(valid.supervisor.listThreads()).toHaveLength(1)
+
+    const invalid = createSupervisor({ plan: [] })
+    invalid.snapshot.env!.NEEM_EFFECT_TEST_PLAN = 'uncloneable'
+    await expect(Effect.runPromise(invalid.supervisor.start())).rejects.toThrow(
+      'data must be structured-cloneable',
+    )
+    expect(invalid.registry.size).toBe(0)
+  })
+
+  it('requires a responsive worker and a reachable listener per routed transport', async () => {
+    workers = listenToWorkers()
+    const server = createServer((socket) => socket.end()).listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const { port } = server.address() as AddressInfo
+    try {
+      const { supervisor, snapshot } = createSupervisor({
+        plan: [
+          { id: 'offline', upstream: 'http://127.0.0.1:1' },
+          { id: 'online', upstream: `http://127.0.0.1:${port}` },
+        ],
+      })
+      snapshot.config.runtimes.app = { proxy: {} }
+      snapshot.config.server = { upstreamChecks: { interval: 100 } }
+      await Effect.runPromise(supervisor.start())
+      const ready = () => supervisor.getHealth().ready
+      workers.busy('online', 2000)
+      await workers.waitFor('online:busy')
+      await expect.poll(ready, { timeout: 5000 }).toBe(false)
+      await expect.poll(ready, { timeout: 5000 }).toBe(true)
+      server.close()
+      await expect.poll(ready, { timeout: 5000 }).toBe(false)
+      expect(supervisor.getState()).toBe('ready')
+      const patch = await Effect.runPromise(
+        supervisor.applyPatch({ type: 'Noop' }),
+      )
+      expect(patch.outcome).toBe('rejected')
+      expect(ready()).toBe(false)
+    } finally {
+      if (server.listening) server.close()
+    }
+  })
+
+  it('keeps a healthy sibling serving when recovery is disabled', async () => {
+    workers = listenToWorkers()
+    const marker = join(await createTempDir('neem-no-restart-'), 'crash')
+    writeFileSync(marker, '')
+    const { supervisor, failures } = createSupervisor({
+      plan: [
+        { id: 'crash', crashOnceFile: marker },
+        { id: 'survivor', upstream: 'http://127.0.0.1:4101' },
+      ],
+      recoveryAttempts: 0,
+    })
+    await Effect.runPromise(supervisor.start())
+    workers.crash('crash')
+    await expect.poll(() => failures.length, { timeout: 5000 }).toBe(1)
+    expect(supervisor.getUpstreams()).toEqual([
+      { type: 'http', url: 'http://127.0.0.1:4101' },
+    ])
+  })
+
+  it('checks advertised listeners before the first readiness report', async () => {
+    const { snapshot, supervisor } = createSupervisor({
+      plan: [{ id: 'offline', upstream: 'http://127.0.0.1:1' }],
+    })
+    snapshot.config.runtimes.app = { proxy: {} }
+    await Effect.runPromise(supervisor.start())
+    expect(supervisor.getHealth().ready).toBe(false)
+    const empty = createSupervisor({ plan: [] })
+    empty.snapshot.config.runtimes.app = { proxy: {} }
+    await Effect.runPromise(empty.supervisor.start())
+    expect(empty.supervisor.getHealth().ready).toBe(true)
+  })
+
+  it('exhausts recovery when each replacement crashes shortly after readiness', async () => {
+    workers = listenToWorkers()
+    const marker = join(await createTempDir('neem-loop-'), 'crash')
+    const { supervisor, failures, recovered, registry } = createSupervisor({
+      plan: [{ id: 'loop', crashOnceFile: marker }],
+      recoveryAttempts: 3,
+    })
+    await Effect.runPromise(supervisor.start())
+    for (let i = 1; i <= 4; i++) {
+      writeFileSync(marker, '')
+      workers.crash('loop')
+      await expect
+        .poll(() => recovered() + failures.length, { timeout: 10000 })
+        .toBe(i)
+    }
+    expect(recovered()).toBe(3)
+    expect(supervisor.getState()).toBe('failed')
+    expect(registry.size).toBe(0)
+  }, 30000)
+
   it('releases a scoped host when its consumer fails', async () => {
     workers = listenToWorkers()
     const { snapshot } = createSupervisor({ plan: [{ id: 'scoped' }] })
@@ -225,6 +326,37 @@ describe('RuntimeSupervisor', () => {
     // A patch that leaves the upstreams alone publishes nothing.
     expect(await patch()).toMatchObject({ outcome: 'applied' })
     expect(published).toHaveLength(1)
+  })
+
+  it('keeps an accepted patch when recovery interrupts its route probe', async () => {
+    workers = listenToWorkers()
+    const { supervisor, snapshot, recovered } = createSupervisor({
+      mode: 'development',
+      recoveryAttempts: 1,
+      plan: [
+        {
+          id: 'patch-crash',
+          patchUpstream: 'http://127.0.0.1:1',
+          crashOnPatchProbe: true,
+        },
+        { id: 'patch-busy', patchUpstream: 'http://127.0.0.1:2' },
+      ],
+      onUpstreamsChange: () => {
+        if (supervisor.getState() !== 'ready') return
+        return Effect.promise(async () => {
+          workers.busy('patch-busy', 500)
+          await workers.waitFor('patch-busy:busy')
+        })
+      },
+    })
+    snapshot.config.runtimes.app = { proxy: {} }
+    await Effect.runPromise(supervisor.start())
+    const result = await Effect.runPromise(
+      supervisor.applyPatch({ type: 'FullReload' }),
+    )
+    // DevSession needs this result to refresh the bundle before recovery.
+    expect(result.outcome).toBe('applied')
+    await expect.poll(recovered, { timeout: 10000 }).toBe(1)
   })
 
   it('fails the runtime when preparing every recovery attempt fails', async () => {

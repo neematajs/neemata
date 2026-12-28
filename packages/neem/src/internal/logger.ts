@@ -145,7 +145,7 @@ export function createDefaultLogger(
   }
   const destinations = input.destinations?.length
     ? input.destinations
-    : [createConsoleDestination(pinoOptions.level as Level)]
+    : [createConsoleDestination(pinoOptions.level as Level, input.format)]
   const stream = multistream(destinations)
 
   return pino(
@@ -200,7 +200,14 @@ function foreground(value: string, color: number): string {
   return `\x1b[38;5;${color}m${value}\x1b[0m`
 }
 
-function createConsoleDestination(level: Level): StreamEntry<Level> {
+function createConsoleDestination(
+  level: Level,
+  format: NeemLoggerOptions['format'],
+): StreamEntry<Level> {
+  // process.stdout in a worker buffers through the parent and can lose the
+  // final lines on exit. Both built-in formats write synchronously to fd 1.
+  if (format === 'json')
+    return { level, stream: pino.destination({ dest: 1, sync: true }) }
   return {
     level,
     stream: pretty({

@@ -11,6 +11,9 @@ export type NativeProxy = {
   start: () => Promise<void>
   stop: () => Promise<void>
   address: () => { hostname: string; port: number } | null
+  setUpstreams: (
+    entries: Array<{ application: string; upstream: NeemProxyUpstream }>,
+  ) => Promise<void>
   addUpstream: (
     runtimeName: string,
     upstream: NeemProxyUpstream,

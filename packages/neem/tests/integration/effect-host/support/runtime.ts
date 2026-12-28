@@ -47,7 +47,7 @@ export function createSupervisor(options: {
   mode?: NeemMode
 }) {
   const manifest: Manifest = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     runtime: {
       entry: 'start.js',
       start: artifact('start', '../../../../src/internal/standalone/entry.ts'),

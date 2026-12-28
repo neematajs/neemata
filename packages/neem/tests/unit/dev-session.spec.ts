@@ -113,11 +113,10 @@ vi.mock('../../src/internal/host/controller.ts', () => ({
 }))
 
 vi.mock('../../src/internal/host/bootstrap.ts', () => ({
-  loadRuntimeSnapshot: async () => ({ config: {} }),
-}))
-
-vi.mock('../../src/internal/manifest/manifest.ts', () => ({
-  readManifest: async () => ({ config: {} }),
+  loadRuntimeSnapshot: async () => ({
+    config: {},
+    logger: pino({ level: 'silent' }),
+  }),
 }))
 
 vi.mock('../../src/internal/services/config-signal.ts', () => ({
@@ -131,7 +130,6 @@ vi.mock('../../src/internal/services/config-signal.ts', () => ({
 vi.mock('../../src/internal/logger.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/internal/logger.ts')>()),
   createDefaultLogger: () => pino({ level: 'silent' }),
-  resolveManifestLogger: async () => pino({ level: 'silent' }),
 }))
 
 afterEach(() => {
@@ -284,6 +282,20 @@ describe('DevSession', () => {
 })
 
 describe('DevSession deferred host restarts', () => {
+  it('coalesces consecutive host edits without crossing a worker patch', async () => {
+    const { session, probe } = await startSession()
+    const watcher = state.watchers[0]!
+    watcher.emit({ type: 'plugin-changed', ...manifest })
+    watcher.emit({ type: 'logger-changed', ...manifest })
+    watcher.emit(workerPatch())
+    watcher.emit({ type: 'plugin-changed', ...manifest })
+    watcher.emit({ type: 'plugin-changed', ...manifest })
+    await waitForThread(probe, 'api:2')
+    await session.stop()
+    expect(state.controllers).toHaveLength(3)
+    expect(state.controllers[1]!.applyPatch).toHaveBeenCalledOnce()
+  })
+
   it('runs a deferred host restart once a runtime reload refreshed its output', async () => {
     const { session, probe } = await startSession()
     const [controller] = state.controllers

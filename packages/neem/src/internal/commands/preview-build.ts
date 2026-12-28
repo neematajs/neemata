@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import type { PreviewBuildRequest } from './preview.ts'
+import type { PreviewChildRequest } from './preview.ts'
 
 const FLUSH_TIMEOUT_MS = 2_000
 const FLUSH_POLL_MS = 10
@@ -9,7 +9,7 @@ const FLUSH_POLL_MS = 10
 // framework builders keep native threads and hundreds of MiB after a build,
 // even in a worker thread that has exited; only process exit returns them, so
 // the process that serves the preview never loads them.
-const request = JSON.parse(process.argv[2] ?? '') as PreviewBuildRequest
+const request = JSON.parse(process.argv[2] ?? '') as PreviewChildRequest
 
 // The parent holds the other end of the IPC channel, so it disconnects when
 // the parent is gone, however it died; its own cleanup cannot stop the build
@@ -28,7 +28,7 @@ if (!process.connected) parentLost()
 const { buildNeem } = await import('./build.ts')
 let code = 0
 try {
-  await buildNeem({ ...request, command: 'preview' })
+  await buildNeem(request)
 } catch (error) {
   console.error(error)
   code = 1

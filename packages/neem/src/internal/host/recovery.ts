@@ -9,6 +9,22 @@ export type RecoveryPolicy = {
 
 export type RecoveryOptions = Partial<RecoveryPolicy>
 
+// A brief trip through ready must not replenish the restart budget.
+// Dev allows one start attempt per crash, but can recover several crashes.
+export class CrashBudget {
+  private readySince = 0n
+  private restarts = 0
+
+  ready(now: bigint): void {
+    this.readySince = now
+  }
+
+  exhausted(now: bigint, policy: RecoveryPolicy): boolean {
+    if (now - this.readySince >= 30_000_000_000n) this.restarts = 0
+    return ++this.restarts > Math.max(3, policy.attempts)
+  }
+}
+
 export function createRecoveryPolicy(
   mode: NeemMode,
   options: RecoveryOptions = {},

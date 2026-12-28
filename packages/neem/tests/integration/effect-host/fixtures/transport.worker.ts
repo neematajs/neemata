@@ -31,7 +31,7 @@ const handlers = TestRpcs.toLayer({
     }),
   stop: () =>
     Effect.sync(() => {
-      process.exit(0)
+      process.exit(workerData.mode === 'bad-stop' ? 7 : 0)
     }),
 })
 

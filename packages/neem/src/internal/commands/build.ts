@@ -3,14 +3,15 @@ import { dirname, resolve } from 'node:path'
 import { consola } from 'consola'
 import { colorize } from 'consola/utils'
 
-import type { NeemBuildCommand, NeemConfig } from '../../shared/types.ts'
+import type { NeemConfig } from '../../shared/types.ts'
 import type { Manifest } from '../manifest/manifest.ts'
-import { assertSafeNeemOutDir, cleanNeemOutDir } from '../build/clean.ts'
+import { assertSafeNeemOutDir, buildAndPublish } from '../build/clean.ts'
 import { compileGraph } from '../build/compiler.ts'
 import { resolveNeemRuntimeDeclarations } from '../build/declarations.ts'
 import { createBuildGraph } from '../build/graph.ts'
 import {
   createManifest,
+  MANIFEST_FILE,
   preloadManifestSchema,
   writeManifest,
 } from '../manifest/manifest.ts'
@@ -22,11 +23,8 @@ export type NeemBuildOptions = {
   outDir?: string
   cwd?: string
   runtimes?: readonly string[]
-  /**
-   * `preview` builds the same production artifacts with source maps forced
-   * on, and tells plugins that opt into the build context.
-   */
-  command?: Exclude<NeemBuildCommand, 'dev'>
+  /** The preview parent owns publication and cleanup of this directory. */
+  previewStaging?: string
 }
 
 export type NeemBuildResult = {
@@ -53,7 +51,7 @@ export async function buildNeem(
     outDir: options.outDir,
   })
 
-  const command = options.command ?? 'build'
+  const command = options.previewStaging ? 'preview' : 'build'
   logger.start(
     command === 'preview' ? 'Building Neem preview' : 'Building Neem bundle',
   )
@@ -64,19 +62,25 @@ export async function buildNeem(
     configFile,
     config,
   )
-  const graph = createBuildGraph({
-    configFile,
-    outDir,
-    config: resolvedConfig,
-    runtimes: options.runtimes,
-  })
-
   assertSafeNeemOutDir({ outDir, configDir: dirname(configFile) })
-  await cleanNeemOutDir(outDir)
-  preloadManifestSchema()
-  const compiled = await compileGraph(graph, command)
-  const manifest = createManifest(compiled)
-  const manifestFile = await writeManifest(outDir, manifest)
+  const compile = async (staging: string) => {
+    const graph = createBuildGraph({
+      configFile,
+      outDir: staging,
+      config: resolvedConfig,
+      runtimes: options.runtimes,
+    })
+
+    preloadManifestSchema()
+    const compiled = await compileGraph(graph, command)
+    const manifest = createManifest(compiled)
+    await writeManifest(staging, manifest)
+    return manifest
+  }
+  const manifest = options.previewStaging
+    ? await compile(options.previewStaging)
+    : await buildAndPublish(outDir, compile)
+  const manifestFile = resolve(outDir, MANIFEST_FILE)
 
   logger.success('Neem build complete')
   logger.info(`manifest: ${colorize('green', manifestFile)}`)

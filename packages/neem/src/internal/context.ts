@@ -59,16 +59,16 @@ export const callHook = <Name extends keyof HostHookMap>(
  * in a fiber of its own, so even an Effect callback stuck in uninterruptible
  * cleanup cannot hold the caller.
  */
-export const withHookTimeout = (
+export const withHookTimeout = <A>(
   name: string,
-  effect: Effect.Effect<unknown, Error>,
+  effect: Effect.Effect<A, Error>,
   timeout: number,
-): Effect.Effect<void, Error> =>
+): Effect.Effect<A, Error> =>
   Deadline.make(timeout).pipe(
     Effect.flatMap((deadline) => detachedWithin(effect, deadline)),
     Effect.flatMap((done) =>
       Option.isSome(done)
-        ? Effect.void
+        ? Effect.succeed(done.value)
         : Effect.fail(
             new Error(`Neem hook [${name}] did not finish within ${timeout}ms`),
           ),

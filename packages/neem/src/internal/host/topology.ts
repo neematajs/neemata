@@ -4,7 +4,6 @@ import type {
 } from '../../shared/types.ts'
 import type { RuntimeSnapshot } from '../manifest/snapshot.ts'
 import type { ThreadPlan } from '../thread.ts'
-import { normalizeError } from '../utils.ts'
 
 export function resolveRuntimeArtifact(
   snapshot: RuntimeSnapshot,
@@ -58,15 +57,17 @@ export function resolveThreadTopology(options: {
   }))
 }
 
+// The runner already delivered a structured clone through its worker port.
+// Each Node worker gets its own copy at construction.
 function normalizePlannedWorkers(
   runtimeName: string,
   workers: unknown,
 ): readonly { name: string; data: unknown }[] {
   if (Array.isArray(workers)) {
-    return workers.map((data, index) => {
-      const name = `${runtimeName}:${index}`
-      return { name, data: cloneWorkerData(runtimeName, name, data) }
-    })
+    return workers.map((data, index) => ({
+      name: `${runtimeName}:${index}`,
+      data,
+    }))
   }
 
   if (!isGroupedWorkerPlan(workers)) {
@@ -76,10 +77,10 @@ function normalizePlannedWorkers(
   }
 
   return Object.entries(workers).flatMap(([group, groupWorkers]) =>
-    groupWorkers.map((data, index) => {
-      const name = `${runtimeName}:${group}:${index}`
-      return { name, data: cloneWorkerData(runtimeName, name, data) }
-    }),
+    groupWorkers.map((data, index) => ({
+      name: `${runtimeName}:${group}:${index}`,
+      data,
+    })),
   )
 }
 
@@ -88,21 +89,4 @@ function isGroupedWorkerPlan(
 ): workers is Record<string, readonly unknown[]> {
   if (typeof workers !== 'object' || workers === null) return false
   return Object.values(workers).every((group) => Array.isArray(group))
-}
-
-// Cloning here both validates the planner data and detaches it from the
-// planner's object graph before it crosses the thread boundary.
-function cloneWorkerData(
-  runtimeName: string,
-  workerName: string,
-  data: unknown,
-): unknown {
-  try {
-    return structuredClone(data)
-  } catch (error) {
-    throw new Error(
-      `Runtime [${runtimeName}] worker [${workerName}] data must be structured-cloneable`,
-      { cause: normalizeError(error) },
-    )
-  }
 }

@@ -240,7 +240,8 @@ an Effect callback stops and later callbacks do not run, while a promise
 already returned cannot be cancelled and is only no longer waited for. A
 plugin's cleanup (`dispose` plus the resources of an Effect factory) has the
 same bound.
-Plugin acquisitions register disposal immediately, including partial startup.
+Plugin imports and factory calls each have the same timeout. A factory that
+resolves after shutdown still hands its result to disposal.
 `definePluginHooks` from this package also accepts Effect factories using
 `acquireRelease`; their resources belong to a plugin scope closed within the
 host's shutdown budget.
@@ -251,6 +252,22 @@ Plugins dispose in reverse acquisition order. Embedded hosts use the native
 The proxy controller uses Effect serialization and scheduled retries. The native
 proxy still forwards traffic. Neem retains route selection, readiness policy,
 restart decisions, run identity, and the single shared shutdown budget.
+
+For proxied runtimes, Neem checks that a worker responds within one second and
+can open a TCP connection to its listener for each advertised transport. One
+responsive sibling per transport suffices. Runtimes advertising no listeners
+need no probe. Checks run at startup, on route changes and every
+`server.upstreamChecks.interval` milliseconds (default 5000, minimum 100 for
+the worker check). They affect `/ready` independently of `/health`. They do
+not exercise application handlers or validate TLS. The native proxy also
+checks its upstreams and decides which ones receive traffic.
+
+A failed runtime reload leaves other runtimes serving. Reload that runtime
+again or reload the whole host to recover. Stop the existing host before
+calling `start()` again. Three automatic restarts are allowed in a sequence
+of short runs (more when the configured recovery attempts exceed three).
+A run that stays ready for 30 seconds resets this limit. A fresh reload
+starts with a new budget.
 A native call or Promise that cannot be cancelled may finish after the caller's
 budget; its cleanup remains owned and workers can still be forcibly terminated.
 
@@ -258,16 +275,28 @@ Effect Schema validates manifests, runtime upstreams, and RPC envelopes. Normal
 RPC failures use Effect's error codec; opaque application values retain structured
 clone support (including Maps, BigInts, and typed arrays). Diagnostics therefore
 use Effect's schema errors instead of Zod's. The compiler writes manifest
-schema version 6. Output of an earlier version must be rebuilt before starting
-it with this version: version 5 bundles worker entries that expect a stop
-budget where the host now sends a deadline, and version 4 is from the previous
-host.
+schema version 7. Rebuild earlier output with `neem build` before upgrading
+the host. Older worker entries lack the readiness probe.
+
+Builds and previews compile into a temporary sibling of the output directory.
+A failed compilation leaves the previous build runnable. Publication replaces
+Neem-owned entries individually and rolls them back on rename errors. Keep
+room for both builds and use a writable parent directory. Filesystems that
+reject renames across layers require extra space for copying.
+For atomic deployment, switch between separate release directories.
 
 Effect Config resolves runtime environment overrides and host settings. Invalid
 `NEEM_HOST_RUNNER_REQUEST_TIMEOUT_MS` values now fail startup instead of accepting
 partial numbers. `NEEM_EFFECT_TRACING=true` enables RPC tracing; host operations
 and recovery attempts also expose Effect spans to an installed tracer. No tracing
-exporter is installed automatically. **Pino remains the logger.**
+exporter is installed automatically. **Pino remains the logger.** Set
+`logger: { format: 'json' }` for synchronous JSON output on high-volume
+services. Custom destinations take precedence.
+
+For a production build, launch `node <outDir>/start.js` directly to avoid
+loading CLI tooling. Size worker pools against measured resident memory under
+load. Each runtime has a planner and host thread even when it plans zero
+workers, and each additional worker has its own JavaScript heap.
 
 Plain dotenv files use Effect FileSystem and ConfigProvider, preserving file order
 and existing environment values. Files using variable expansion or dotenvx
@@ -342,7 +371,8 @@ restarts on its own and restarts the runtimes from its fresh build.
 Plugin entries and the logger run in the `neem dev` process, and ESM never
 evicts a loaded module, so development builds emit them under content-hashed
 file names: a restart imports the rebuilt file by its new path, while the
-previous instances stay in memory until the process exits.
+previous instances stay in memory until the process exits. Consecutive
+queued plugin and logger edits share one pending restart.
 
 Watching uses native file-system events. Set `build.watch.usePolling: true` in
 `neem.config.ts` (with an optional `pollInterval`, milliseconds, Rolldown's
@@ -362,7 +392,8 @@ replacement can start.
 
 `build.updates.maxPatches` limits accepted patches per thread (default `50`).
 After that many patches, the next update restarts the runtime from fresh
-output. Set it to `0` to restart on every update. Production workers are
+output. Once the old threads exit, the watcher removes their patch files and
+maps. Set it to `0` to restart on every update. Production workers are
 created directly and their bundles contain no DevEngine instrumentation.
 
 ## Shutdown
