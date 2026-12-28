@@ -934,9 +934,8 @@ function createExternalOption(
 ): rolldown.BuildOptions['external'] {
   return (id, importer, isResolved) => {
     if (isBuiltin(id)) return true
-    // Only the resolved path tells an installed package from a linked
-    // workspace, and it loads from the output directory, where a package
-    // name may not resolve.
+    // Match resolved paths only: they tell installed packages from linked
+    // workspaces, and the generated worker may not resolve a package by name.
     if (externalizeInstalled && isResolved && INSTALLED_JS.test(id)) return true
     if (!userExternal) return false
     if (typeof userExternal === 'function') {

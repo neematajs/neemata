@@ -259,7 +259,7 @@ describe('Neem public runtime API', () => {
     })
   })
 
-  it('inherits, replaces or disables a preset’s dev externalization policy', () => {
+  it('inherits or disables a preset’s dev externalization policy', () => {
     const preset = createRuntime({
       worker: {
         entry: './worker.ts',

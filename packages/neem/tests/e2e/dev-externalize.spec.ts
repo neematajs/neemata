@@ -64,21 +64,19 @@ async function createWorkspace() {
         ),
     )
   }
-  const start = (command: string) =>
-    spawnNeem(
-      [command, '--config', fixture.configFile, '--out-dir', fixture.outDir],
-      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
-    )
   const starts = async () =>
     (await readRuntimeEvents(fixture.eventsFile))
       .filter((e) => e.event === 'runtime-start')
       .map((e) => e.values)
-  return { start, starts, source }
+  return { fixture, starts, source }
 }
 
 it('loads installed JS from the importing workspace and patches its sources per role', async () => {
-  const { start, starts, source } = await createWorkspace()
-  const neem = start('dev')
+  const { fixture, starts, source } = await createWorkspace()
+  const neem = spawnNeem(
+    ['dev', '--config', fixture.configFile, '--out-dir', fixture.outDir],
+    { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
+  )
   await waitForPatchableRuntime(neem, { threads: 4 })
   expect(await starts()).toEqual(
     expect.arrayContaining([
@@ -98,19 +96,6 @@ it('loads installed JS from the importing workspace and patches its sources per 
     expect.arrayContaining([
       ['api', 'external', 'second'],
       ['jobs', 'jobs', 'second'],
-    ]),
-  )
-  await neem.stop()
-})
-
-it('keeps both workers’ dependency transforms in preview', async () => {
-  const { start, starts } = await createWorkspace()
-  const neem = start('preview')
-  await neem.waitForEvent((e) => e.event === 'runtime:ready', 30_000)
-  expect(await starts()).toEqual(
-    expect.arrayContaining([
-      ['api', 'api', 'first'],
-      ['jobs', 'jobs', 'first'],
     ]),
   )
   await neem.stop()

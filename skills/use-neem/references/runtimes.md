@@ -82,9 +82,10 @@ For lower dev memory, opt a role into
 `worker.build.dev.externalize: 'installed'`. Installed JS loads from
 `node_modules` by resolved path, without Rolldown transforms; linked workspaces
 stay bundled. External packages need a dev restart after edits. After a hot
-edit, `import()` of a package only a linked workspace can resolve fails; import
-it statically or add it to the app. `false` overrides a preset. Build and
-preview ignore this option.
+edit, a linked workspace's `import()` or `require()` of a package resolves from
+the app: it can fail or load the app's version. Use a static `import`, or give
+the app the same version. `false` overrides a preset. Build and preview ignore
+this option.
 
 Use package helpers for their defaults; their call shapes differ. See
 [package integration](package-integration.md) and [Effect](effect.md). For a
