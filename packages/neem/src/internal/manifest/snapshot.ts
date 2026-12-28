@@ -5,7 +5,7 @@ import type { Logger } from 'pino'
 import type { NeemMode, NeemResolvedArtifact } from '../../shared/types.ts'
 import type { ScopedArtifactRegistry } from './artifacts.ts'
 import type { Manifest, ManifestArtifact, ManifestConfig } from './manifest.ts'
-import { childLogger, createDefaultLogger } from '../logger.ts'
+import { createDefaultLogger } from '../logger.ts'
 import { createArtifactRegistry } from './artifacts.ts'
 import {
   applyHostConfigEnvOverrides,
@@ -45,7 +45,7 @@ export function createRuntimeSnapshot(options: {
         ...options.env,
       })
   for (const override of applied)
-    childLogger(logger, 'neem').info(formatAppliedEnvOverride(override))
+    logger.info(formatAppliedEnvOverride(override))
 
   return {
     mode: options.mode,

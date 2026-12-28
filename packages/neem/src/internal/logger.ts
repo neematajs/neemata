@@ -158,9 +158,12 @@ export function createDefaultLogger(
       ]
   const stream = multistream(destinations)
 
-  return pino(
+  const logger: Logger = pino(
     {
       timestamp: stdTimeFunctions.isoTime,
+      // Not in `base`: a child's own label would repeat the key in the line.
+      mixin: (_object, _level, source) =>
+        source === logger ? { $label: 'neem' } : {},
       ...pinoOptions,
       // Pino filters before routing, so admit the lowest destination threshold.
       level: levels.labels[stream.minLevel],
@@ -172,11 +175,11 @@ export function createDefaultLogger(
         ...pinoOptions.serializers,
         err: errWithCause,
       },
-      // Without a label: a child's would repeat the key in the JSON line.
       base: { $threadId: threadId },
     },
     stream,
   )
+  return logger
 }
 
 const levelColors: Record<number, number> = {

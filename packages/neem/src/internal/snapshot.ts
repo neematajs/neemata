@@ -6,7 +6,7 @@ import * as Schema from 'effect/Schema'
 import type { LoadRuntimeSnapshotOptions } from './host/bootstrap.ts'
 import type { Manifest } from './manifest/manifest.ts'
 import { attempt } from './lifetime.ts'
-import { childLogger, resolveManifestLogger } from './logger.ts'
+import { resolveManifestLogger } from './logger.ts'
 import {
   applyHostConfigEnvOverrides,
   formatAppliedEnvOverride,
@@ -62,7 +62,7 @@ export const loadSnapshot = (options: LoadRuntimeSnapshotOptions) =>
       catch: normalizeError,
     })
     for (const override of applied)
-      childLogger(logger, 'neem').info(formatAppliedEnvOverride(override))
+      logger.info(formatAppliedEnvOverride(override))
     return createRuntimeSnapshot({
       ...options,
       manifest,
