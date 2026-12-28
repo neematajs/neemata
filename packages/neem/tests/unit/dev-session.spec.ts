@@ -28,6 +28,9 @@ const state = vi.hoisted(() => ({
   watcherFails: false,
   // Whether the next ensure-worker-output request finds a build.
   outputBuilds: true,
+  // Set to time out the next ensure-worker-output requests; collects what
+  // reports their late results.
+  lateResults: undefined as (() => void)[] | undefined,
   // Whether the next controllers fail to start.
   startFails: false,
 }))
@@ -75,6 +78,7 @@ vi.mock('../../src/internal/services/client.ts', () => ({
     async request(
       type: string,
       params: Omit<Request, 'type'>,
+      options?: { onLateResult?: () => void },
     ): Promise<WatcherStartResult | WatcherManifestIdentity | undefined> {
       this.requests.push({ type, ...params })
       switch (type) {
@@ -85,6 +89,10 @@ vi.mock('../../src/internal/services/client.ts', () => ({
           this.emit({ type: 'ready', ...manifest })
           return { manifestFile: manifest.manifestFile, configSignalFiles: [] }
         case 'ensure-worker-output':
+          if (state.lateResults) {
+            state.lateResults.push(() => options?.onLateResult?.())
+            throw new Error('request timed out')
+          }
           if (!state.outputBuilds) throw new Error('source has build errors')
           return manifest
       }
@@ -173,6 +181,7 @@ afterEach(() => {
   state.controllers.length = 0
   state.signals.length = 0
   state.outputBuilds = true
+  state.lateResults = undefined
   state.startFails = false
   state.config = 'v1'
   state.onWatcherStart = undefined
@@ -318,6 +327,57 @@ describe('DevSession', () => {
     })
     await expectOpen(session)
   })
+})
+
+describe('DevSession output refreshes that outlive their request', () => {
+  it('runs the deferred restart once the output lands', async () => {
+    const { session, probe } = await startSession()
+    const [controller] = state.controllers
+    const late = await deferReload(probe)
+    expect(controller!.reloadRuntime).not.toHaveBeenCalled()
+
+    late()
+
+    await vi.waitFor(() =>
+      expect(controller!.reloadRuntime).toHaveBeenCalledOnce(),
+    )
+    await expectOpen(session)
+    expect(controller!.reloadRuntime).toHaveBeenCalledOnce()
+  })
+
+  it('leaves out a restart that a newer build already ran', async () => {
+    const { session, probe } = await startSession()
+    const [controller] = state.controllers
+    const late = await deferReload(probe)
+
+    state.watchers[0]!.emit(workerPatch())
+    await vi.waitFor(() =>
+      expect(controller!.reloadRuntime).toHaveBeenCalledOnce(),
+    )
+    late()
+
+    await expectOpen(session)
+    expect(controller!.reloadRuntime).toHaveBeenCalledOnce()
+  })
+
+  // Rejects a patch and times out the refresh its restart asks for. Returns
+  // what delivers the refresh's result.
+  async function deferReload(probe: { emit: ReturnType<typeof vi.fn> }) {
+    const late: (() => void)[] = (state.lateResults = [])
+    state.controllers[0]!.applyPatch.mockResolvedValueOnce({
+      outcome: 'rejected',
+      reason: 'no patch boundary',
+    })
+    state.watchers[0]!.emit(workerPatch())
+    await vi.waitFor(() =>
+      expect(probe.emit).toHaveBeenCalledWith('runtime:restart-deferred', {
+        runtimeName: 'api',
+      }),
+    )
+    state.lateResults = undefined
+    expect(late).toHaveLength(1)
+    return late[0]!
+  }
 })
 
 describe('DevSession config edits', () => {
