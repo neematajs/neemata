@@ -459,7 +459,10 @@ export class RuntimeSupervisor {
         Effect.catchCause((cause) =>
           Effect.sync(() => {
             if (Cause.hasInterruptsOnly(cause)) return
-            this.giveUp(Cause.squash(cause) as Error)
+            this.giveUp(
+              Cause.squash(cause) as Error,
+              'Neem runtime recovery failed',
+            )
           }),
         ),
       ),
@@ -468,8 +471,8 @@ export class RuntimeSupervisor {
     fiber.addObserver(() => this.recoveries.delete(fiber))
   }
 
-  private giveUp(error: Error): void {
-    this.logger.error({ err: error }, 'Neem runtime recovery failed')
+  private giveUp(error: Error, message: string): void {
+    this.logger.error({ err: error }, message)
     this.setState('failed', error)
     this.options.onFailure(error)
   }
@@ -560,11 +563,29 @@ export class RuntimeSupervisor {
         }
         slot.replacing = false
         slot.budget.markReady()
+        yield* this.syncRoutes(this.freshDeadline(), 'update').pipe(
+          Effect.flatMap((error) => this.warnRoutes(error)),
+        )
         this.options.onStateChange()
+        // Hooks learn a runtime's upstreams from its start or reload, and the
+        // new worker may serve others.
+        yield* this.hook('runtime:reload', this.getUpstreams()).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() =>
+              this.logger.warn(
+                { err: error },
+                'Neem runtime reload hook failed after a worker replacement',
+              ),
+            ),
+          ),
+        )
         return
       }
       yield* this.failHook(lastError)
-      this.giveUp(lastError)
+      this.giveUp(
+        lastError,
+        `Neem worker ${slot.plan.name} has no recovery attempts left`,
+      )
     })
   }
 
@@ -595,7 +616,7 @@ export class RuntimeSupervisor {
         }
         lastError = Cause.squash(started.cause) as Error
       }
-      this.giveUp(lastError)
+      this.giveUp(lastError, 'Neem runtime has no recovery attempts left')
     })
   }
 
@@ -769,7 +790,12 @@ export class RuntimeSupervisor {
   }
 
   private hook(
-    name: 'runtime:start' | 'runtime:ready' | 'runtime:stop' | 'runtime:fail',
+    name:
+      | 'runtime:start'
+      | 'runtime:ready'
+      | 'runtime:reload'
+      | 'runtime:stop'
+      | 'runtime:fail',
     upstreams?: readonly NeemRuntimeUpstream[],
     error?: Error,
   ): Effect.Effect<void, Error> {
