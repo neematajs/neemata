@@ -19,8 +19,9 @@ use this skill when implementing those helpers or a custom runtime.
 
 - Declarations reference entry specifiers; planner, host, and worker modules
   default-export values made by the corresponding `defineRuntime*` helper.
-- Planner and host execute in one host-runner thread per runtime. Each planned
-  worker executes in its own thread. Keep resource creation in its owner.
+- Planner and host execute in one host-runner thread per runtime. Without a
+  host, that thread ends once it planned. Each planned worker executes in its
+  own thread. Keep resource creation in its owner.
 - Workers must become ready before the host factory runs. Do not make worker
   startup wait for a message from that host.
 - Worker `start()` returns optional proxy upstreams, not cleanup callbacks.

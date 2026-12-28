@@ -92,7 +92,7 @@ describe('createBuildGraph', () => {
       pluginRolldown,
       runtimeRolldown,
     ])
-    expect(api?.host.artifact.entry).toBe('/workspace/app/api/api.host.ts')
+    expect(api?.host?.artifact.entry).toBe('/workspace/app/api/api.host.ts')
     expect(api?.planner.artifact.entry).toBe(
       '/workspace/app/api/neem.planner.ts',
     )
@@ -101,7 +101,7 @@ describe('createBuildGraph', () => {
       (runtime) => runtime.name === 'scheduler',
     )
     expect(scheduler?.worker).toBeUndefined()
-    expect(scheduler?.host.artifact.entry).toBe(
+    expect(scheduler?.host?.artifact.entry).toBe(
       '/workspace/app/scheduler/scheduler.host.ts',
     )
     expect(scheduler?.planner.artifact.entry).toBe(
@@ -302,8 +302,14 @@ describe('createBuildGraph', () => {
       }),
     })
 
-    const dirs = graph.runtimes.map((runtime) => runtime.host.outDir)
-    expect(dirs[0]).toBe(`${outDir}/runtime/api/host`)
+    // Without a declared host there is no host artifact to build.
+    expect(graph.runtimes.map((runtime) => runtime.host)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ])
+    const dirs = graph.runtimes.map((runtime) => runtime.planner.outDir)
+    expect(dirs[0]).toBe(`${outDir}/runtime/api/planner`)
     expect(new Set(dirs).size).toBe(3)
     for (const runtime of graph.runtimes) {
       expect(runtime.worker?.outDir.startsWith(`${outDir}/runtime/`)).toBe(true)
@@ -378,7 +384,7 @@ describe('createBuildGraph', () => {
     expect(graph.runtimes[0].worker?.artifact.entry).toBe(
       resolve(pkg, 'worker.js'),
     )
-    expect(graph.runtimes[0].host.artifact.entry).toBe(resolve(pkg, 'host.js'))
+    expect(graph.runtimes[0].host?.artifact.entry).toBe(resolve(pkg, 'host.js'))
   })
 })
 

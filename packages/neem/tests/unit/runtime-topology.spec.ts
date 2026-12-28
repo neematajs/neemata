@@ -44,11 +44,13 @@ describe('runtime thread topology', () => {
     ).toEqual([
       {
         name: 'api:read:0',
+        group: 'read',
         artifact: artifact('worker', 'api', '/out/api-worker.js'),
         data: { pool: 'read' },
       },
       {
         name: 'api:write:0',
+        group: 'write',
         artifact: artifact('worker', 'api', '/out/api-worker.js'),
         data: { pool: 'write' },
       },

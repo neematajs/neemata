@@ -55,7 +55,8 @@ export type RuntimeBuildNode = {
   name: string
   declaration: NeemResolvedRuntimeDeclaration
   worker?: BuildTarget
-  host: BuildTarget
+  /** Only a runtime that declares a host has one. */
+  host?: BuildTarget
   planner: BuildTarget
 }
 
@@ -131,7 +132,8 @@ export function createBuildGraph(options: {
   if (logger) targets.push(logger)
   for (const { worker, host, planner } of runtimes) {
     if (worker) targets.push(worker)
-    targets.push(host, planner)
+    if (host) targets.push(host)
+    targets.push(planner)
   }
   for (const { entry } of plugins) {
     if (entry) targets.push(entry)
@@ -348,12 +350,11 @@ function createRuntimeNode(options: {
         workerRolldown,
       )
     : undefined
-  const hostEntry =
-    resolveBuildEntry(
-      options.runtime.file,
-      declaration.host?.entry,
-      hostRolldown,
-    ) ?? resolveInternalEntry('../host/default-host')
+  const hostEntry = resolveBuildEntry(
+    options.runtime.file,
+    declaration.host?.entry,
+    hostRolldown,
+  )
   const plannerEntry = resolveRequiredBuildEntry(
     options.runtime.file,
     options.runtime.planner,
@@ -383,19 +384,21 @@ function createRuntimeNode(options: {
           outDir: resolve(runtimeDir, 'worker'),
         }
       : undefined,
-    host: {
-      key: `runtime:${options.name}:host`,
-      kind: 'runtime-host',
-      artifact: {
-        id: 'host',
-        kind: 'module',
-        entry: hostEntry,
-        rolldown: hostRolldown,
-        chunks: declaration.host?.build?.chunks,
-      },
-      owner: { type: 'runtime', name: options.name },
-      outDir: resolve(runtimeDir, 'host'),
-    },
+    host: hostEntry
+      ? {
+          key: `runtime:${options.name}:host`,
+          kind: 'runtime-host',
+          artifact: {
+            id: 'host',
+            kind: 'module',
+            entry: hostEntry,
+            rolldown: hostRolldown,
+            chunks: declaration.host?.build?.chunks,
+          },
+          owner: { type: 'runtime', name: options.name },
+          outDir: resolve(runtimeDir, 'host'),
+        }
+      : undefined,
     planner: {
       key: `runtime:${options.name}:planner`,
       kind: 'runtime-planner',

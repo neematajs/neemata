@@ -59,7 +59,9 @@ overrides below.
 - Every declaration needs a planner: explicit `planner`, a package default,
   or sibling `neem.planner.ts`, `.mts`, `.js`, `.mjs`, in that order.
 - Supply `worker: { entry }` or `host: { entry }` (both are allowed). Without a
-  custom host, Neem uses its default host. Worker entries are explicit; there
+  custom host, the thread that ran the planner ends once it planned, and
+  production replaces a crashed worker on its own (see
+  [recovery](cli.md#start-failure-and-shutdown)). Worker entries are explicit; there
   is no conventional worker-file lookup.
 - Entry values are strings or `file:` URL objects. Relative entries resolve
   from the declaration file; package specifiers use package resolution. Other
@@ -154,8 +156,9 @@ The server answers the health paths itself (defaults `/health` and `/ready`,
 set with `server.health.paths`), before routing, so they never reach a runtime:
 
 - `/health` returns 503 once the server failed or began stopping, otherwise 200.
-- `/ready` returns 200 only when the server is running, every runtime pool is
-  ready, and proxy routing has converged; otherwise 503. Use readiness during
+- `/ready` returns 200 only when the server is running, every runtime is ready,
+  and proxy routing has converged; otherwise 503. A runtime stays ready while
+  a crashed worker is replaced as long as its planner group has another one. Use readiness during
   startup, reload, recovery, and while `neem dev` patches a worker.
 - Bodies are only `{ ok, healthy, ready }`, where `ok` is the probed flag. The
   detailed health report stays in-process: plugins read it with `getHealth()`.

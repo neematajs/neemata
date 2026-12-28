@@ -13,7 +13,7 @@ can instead be a factory returning one.
 `defineWorkflowsPlanner` and the plan types (`WorkflowsPlan`,
 `CoordinatorPlan`, `PoolPlan`, `WorkerData`). The worker helper is a
 separate entry, `@nmtjs/workflows/neem/worker`, so that a planner loads no
-Effect runtime. There is no host entry: the runtime uses Neem's default host.
+Effect runtime. There is no host entry.
 
 `createWorkflowsRuntime` is `createRuntime({})`: a declaration function that
 takes the declaration directly, with no package defaults:

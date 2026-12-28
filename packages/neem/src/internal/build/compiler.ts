@@ -66,7 +66,7 @@ export type CompiledRuntime = {
   name: string
   node: RuntimeBuildNode
   worker?: CompiledTarget
-  host: CompiledTarget
+  host?: CompiledTarget
   planner: CompiledTarget
 }
 
@@ -739,12 +739,12 @@ export function createCompiledGraph(
   const byKey = new Map(targets.map((target) => [target.target.key, target]))
   const runtimes = graph.runtimes.map((runtime) => {
     const worker = runtime.worker ? byKey.get(runtime.worker.key) : undefined
-    const host = byKey.get(runtime.host.key)
+    const host = runtime.host ? byKey.get(runtime.host.key) : undefined
     const planner = byKey.get(runtime.planner.key)
     if (runtime.worker && !worker) {
       throw new Error(`Compiled runtime [${runtime.name}] worker is missing`)
     }
-    if (!host) {
+    if (runtime.host && !host) {
       throw new Error(`Compiled runtime [${runtime.name}] host is missing`)
     }
     if (!planner) {

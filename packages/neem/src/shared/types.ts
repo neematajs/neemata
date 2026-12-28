@@ -486,6 +486,12 @@ export type NeemLifecycleConfig = {
    * a stop or fail hook that runs out is reported and the lifecycle goes on.
    */
   hookTimeout?: number
+  /**
+   * Opt-in: how long a production worker's event loop may stay blocked before
+   * Neem terminates the thread and recovers from it like from a crash. Set it
+   * well above the longest synchronous work the workers do.
+   */
+  livenessTimeout?: number
   recovery?: NeemRecoveryConfig
 }
 

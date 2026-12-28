@@ -195,7 +195,9 @@ for repeatable development, production runtime, and build measurements.
 The host serializes mutations with `Semaphore`; shutdown interrupts the active
 operation and closes its resources. Each start of a runtime owns a run scope, which
 owns its planner/host runner and parallel worker scopes. A run's failure
-`Deferred` cannot restart a newer run. Application replacement is serialized
+`Deferred` cannot restart a newer run. Without a custom host, the runner stops
+after planning, and a production worker that fails is replaced inside the run,
+each with a recovery budget of its own. Application replacement is serialized
 inside each worker, and a cancelled queued patch cannot release another patch's permit.
 
 Effect `RpcClient` / `RpcServer`, schemas, `Transferable`, and
