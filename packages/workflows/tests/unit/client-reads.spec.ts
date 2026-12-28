@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from '@effect/vitest'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as Schema from 'effect/Schema'
 import * as Stream from 'effect/Stream'
 import * as TestClock from 'effect/testing/TestClock'
@@ -666,6 +667,49 @@ describe('watch', () => {
         result: undefined,
       })),
     ).pipe(Effect.andThen(idle))
+
+  it.effect(
+    'wait reports the failure it saw even if a retry reopens the run',
+    () => {
+      const { served, provide, store } = setup(programs)
+      const job = Task.make('job', {
+        pool: 'test',
+        input: Schema.Number,
+        output: Schema.Number,
+      })
+      return provide(
+        Effect.gen(function* () {
+          const { run } = yield* start({ kind: 'task', name: 'job', input: 1 })
+          // Retry immediately after the waiting client reads the failed run.
+          const racing = Store.of({
+            ...store,
+            transact: (scope, plan) =>
+              Effect.tap(store.transact(scope, plan), () =>
+                Effect.gen(function* () {
+                  if (!scope.heads?.includes(run.id)) return
+                  if ((yield* load(run.id)).run.status !== 'failed') return
+                  yield* Client.retry(run.id).pipe(Effect.orDie)
+                }).pipe(Effect.provideService(Store, store)),
+              ),
+          })
+          const waiting = yield* Effect.forkScoped(
+            Client.wait(job, run.id).pipe(
+              Effect.provideService(Store, racing),
+              Effect.flip,
+            ),
+          )
+          yield* idle
+          yield* work(served, failed('broke'))
+          expect(yield* Fiber.join(waiting)).toMatchObject({
+            _tag: 'RunFailed',
+            runId: run.id,
+            error: { message: 'broke' },
+          })
+          expect((yield* load(run.id)).run.status).toBe('queued')
+        }),
+      )
+    },
+  )
 
   it.effect('gives every status of a run, and ends with the last', () => {
     const { served, provide } = setup(programs)

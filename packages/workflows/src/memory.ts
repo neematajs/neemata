@@ -42,6 +42,7 @@ import {
   foundRuns,
   linking,
   malformed,
+  matches,
   opened,
   resultsKey,
   Store,
@@ -238,47 +239,6 @@ const SCHEDULES = 'schedules'
 
 const ended = (status: string) =>
   (STATUSES.terminal as readonly string[]).includes(status)
-
-/** JSON containment, as PostgreSQL's `@>`. */
-function contains(value: unknown, part: unknown): boolean {
-  if (Array.isArray(part)) {
-    return (
-      Array.isArray(value) &&
-      part.every((item) => value.some((held) => contains(held, item)))
-    )
-  }
-  if (part !== null && typeof part === 'object') {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      return false
-    }
-    const fields = value as Record<string, unknown>
-    return Object.entries(part).every(
-      ([key, item]) =>
-        Object.hasOwn(fields, key) && contains(fields[key], item),
-    )
-  }
-  return value === part
-}
-
-function matches(run: StoredRun, filter: RunFilter) {
-  const { revision, parentRunId, tags, input } = filter
-  return (
-    (filter.kind === undefined || run.kind === filter.kind) &&
-    (filter.name === undefined || run.name === filter.name) &&
-    (revision === undefined || run.revision === (revision ?? undefined)) &&
-    (filter.status === undefined || filter.status.includes(run.status)) &&
-    (filter.activeBefore === undefined ||
-      run.activeSince < filter.activeBefore) &&
-    (filter.createdBefore === undefined ||
-      run.createdAt < filter.createdBefore) &&
-    (parentRunId === undefined ||
-      run.parentRunId === (parentRunId ?? undefined)) &&
-    (filter.rootRunId === undefined || run.rootRunId === filter.rootRunId) &&
-    (tags === undefined ||
-      Object.entries(tags).every(([key, value]) => run.tags[key] === value)) &&
-    (input === undefined || contains(run.input, input))
-  )
-}
 
 type Paging = { readonly limit: number; readonly after?: string }
 

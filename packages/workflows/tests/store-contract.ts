@@ -3118,7 +3118,7 @@ export function storeContract<R>(
       const other = yield* create(store, {
         name: 'contract.other',
         status: 'failed',
-        input: [1, 2],
+        input: [1, 2, null, [3]],
       })
       return { parent, child, other }
     })
@@ -3223,6 +3223,12 @@ export function storeContract<R>(
         expect(yield* selected({ input: { customer: { id: 7 } } })).toEqual([p])
         expect(yield* selected({ input: { items: [2] } })).toEqual([p])
         expect(yield* selected({ input: [2, 1] })).toEqual([o])
+        expect(yield* selected({ input: 2 })).toEqual([o])
+        expect(yield* selected({ input: null })).toEqual([o])
+        expect(yield* selected({ input: 3 })).toEqual([])
+        expect(yield* selected({ input: [3] })).toEqual([])
+        expect(yield* selected({ input: [[3]] })).toEqual([o])
+        expect(yield* selected({ input: { items: 2 } })).toEqual([])
         expect(yield* selected({ input: { customer: { id: 8 } } })).toEqual([])
 
         expect(

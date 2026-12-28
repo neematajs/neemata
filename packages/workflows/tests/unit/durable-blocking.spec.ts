@@ -284,7 +284,7 @@ describe('blocking durable runs', () => {
         )
         expect(stale._tag).toBe('StaleRunVersion')
         const unknown = yield* Effect.flip(
-          Client.resume(run.id, { blockers: ['c'] }),
+          Client.resume(run.id, { blockers: ['a', 'c'] }),
         )
         expect(unknown).toMatchObject({
           _tag: 'BlockerNotResumable',
@@ -293,8 +293,16 @@ describe('blocking durable runs', () => {
 
         // One of the two: the run stays blocked on the other.
         state.healthy = true
-        const partly = yield* Client.resume(run.id, { blockers: ['a'] })
+        const partly = yield* Client.resume(run.id, { blockers: ['a', 'a'] })
         expect(partly.status).toBe('blocked')
+        const child = (yield* records(run.id)).children.find(
+          ({ nodeName }) => nodeName === 'a',
+        )!
+        expect(
+          (yield* records(child.childRunId!)).attempts.map(
+            ({ status }) => status,
+          ),
+        ).toEqual(['failed', 'started'])
         yield* serve(served)
         expect((yield* records(run.id)).run.status).toBe('blocked')
         yield* Client.resume(run.id, { blockers: ['b'] })
