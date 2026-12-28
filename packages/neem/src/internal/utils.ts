@@ -40,6 +40,24 @@ export function throwCollected(
   )
 }
 
+/**
+ * Like `Promise.all`, but rejects only once every promise has settled, so
+ * nothing they do outlives the failure.
+ */
+export async function settleAll<T>(
+  promises: Iterable<Promise<T>>,
+  message: string,
+): Promise<T[]> {
+  const values: T[] = []
+  const errors: Error[] = []
+  for (const result of await Promise.allSettled(promises)) {
+    if (result.status === 'fulfilled') values.push(result.value)
+    else errors.push(normalizeError(result.reason))
+  }
+  throwCollected(errors, message)
+  return values
+}
+
 export type SerializedError = {
   message: string
   name?: string

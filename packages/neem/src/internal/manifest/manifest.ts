@@ -9,7 +9,9 @@ import type {
   NeemLoggerOptions,
   NeemServerConfig,
   NeemResolvedArtifact,
+  NeemRuntimeDeclaration,
   NeemRuntimeProxyConfig,
+  NeemWorkerResourceLimits,
 } from '../../shared/types.ts'
 import type { CompiledGraph } from '../build/compiler.ts'
 import type { BuildTargetKind } from '../build/graph.ts'
@@ -57,6 +59,7 @@ export type ManifestLogger =
 
 export type ManifestRuntimeConfig = {
   proxy?: NeemRuntimeProxyConfig
+  resourceLimits?: NeemWorkerResourceLimits
 }
 
 export type ManifestConfig = {
@@ -353,10 +356,16 @@ function createConfig(compiled: CompiledGraph): ManifestConfig {
   }
 }
 
-function createRuntimeConfig(declaration: {
-  proxy?: NeemRuntimeProxyConfig
-}): ManifestRuntimeConfig {
-  return declaration.proxy ? { proxy: copyRuntimeProxy(declaration.proxy) } : {}
+function createRuntimeConfig({
+  proxy,
+  worker,
+}: NeemRuntimeDeclaration): ManifestRuntimeConfig {
+  return {
+    ...(proxy ? { proxy: copyRuntimeProxy(proxy) } : {}),
+    ...(worker?.resourceLimits
+      ? { resourceLimits: { ...worker.resourceLimits } }
+      : {}),
+  }
 }
 
 function copyEnv(env: NeemEnv | undefined): NeemEnv | undefined {

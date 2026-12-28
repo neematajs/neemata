@@ -166,6 +166,32 @@ describe('Neem compiler', () => {
     }
   })
 
+  it('fails only once no other bundle still writes', async () => {
+    const root = await createTempDir('neem-compiler-')
+    const graph = createCompilerGraph(root)
+    const writing = createFuture<void>()
+    let written = 0
+    rolldownMock.build.mockImplementation(async ({ input }: BuildOptions) => {
+      if (input === graph.runtimes[0].planner.artifact.entry) {
+        throw new Error('planner is broken')
+      }
+      await writing.promise
+      written++
+      throw new Error('late')
+    })
+    const compiling = compileGraph(graph)
+    const settled = vi.fn()
+    compiling.then(settled, settled)
+
+    await vi.waitUntil(() => rolldownMock.build.mock.calls.length === 4)
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(settled).not.toHaveBeenCalled()
+
+    writing.resolve()
+    await expect(compiling).rejects.toThrow('planner is broken')
+    expect(written).toBe(3)
+  })
+
   it('compiles infra targets with one multi-entry rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
     const graph = createCompilerGraph(root)

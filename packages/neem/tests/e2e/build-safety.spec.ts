@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -37,6 +37,45 @@ describe('Neem build output safety', () => {
     await expect(readFile(previousStart, 'utf8')).resolves.toBe(
       'previous deploy output\n',
     )
+  }, 60_000)
+
+  it('keeps the previous build when compiling the next one fails, also after a killed build', async () => {
+    const fixture = await createNeemFixture({ config: 'selection' })
+    const plannerFile = resolve(
+      fixture.fixtureDir,
+      'cases/selection/jobs.planner.ts',
+    )
+    const build = async () => {
+      const args = ['--config', fixture.configFile, '--outDir', fixture.outDir]
+      return (await spawnNeem(['build', ...args]).waitForExit()).code
+    }
+    const output = async () =>
+      (await readdir(fixture.outDir, { recursive: true })).toSorted()
+
+    expect(await build()).toBe(0)
+    const previous = await output()
+    const planner = await readFile(plannerFile, 'utf8')
+    await writeFile(plannerFile, 'const broken = {{{')
+
+    expect(await build()).not.toBe(0)
+    expect(await output()).toEqual(previous)
+
+    // What a build killed while it compiled leaves behind.
+    const entries = await readdir(fixture.outDir)
+    const aside = resolve(fixture.outDir, '.neem-previous')
+    await mkdir(aside)
+    for (const entry of entries) {
+      await rename(resolve(fixture.outDir, entry), resolve(aside, entry))
+    }
+    await writeFile(resolve(aside, 'complete'), '')
+    await writeFile(resolve(fixture.outDir, 'start.js'), 'partial')
+
+    expect(await build()).not.toBe(0)
+    expect(await output()).toEqual(previous)
+
+    await writeFile(plannerFile, planner)
+    expect(await build()).toBe(0)
+    expect(await output()).toEqual(previous)
   }, 60_000)
 
   it('writes selected runtime names into both manifest runtime maps', async () => {

@@ -88,6 +88,10 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
             while (Date.now() < until);
             return
           }
+          if (event.data?.leak === data.id) {
+            const leaked: number[][] = []
+            for (;;) leaked.push(Array.from({ length: 100_000 }, Math.random))
+          }
           if (
             event.data?.crash === data.id &&
             data.crashOnceFile &&
