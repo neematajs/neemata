@@ -116,7 +116,7 @@ thread.
   that holds for a handler of any of them, and keeps the layers of all.
 
 `cleanupTimeoutMs` sets the engine's per-handler cleanup deadline. It cannot
-extend Neem's hard 5,000 ms worker stop deadline. Keep the package deadline
+extend Neem's stop deadline (`lifecycle.stopTimeout`, default 15,000 ms). Keep the package deadline
 and the outer thread deadline distinct.
 
 ## Effect: a declaration function and supervised application

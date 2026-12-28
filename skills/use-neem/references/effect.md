@@ -78,7 +78,7 @@ and interruption, and is reported to Neem.
 start/stop calls are idempotent; a stopped instance cannot restart. Pure
 interruption during requested stop is normal; finalizer failures remain
 observable. Neem delivers stop during startup and suppresses late readiness,
-but its hard 5,000 ms thread deadline includes factory completion and all
+but its stop deadline (`lifecycle.stopTimeout`, default 15,000 ms) includes factory completion and all
 finalizers. Keep acquisition and cleanup bounded; interruption cannot cancel
 non-cooperative Promise work or guarantee completion of uninterruptible cleanup.
 

@@ -53,12 +53,10 @@ export async function watchConfigSignal({
 
     // Rolldown ends a failed build with `END` too, which reports it below.
     if (event.code === 'ERROR') {
-      // Settled before the await: `END` can arrive while the build closes.
-      if (initial) {
-        if (tolerateInitialError) ready.resolve()
-        else ready.reject(event.error)
-      }
       if ('result' in event) await event.result?.close?.()
+      if (!initial) return
+      if (tolerateInitialError) ready.resolve()
+      else ready.reject(event.error)
       return
     }
 

@@ -292,6 +292,21 @@ describe('RuntimeSupervisor', () => {
     },
   )
 
+  it('takes its recovery from the lifecycle config', async () => {
+    workers = listenToWorkers()
+    const marker = join(await createTempDir('neem-recovery-config-'), 'crash')
+    writeFileSync(marker, '')
+    const { supervisor, failures } = createSupervisor({
+      plan: [{ id: 'crashing', crashOnceFile: marker }],
+      recovery: { attempts: 0 },
+    })
+    await Effect.runPromise(supervisor.start())
+    workers.crash('crashing')
+
+    await vi.waitUntil(() => failures.length > 0, 10_000)
+    expect(supervisor.getState()).toBe('failed')
+  })
+
   it('withdraws surviving routes before it stops their threads', async () => {
     workers = listenToWorkers()
     const marker = join(await createTempDir('neem-withdraw-'), 'crash')

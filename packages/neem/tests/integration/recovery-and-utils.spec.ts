@@ -62,7 +62,13 @@ describe('runtime recovery policy', () => {
         factor: 0,
         maxDelayMs: Number.POSITIVE_INFINITY,
       }),
-    ).toMatchObject({ attempts: 0, delayMs: 0, factor: 1, maxDelayMs: 0 })
+    ).toEqual({
+      attempts: 0,
+      delayMs: 0,
+      factor: 1,
+      maxDelayMs: 0,
+      stableAfterMs: 0,
+    })
   })
 })
 

@@ -9,7 +9,10 @@ import type {
   Manifest,
   ManifestArtifact,
 } from '../../../../src/internal/manifest/manifest.ts'
-import type { NeemMode } from '../../../../src/shared/types.ts'
+import type {
+  NeemMode,
+  NeemRecoveryConfig,
+} from '../../../../src/shared/types.ts'
 import type { AppWorkerData } from '../fixtures/app.worker.ts'
 import { createHostHooks } from '../../../../src/internal/hooks.ts'
 import { Deadline } from '../../../../src/internal/lifetime.ts'
@@ -37,6 +40,8 @@ export function createSupervisor(options: {
   stopTimeout?: number
   recoveryAttempts?: number
   recoveryStableAfterMs?: number
+  // `lifecycle.recovery`, used instead of the host's own options above.
+  recovery?: NeemRecoveryConfig
   prepareRecovery?: () => Promise<void>
   onStateChange?: () => void
   // An Effect it returns stands in for the proxy reconciliation.
@@ -65,6 +70,7 @@ export function createSupervisor(options: {
       lifecycle: {
         stopTimeout: options.stopTimeout ?? 5_000,
         hookTimeout: options.hookTimeout,
+        recovery: options.recovery,
       },
       runtimes: { app: {} },
     },
@@ -94,11 +100,13 @@ export function createSupervisor(options: {
     context: { hooks: options.hooks ?? createHostHooks(), registry },
     snapshot,
     runtimeName: 'app',
-    recovery: {
-      attempts: options.recoveryAttempts ?? 0,
-      delayMs: 0,
-      stableAfterMs: options.recoveryStableAfterMs,
-    },
+    recovery: options.recovery
+      ? undefined
+      : {
+          attempts: options.recoveryAttempts ?? 0,
+          delayMs: 0,
+          stableAfterMs: options.recoveryStableAfterMs,
+        },
     prepareRecovery: options.prepareRecovery,
     onFailure: (error) => failures.push(error),
     onRecovered: () => recovered++,

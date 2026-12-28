@@ -161,12 +161,13 @@ Manifest settings/artifacts remain the source of truth, with the documented
   workers, and exits the command unsuccessfully. Server readiness is not
   published. Each worker has 30,000 ms to become ready during startup.
 - After readiness, a host/worker failure restarts the whole affected runtime,
-  including its sibling workers. CLI dev allows one recovery attempt.
+  including its sibling workers. CLI dev restarts it once,
+  at once, for every failure of a ready runtime.
   Production allows six, waiting 1 s, 2 s, 4 s and so on up to 30 s before
   each; a runtime gets its attempts back once it stayed ready for a minute.
-  Exhaustion is fatal: the whole server stops with an error. Production reads
-  `lifecycle.recovery` (`attempts`, `delay`, `maxDelay`, `stableAfter`, in ms)
-  from `neem.config.ts`; `attempts: 0` disables recovery.
+  Exhaustion is fatal: the whole server stops with an error. `lifecycle.recovery`
+  (`attempts`, `delay`, `maxDelay`, `stableAfter`, in ms) tunes production and
+  is baked in at build time; `attempts: 0` disables recovery.
   A failed worker's upstreams leave the proxy immediately, and the rest when
   the runtime is cleaned up for restart; until recovery re-attaches them the
   proxy answers that route with 503 and `Retry-After: 1`. Successful recovery

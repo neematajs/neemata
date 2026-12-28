@@ -468,8 +468,8 @@ export type NeemServerConfig = {
 }
 
 /**
- * Lifecycle deadlines in milliseconds. Values are baked into the manifest at
- * build time.
+ * Lifecycle deadlines, in milliseconds, and crash recovery. Values are baked
+ * into the manifest at build time.
  */
 export type NeemLifecycleConfig = {
   /**
@@ -492,7 +492,8 @@ export type NeemLifecycleConfig = {
 /**
  * How a production server restarts a runtime that failed after it was ready.
  * Once the attempts run out, the server stops and exits with an error. `neem
- * dev` ignores these and retries once, at once. Times are in milliseconds.
+ * dev` ignores these: every failure of a ready runtime gets one immediate
+ * restart. Times are in milliseconds.
  */
 export type NeemRecoveryConfig = {
   /** Restarts before the runtime counts as failed (default `6`); `0` disables recovery. */
