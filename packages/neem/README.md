@@ -306,6 +306,47 @@ cleans up resources already acquired. The `Host` methods return Effects.
 Conventional runtime and planner lookup recognizes `.ts`, `.mts`, `.js` and
 `.mjs` files.
 
+## Reducing worker memory in development
+
+Each runtime has its own incremental worker build. When several runtimes
+import large packages, each build can keep a copy of the dependency graph.
+Set `worker.build.dev.externalize` to `'installed'` on the runtimes where
+the JavaScript runtime can load those packages directly.
+
+```ts
+import { defineRuntime } from '@nmtjs/neem'
+
+export default defineRuntime({
+  name: 'api',
+  planner: './neem.planner.ts',
+  worker: {
+    entry: './neem.worker.ts',
+    build: { dev: { externalize: 'installed' } },
+  },
+})
+```
+
+In `neem dev`, Neem adds installed `.js`, `.mjs` and `.cjs` files to the
+worker's Rolldown `external` option once they are resolved, so the worker loads
+them from `node_modules` by path, in the version the importer resolves.
+Linked workspace sources outside `node_modules` stay bundled and editable.
+Explicit `rolldown.external` settings still apply.
+
+External packages run without Rolldown transforms or hot updates. Restart dev
+after changing them, and leave the option off for a runtime that transforms
+its dependencies. With `resolve.symlinks: false`, a linked workspace resolves
+inside `node_modules`, so its JavaScript files are external too.
+
+After an edit, Rolldown restores the original package name in the edited
+module's `import()` and `require()` calls, which then resolve from the generated
+worker instead of the module. If a linked workspace loads a package this way,
+the call can fail, or load the application's version of it. Use a static
+`import`, or give the application the same version.
+
+The default is `false`, which also overrides a runtime preset's opt-in.
+This setting leaves other roles, hosts, planners, `neem build` and
+`neem preview` unchanged.
+
 ## Runtime restart
 
 `neem dev` builds runtime workers with Rolldown DevEngine. An edit to a worker

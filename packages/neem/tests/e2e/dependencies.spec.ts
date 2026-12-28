@@ -130,6 +130,15 @@ const chunkWith = (built: Built, text: string) => {
 const ofEffect = (source: string) => /(?:^|\/)effect[@/]/.test(source)
 
 describe('dependencies of a built worker', () => {
+  it('still bundles installed dependencies with dev externalization enabled', async () => {
+    const built = await build({
+      worker: "build: { dev: { externalize: 'installed' } }",
+    })
+    const code = [...built.chunks.values()].join('\n')
+    expect(code).toContain('the-eager-dependency')
+    expect(code).toContain('the-lazy-dependency')
+  })
+
   it('loads one reached only through a dynamic import with that import', async () => {
     const built = await build()
     const loaded = loadedWith(built, built.entry)

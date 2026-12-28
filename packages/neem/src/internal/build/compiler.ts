@@ -800,6 +800,7 @@ function createRolldownOptions(
     },
     external: createExternalOption(
       target.bundleDependencies ? undefined : userOptions.external,
+      metadata.watch && target.artifact.dev?.externalize === 'installed',
     ),
     plugins: [
       createNativeAddonPlugin(),
@@ -924,11 +925,18 @@ function resolveCodeSplitting(
   }
 }
 
+/** JavaScript that Node or Bun can load from where it is installed. */
+const INSTALLED_JS = /[\\/]node_modules[\\/].*\.[cm]?js$/
+
 function createExternalOption(
   userExternal: rolldown.BuildOptions['external'],
+  externalizeInstalled = false,
 ): rolldown.BuildOptions['external'] {
   return (id, importer, isResolved) => {
     if (isBuiltin(id)) return true
+    // Match resolved paths only: they tell installed packages from linked
+    // workspaces, and the generated worker may not resolve a package by name.
+    if (externalizeInstalled && isResolved && INSTALLED_JS.test(id)) return true
     if (!userExternal) return false
     if (typeof userExternal === 'function') {
       return userExternal(id, importer, isResolved)

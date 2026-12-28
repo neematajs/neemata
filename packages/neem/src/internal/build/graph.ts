@@ -11,6 +11,7 @@ import type {
   NeemChunkingOptions,
   NeemResolvedConfig,
   NeemResolvedRuntimeDeclaration,
+  NeemRuntimeBuildConfig,
 } from '../../shared/types.ts'
 import {
   mergeRolldownOptions,
@@ -44,6 +45,7 @@ export type BuildTarget = {
     entry: NeemArtifactEntry
     rolldown?: RolldownOptions
     chunks?: NeemChunkingOptions
+    dev?: NeemRuntimeBuildConfig['dev']
     /** `build.sourcemapDependencies`; dependency code is unmapped when unset. */
     sourcemapDependencies?: NeemBuildConfig['sourcemapDependencies']
   }
@@ -378,6 +380,7 @@ function createRuntimeNode(options: {
             entry: workerEntry,
             rolldown: workerRolldown,
             chunks: declaration.worker?.build?.chunks,
+            dev: declaration.worker?.build?.dev,
           },
           owner: { type: 'runtime', name: options.name },
           outDir: resolve(runtimeDir, 'worker'),
