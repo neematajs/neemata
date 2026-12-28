@@ -555,10 +555,11 @@ describe('RuntimeSupervisor', () => {
       })
       hooks.hook('worker:fail', () => void called.push('fail'))
       hooks.hook('worker:stop', () => void called.push('stop'))
-      const { supervisor } = createSupervisor({
+      const { supervisor, failures } = createSupervisor({
         host: false,
         plan: [{ id: 'crashing', crashOnceFile: marker }],
         recoveryAttempts: 1,
+        recoveryStableAfterMs: 60_000,
         hooks,
       })
       await Effect.runPromise(supervisor.start())
@@ -566,6 +567,14 @@ describe('RuntimeSupervisor', () => {
 
       await vi.waitUntil(() => count('crashing:start') === 2, 10_000)
       expect(called).toEqual(['slow fail', 'fail', 'stop'])
+
+      // The last failure brings the server down, which would cut them off too.
+      await vi.waitUntil(() => supervisor.getHealth().ready, 10_000)
+      called.length = 0
+      writeFileSync(marker, '')
+      workers.crash('crashing')
+      await vi.waitUntil(() => failures.length > 0, 10_000)
+      expect(called).toEqual(['slow fail', 'fail'])
     })
 
     it('is not ready while a group has no worker left', async () => {
