@@ -1,6 +1,7 @@
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 
 import type { Boundary } from './dsl/codec.ts'
@@ -978,7 +979,23 @@ export type WatchEvent =
 export const watch = (
   runId: string,
   options: WatchOptions = {},
-): Stream.Stream<WatchEvent, StorageError, Store> => {
+): Stream.Stream<WatchEvent, StorageError, Store> =>
+  Stream.map(observe(runId, options), (run): WatchEvent =>
+    run === undefined
+      ? { kind: 'change' }
+      : {
+          kind: 'run',
+          status: run.status,
+          ...(run.error === undefined ? {} : { error: run.error }),
+        },
+  )
+
+/** Keep the run that changed status. A hint alone carries no run. */
+function observe(
+  runId: string,
+  options: WatchOptions,
+  initial?: StoredRun,
+): Stream.Stream<StoredRun | undefined, StorageError, Store> {
   const { wake = false, debounceMs = 0, pollIntervalMs = 1_000 } = options
   // Reading without a pause would be a loop that never rests.
   if (!(pollIntervalMs > 0)) {
@@ -988,8 +1005,9 @@ export const watch = (
   return Stream.unwrap(
     Effect.gen(function* () {
       const store = yield* Store
-      const found = yield* head(runId)
+      const found = initial ?? (yield* head(runId))
       if (!found) return Stream.empty
+      if (isTerminal(found.status)) return Stream.succeed(found)
 
       // Subscribed before the first status is read, so nothing committed
       // after that read goes unnoticed until the next poll.
@@ -1005,9 +1023,10 @@ export const watch = (
       let ended = false
       let lastChangeAt = -Infinity
 
-      /** Waits for a reason to read again; true when it was a hint. */
+      /** Return any change seen during the debounce window immediately. */
       const waited = Effect.gen(function* () {
-        if (!(yield* hintWithin(pollIntervalMs))) return false
+        if (!(yield* hintWithin(pollIntervalMs)))
+          return { run: yield* read, woken: false }
         // Inside the window hints are collected, and the run is read as
         // often as outside it, at every hint and every poll interval: a new
         // status ends the wait at once, whether or not a hint told of it.
@@ -1015,31 +1034,28 @@ export const watch = (
           const remaining =
             lastChangeAt + debounceMs - (yield* Clock.currentTimeMillis)
           if (remaining <= 0) break
-          if ((yield* read)?.status !== status) break
+          const run = yield* read
+          if (run?.status !== status) return { run, woken: true }
           yield* hintWithin(Math.min(remaining, pollIntervalMs))
         }
         lastChangeAt = yield* Clock.currentTimeMillis
-        return true
+        return { run: yield* read, woken: true }
       })
 
       const pull = Effect.gen(function* () {
         for (;;) {
           if (ended) return yield* Cause.done()
-          const woken = status === undefined ? false : yield* waited
-          const run = yield* read
+          const { run, woken } =
+            status === undefined
+              ? { run: yield* read, woken: false }
+              : yield* waited
           if (!run) return yield* Cause.done()
           if (run.status !== status) {
             status = run.status
             ended = isTerminal(status)
-            const { error } = run
-            const event: WatchEvent = {
-              kind: 'run',
-              status,
-              ...(error === undefined ? {} : { error }),
-            }
-            return [event] as const
+            return [run] as const
           }
-          if (wake && woken) return [{ kind: 'change' } as WatchEvent] as const
+          if (wake && woken) return [undefined] as const
         }
       })
       return Stream.fromPull(Effect.succeed(pull))
@@ -1078,8 +1094,13 @@ export const read = <D extends Declaration>(
   })
 
 /** The run once it has ended, as it is stored; `undefined` once it is gone. */
-const ended = (runId: string, options: WatchOptions) =>
-  Effect.andThen(Stream.runDrain(watch(runId, options)), head(runId))
+const ended = (runId: string, options: WatchOptions, initial?: StoredRun) =>
+  observe(runId, options, initial).pipe(
+    // A retry can reopen the run immediately after this observation.
+    Stream.filter((run) => run !== undefined && isTerminal(run.status)),
+    Stream.runHead,
+    Effect.map(Option.getOrUndefined),
+  )
 
 /** A run that ended, as the outcome of waiting for it. */
 function outcome<A>(
@@ -1140,7 +1161,7 @@ export const wait = <D extends Declaration>(
     if (!isRunOf(contract, found)) {
       return yield* Effect.fail(wrongRun(contract, found))
     }
-    const run = yield* ended(runId, options)
+    const run = yield* ended(runId, options, found)
     return yield* outcome(
       run,
       runId,

@@ -689,6 +689,56 @@ export type ReleaseOptions = {
   readonly delayMs?: number
 }
 
+/** JSON containment, as PostgreSQL's `@>`. */
+function contains(value: unknown, part: unknown, top = true): boolean {
+  if (Array.isArray(part)) {
+    return (
+      Array.isArray(value) &&
+      part.every((item) => value.some((held) => contains(held, item, false)))
+    )
+  }
+  if (part !== null && typeof part === 'object') {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return false
+    }
+    const fields = value as Record<string, unknown>
+    return Object.entries(part).every(
+      ([key, item]) =>
+        Object.hasOwn(fields, key) && contains(fields[key], item, false),
+    )
+  }
+  // Only a top-level array contains a bare scalar among its elements.
+  if (top && Array.isArray(value)) return value.includes(part)
+  return value === part
+}
+
+/**
+ * Whether a filter selects a run. An index only narrows what is read: every
+ * run it gives is judged here, by the whole filter.
+ */
+export function matches(
+  run: RunSummary & { readonly input?: unknown },
+  filter: RunFilter,
+) {
+  const { revision, parentRunId, tags, input } = filter
+  return (
+    (filter.kind === undefined || run.kind === filter.kind) &&
+    (filter.name === undefined || run.name === filter.name) &&
+    (revision === undefined || run.revision === (revision ?? undefined)) &&
+    (filter.status === undefined || filter.status.includes(run.status)) &&
+    (filter.activeBefore === undefined ||
+      run.activeSince < filter.activeBefore) &&
+    (filter.createdBefore === undefined ||
+      run.createdAt < filter.createdBefore) &&
+    (parentRunId === undefined ||
+      run.parentRunId === (parentRunId ?? undefined)) &&
+    (filter.rootRunId === undefined || run.rootRunId === filter.rootRunId) &&
+    (tags === undefined ||
+      Object.entries(tags).every(([key, value]) => run.tags[key] === value)) &&
+    (input === undefined || contains(run.input, input))
+  )
+}
+
 export type RunFilter = {
   readonly kind?: RunKind
   readonly name?: string
@@ -708,7 +758,7 @@ export type RunFilter = {
   /**
    * JSON containment, as PostgreSQL's `@>`: an object contains its subset of
    * fields, an array contains its subset of items in any order, a scalar its
-   * equal.
+   * equal. A top-level array also contains a bare scalar among its items.
    */
   readonly input?: unknown
 }
