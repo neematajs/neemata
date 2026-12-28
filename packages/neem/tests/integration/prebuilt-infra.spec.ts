@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -109,6 +109,25 @@ describe('prebuilt runtime infrastructure', () => {
     expect(
       await readFile(resolve(hiddenOut, 'runtime/worker-entry.js'), 'utf8'),
     ).not.toContain('sourceMappingURL')
+  })
+
+  it('reports every file it could not copy', async () => {
+    const root = await createTempDir('neem-prebuilt-missing-')
+    const prebuiltDir = resolve(root, 'prebuilt')
+    const deps = { effect: '4.1.4' }
+    await writeFakePrebuiltInfra(prebuiltDir, deps)
+    const missing = ['start.js', 'worker-entry.js']
+    for (const file of missing) await rm(resolve(prebuiltDir, file))
+
+    // Failing on the first would leave the others writing to the output.
+    const copying = tryMaterializePrebuiltInfra(
+      createInfraTargets(resolve(root, 'out')),
+      { prebuiltDir, dependencyVersions: deps, allowSourceEntries: true },
+    )
+    const error = await copying.catch((error: Error) => error)
+    for (const file of missing) {
+      expect(error).toMatchObject({ message: expect.stringContaining(file) })
+    }
   })
 
   it('falls back to Rolldown on incompatible options, dependency skew, invalid meta, or opt-out', async () => {
