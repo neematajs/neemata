@@ -71,6 +71,7 @@ export type {
   NeemStartedRuntimeThreadHealth,
   NeemWorkerPoolHealth,
   NeemWorkerPoolState,
+  NeemWorkerResourceLimits,
   NeemWorkerState,
   RolldownOptions,
   RolldownPlugin,

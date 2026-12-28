@@ -1,8 +1,8 @@
 import { resolve } from 'node:path'
 import { threadId } from 'node:worker_threads'
 
-import type { Level, Logger, StreamEntry } from 'pino'
-import { levels, multistream, pino, stdTimeFunctions } from 'pino'
+import type { DestinationStream, Level, Logger } from 'pino'
+import { destination, levels, multistream, pino, stdTimeFunctions } from 'pino'
 import { build as pretty } from 'pino-pretty'
 import { errWithCause } from 'pino-std-serializers'
 
@@ -145,7 +145,17 @@ export function createDefaultLogger(
   }
   const destinations = input.destinations?.length
     ? input.destinations
-    : [createConsoleDestination(pinoOptions.level as Level)]
+    : [
+        {
+          level: pinoOptions.level as Level,
+          // Lines for a log collector in production, for a person otherwise.
+          // Both write synchronously, so a crash loses none.
+          stream:
+            mode === 'production'
+              ? destination({ sync: true })
+              : createPrettyStream(),
+        },
+      ]
   const stream = multistream(destinations)
 
   return pino(
@@ -162,7 +172,8 @@ export function createDefaultLogger(
         ...pinoOptions.serializers,
         err: errWithCause,
       },
-      base: { $label: 'neem', $threadId: threadId },
+      // Without a label: a child's would repeat the key in the JSON line.
+      base: { $threadId: threadId },
     },
     stream,
   )
@@ -200,29 +211,26 @@ function foreground(value: string, color: number): string {
   return `\x1b[38;5;${color}m${value}\x1b[0m`
 }
 
-function createConsoleDestination(level: Level): StreamEntry<Level> {
-  return {
-    level,
-    stream: pretty({
-      colorize: true,
-      ignore: 'hostname,$label,$threadId',
-      errorLikeObjectKeys: ['err', 'error', 'cause'],
-      messageFormat(log, messageKey) {
-        const group = foreground(`[${String(log.$label)}]`, 11)
-        const message = foreground(
-          String(log[messageKey]),
-          messageColors[Number(log.level)],
-        )
-        const thread = foreground(`(T-${String(log.$threadId)})`, 89)
-        return `\x1b[0m${thread} ${group} ${message}`
+function createPrettyStream(): DestinationStream {
+  return pretty({
+    colorize: true,
+    ignore: 'hostname,$label,$threadId',
+    errorLikeObjectKeys: ['err', 'error', 'cause'],
+    messageFormat(log, messageKey) {
+      const group = foreground(`[${String(log.$label ?? 'neem')}]`, 11)
+      const message = foreground(
+        String(log[messageKey]),
+        messageColors[Number(log.level)],
+      )
+      const thread = foreground(`(T-${String(log.$threadId)})`, 89)
+      return `\x1b[0m${thread} ${group} ${message}`
+    },
+    customPrettifiers: {
+      level(value) {
+        const level = Number(value)
+        return `\x1b[${levelColors[level]}m${levelLabels[level]}\x1b[0m`
       },
-      customPrettifiers: {
-        level(value) {
-          const level = Number(value)
-          return `\x1b[${levelColors[level]}m${levelLabels[level]}\x1b[0m`
-        },
-      },
-      sync: true,
-    }),
-  }
+    },
+    sync: true,
+  })
 }

@@ -1,4 +1,4 @@
-import type { MessagePort } from 'node:worker_threads'
+import type { MessagePort, ResourceLimits } from 'node:worker_threads'
 
 import type { MaybePromise } from '@nmtjs/common'
 import type * as Effect from 'effect/Effect'
@@ -210,7 +210,19 @@ export type NeemRuntimeBuildConfig = {
 export type NeemRuntimeWorkerDeclaration = {
   entry: NeemEntryInput
   build?: NeemRuntimeBuildConfig
+  /**
+   * V8 heap limits of each worker thread, in MiB. A worker that exceeds them
+   * dies alone and is recovered; without them every worker may use as much as
+   * the whole process, so a leak can get the process killed instead. They do
+   * not cover memory outside the V8 heap, such as buffers. Bun ignores them.
+   */
+  resourceLimits?: NeemWorkerResourceLimits
 }
+
+export type NeemWorkerResourceLimits = Pick<
+  ResourceLimits,
+  'maxOldGenerationSizeMb' | 'maxYoungGenerationSizeMb'
+>
 
 export type NeemMode = 'development' | 'production'
 

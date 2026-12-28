@@ -1,0 +1,23 @@
+import * as module from 'node:module'
+
+/**
+ * Turns on Node's on-disk compile cache for this process and the workers it
+ * starts, and returns its directory. A warm cache saves every thread most of
+ * the compilation of what it loads, in time and memory. The environment
+ * decides first: `NODE_COMPILE_CACHE` names the directory, and
+ * `NODE_DISABLE_COMPILE_CACHE` turns it off.
+ */
+export function enableCompileCache(directory?: string): string | undefined {
+  // Bun has none.
+  if (!('enableCompileCache' in module)) return undefined
+  const { ENABLED, ALREADY_ENABLED } = module.constants.compileCacheStatus
+  const result = module.enableCompileCache({ directory })
+  if (result.status !== ENABLED && result.status !== ALREADY_ENABLED) {
+    return undefined
+  }
+  // Workers enable it from their own environment only.
+  if (result.status === ENABLED) {
+    process.env.NODE_COMPILE_CACHE = result.directory
+  }
+  return result.directory
+}
