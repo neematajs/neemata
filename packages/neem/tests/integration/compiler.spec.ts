@@ -163,6 +163,94 @@ describe('Neem compiler', () => {
     }
   })
 
+  it('builds a package entry that its own externals and plugins leave out', async () => {
+    const target = await createTarget()
+    const pkg = resolve(target.artifact.importer!, '../node_modules/demo')
+    await mkdir(pkg, { recursive: true })
+    await writeFile(resolve(pkg, 'index.js'), "export default 'demo entry'\n")
+    target.artifact.entry = 'demo'
+    target.artifact.rolldown = {
+      external: ['demo'],
+      plugins: {
+        name: 'test:externalize',
+        resolveId: (id) => (id === 'demo' ? { id, external: true } : null),
+      },
+    }
+
+    const [compiled] = await compileTargets([target])
+
+    const { default: built } = await import(compiled!.artifact.file)
+    expect(built).toBe('demo entry')
+  })
+
+  it('builds each runtime entry with the resolve options of its own artifact', async () => {
+    const root = await createTempDir('neem-compiler-')
+    const pkg = resolve(root, 'node_modules/demo')
+    await mkdir(pkg, { recursive: true })
+    await writeFile(
+      resolve(pkg, 'package.json'),
+      JSON.stringify({
+        type: 'module',
+        exports: { worker: './worker.js', host: './host.js' },
+      }),
+    )
+    for (const name of ['worker', 'host']) {
+      await writeFile(resolve(pkg, `${name}.js`), `export default '${name}'\n`)
+    }
+    const conditions = (name: string) => ({
+      entry: 'demo',
+      build: { rolldown: { resolve: { conditionNames: [name] } } },
+    })
+    const graph = createBuildGraph({
+      configFile: resolve(root, 'neem.config.ts'),
+      outDir: resolve(root, 'dist'),
+      config: {
+        runtimes: {
+          api: {
+            name: 'api',
+            file: resolve(root, 'neem.runtime.ts'),
+            directory: root,
+            planner: 'demo',
+            declaration: defineRuntime({
+              name: 'api',
+              worker: conditions('worker'),
+              host: conditions('host'),
+            }),
+          },
+        },
+      },
+    })
+
+    const [runtime] = (await compileGraph(graph)).runtimes
+    const built = async (file: string) => (await import(file)).default
+
+    expect(await built(runtime!.worker!.artifact.file)).toBe('worker')
+    expect(await built(runtime!.host.artifact.file)).toBe('host')
+    // The planner builds with the host's options.
+    expect(await built(runtime!.planner.artifact.file)).toBe('host')
+  })
+
+  it('reports an entry under the name a plugin gave its file', async () => {
+    const target = await createTarget()
+    target.artifact.rolldown = {
+      plugins: {
+        name: 'test:rename',
+        generateBundle: {
+          order: 'post',
+          handler(_options, bundle) {
+            for (const chunk of Object.values(bundle)) {
+              if (chunk.type === 'chunk') chunk.fileName = 'renamed.js'
+            }
+          },
+        },
+      },
+    }
+
+    const [compiled] = await compileTargets([target])
+
+    expect(compiled?.artifact.file).toBe(resolve(target.outDir, 'renamed.js'))
+  })
+
   it('compiles infra targets with one multi-entry rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
@@ -223,7 +311,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    watchTargets([target])
+    await watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watchOptions.output).toMatchObject({ minify: false })
 
@@ -282,7 +370,7 @@ describe('Neem compiler', () => {
       const target = { ...(await createTarget()), kind }
       rolldownMock.watch.mockReturnValue(createWatcher())
 
-      watchTargets([target])
+      await watchTargets([target])
 
       const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
       // The dev host imports these in-process; a changed build needs a new path.
@@ -298,7 +386,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    watchTargets([target])
+    await watchTargets([target])
 
     const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watched.output).toMatchObject({
@@ -311,7 +399,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    watchTargets([target])
+    await watchTargets([target])
 
     const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watched.output).toMatchObject({
@@ -324,7 +412,7 @@ describe('Neem compiler', () => {
     const watcher = createWatcher()
     rolldownMock.watch.mockReturnValue(watcher)
 
-    const targetWatcher = watchTargets([target])
+    const targetWatcher = await watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     await buildWatched(watchOptions)
 
@@ -343,7 +431,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    watchTargets([target])
+    await watchTargets([target])
 
     const options = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(options.watch).toMatchObject({
@@ -419,6 +507,7 @@ describe('Neem compiler', () => {
 
   it('uses root watch config for build delay and debounce', async () => {
     const root = await createTempDir('neem-compiler-')
+    await writeRuntimeFiles(root)
     const graph = createCompilerGraph(
       root,
       {
@@ -457,6 +546,7 @@ describe('Neem compiler', () => {
 
   it('passes polling options to the bundle watcher only when enabled', async () => {
     const root = await createTempDir('neem-compiler-')
+    await writeRuntimeFiles(root)
     rolldownMock.watch.mockImplementation(() => createWatcher())
 
     await watchGraph(

@@ -9,7 +9,6 @@ import {
   resolve,
   sep,
 } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import type { MaybePromise } from '@nmtjs/common'
 import type { OutputOptions, PreRenderedAsset, RolldownOutput } from 'rolldown'
@@ -19,7 +18,6 @@ import * as rolldown from 'rolldown'
 import { dev } from 'rolldown/experimental'
 
 import type {
-  NeemArtifactEntry,
   NeemBuildCommand,
   NeemBuildContext,
   NeemBuildWatchConfig,
@@ -48,8 +46,14 @@ import {
   isSourceInfraGroup,
   tryMaterializePrebuiltInfra,
 } from './infra.ts'
+import { resolveEntry } from './resolver.ts'
 
-type BuildState = { watch: boolean; files: Map<string, string> }
+type BuildState = {
+  watch: boolean
+  /** By target key: the entry's source file, and the file it was written to. */
+  entries: Map<string, string>
+  files: Map<string, string>
+}
 
 export type CompiledTarget = {
   target: BuildTarget
@@ -117,10 +121,24 @@ async function compileBuildGroup({
   return prebuilt ?? compileTargets(targets)
 }
 
+async function createBuildState(
+  targets: readonly BuildTarget[],
+  watch: boolean,
+): Promise<BuildState> {
+  const entries = await Promise.all(
+    targets.map(async ({ key, artifact }) => {
+      const { entry, importer, rolldown } = artifact
+      const file = await resolveEntry(entry, importer, rolldown)
+      return [key, file] as const
+    }),
+  )
+  return { watch, entries: new Map(entries), files: new Map() }
+}
+
 export async function compileTargets(
   targets: readonly BuildTarget[],
 ): Promise<readonly CompiledTarget[]> {
-  const state: BuildState = { watch: false, files: new Map() }
+  const state = await createBuildState(targets, false)
   await rolldown.build(createRolldownOptions(targets, state))
   return resolveTargets(targets, state)
 }
@@ -233,12 +251,12 @@ async function watchBuildGroup(
  * Watches one build. The first build resolves `ready`; each later bundle is a
  * rebuild.
  */
-export function watchTargets(
+export async function watchTargets(
   targets: readonly BuildTarget[],
   handlers: WatchHandlers = {},
   watchConfig?: NeemBuildWatchConfig,
-): BuildGroupWatcher {
-  const state: BuildState = { watch: true, files: new Map() }
+): Promise<BuildGroupWatcher> {
+  const state = await createBuildState(targets, true)
   const watcher = rolldown.watch({
     ...createRolldownOptions(targets, state),
     watch: createWatchOptions(watchConfig),
@@ -386,7 +404,7 @@ async function watchWorkerTarget(
   },
   watchConfig?: NeemBuildWatchConfig,
 ): Promise<BuildGroupWatcher & { patches: PatchController }> {
-  const state: BuildState = { watch: true, files: new Map() }
+  const state = await createBuildState([target], true)
   const ready = createFuture<readonly CompiledTarget[]>()
   void ready.promise.catch(() => {})
   let initial = true
@@ -404,6 +422,26 @@ async function watchWorkerTarget(
     ...input.experimental,
     devMode: { implement: NEEM_DEV_RUNTIME, lazy: false },
   }
+  input.plugins = [
+    ...normalizePlugins(input.plugins),
+    {
+      name: 'neem:runtime-restart-boundary',
+      transform: {
+        filter: { id: state.entries.get(target.key)! },
+        handler(code) {
+          // The worker definition owns replacement; edits to its dependencies
+          // bubble to this boundary before Neem starts a new runtime instance.
+          return {
+            code: `${code}\nif (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))\n`,
+            // Appending leaves existing locations intact. An omitted map
+            // discards this module's mappings, misattributing worker errors.
+            map: null,
+          }
+        },
+      },
+    },
+  ]
+
   const engine = await dev(input, output, {
     rebuildStrategy: 'never',
     watch: {
@@ -681,9 +719,14 @@ function createRolldownOptions(
   }
 
   return {
-    input: Object.fromEntries(
-      targets.map((target) => [entryName(target), ENTRY_PREFIX + target.key]),
-    ),
+    input: infra
+      ? Object.fromEntries(
+          targets.map(({ key, kind }) => [
+            INFRA_NAMES[kind]!,
+            state.entries.get(key)!,
+          ]),
+        )
+      : state.entries.get(target.key),
     platform: 'node',
     ...userOptions,
     experimental: {
@@ -693,12 +736,8 @@ function createRolldownOptions(
       incrementalBuild: state.watch && !infra,
       ...userOptions.experimental,
     },
-    external: createExternalOption(
-      target,
-      infra ? undefined : userOptions.external,
-    ),
+    external: createExternalOption(infra ? undefined : userOptions.external),
     plugins: [
-      createEntryPlugin(targets, state),
       createNativeAddonPlugin(),
       ...normalizePlugins(userOptions.plugins),
       ...dependencyMapPlugins(
@@ -706,6 +745,7 @@ function createRolldownOptions(
         output,
         infra ? { ownPackage: NEEM_PACKAGE_DIR } : undefined,
       ),
+      createEntryFilesPlugin(state),
     ],
     output,
   }
@@ -769,15 +809,11 @@ function resolveCodeSplitting(
 }
 
 function createExternalOption(
-  target: BuildTarget,
   userExternal: rolldown.BuildOptions['external'],
 ): rolldown.BuildOptions['external'] {
   return (id, importer, isResolved) => {
     if (isBuiltin(id)) return true
     if (!userExternal) return false
-    // An entry is what gets built, also when it is in a package whose imports
-    // stay external.
-    if (isEntry(target, id, importer)) return false
     if (typeof userExternal === 'function') {
       return userExternal(id, importer, isResolved)
     }
@@ -792,96 +828,28 @@ function createExternalOption(
   }
 }
 
-const ENTRY_PREFIX = 'neem:entry:'
-// Tried after Rolldown's own extensions, which leave these out.
-const ENTRY_EXTENSIONS = ['', '.mts', '.mjs', '.node']
-
-function isEntry(
-  { artifact }: BuildTarget,
-  id: string,
-  importer: string | undefined,
-): boolean {
-  if (!importer || importer !== artifact.importer) return false
-  const specifier = toEntrySpecifier(artifact.entry)
-  return ENTRY_EXTENSIONS.some((extension) => id === specifier + extension)
+const INFRA_NAMES: Partial<Record<BuildTarget['kind'], string>> = {
+  'start-entry': 'start',
+  'worker-entry': 'worker-entry',
+  'host-runner-entry': 'runner-entry',
 }
 
-function toEntrySpecifier(entry: NeemArtifactEntry): string {
-  if (typeof entry === 'string') return entry
-  if (entry.protocol === 'file:') return fileURLToPath(entry)
-  throw new Error(
-    `Unsupported Neem artifact URL [${entry.href}]: only file: URLs are supported`,
-  )
-}
-
-function entryName({ kind, artifact }: BuildTarget): string {
-  if (kind === 'host-runner-entry') return 'runner-entry'
-  if (kind === 'start-entry' || kind === 'worker-entry') return artifact.id
-  return basename(toEntrySpecifier(artifact.entry)).replace(
-    /\.[cm]?[jt]sx?$/,
-    '',
-  )
-}
-
-/**
- * Lets Rolldown resolve each target's entry as an import of the file that
- * declares it, and records the file it was written to.
- */
-function createEntryPlugin(
-  targets: readonly BuildTarget[],
-  { files, watch }: BuildState,
-): rolldown.RolldownPlugin {
-  const byInput = new Map(targets.map((t) => [ENTRY_PREFIX + t.key, t]))
-  const byModule = new Map<string, string>()
+/** Records the file each entry was written to. */
+function createEntryFilesPlugin({
+  entries,
+  files,
+}: BuildState): rolldown.RolldownPlugin {
   return {
-    name: 'neem:entry',
-    resolveId: {
-      order: 'pre',
-      filter: { id: /^neem:entry:/ },
-      async handler(id) {
-        const { key, artifact } = byInput.get(id)!
-        const { entry, importer } = artifact
-        const file = toEntrySpecifier(entry)
-        for (const extension of ENTRY_EXTENSIONS) {
-          const found = await this.resolve(file + extension, importer)
-          if (!found) continue
-          byModule.set(found.id, key)
-          return { ...found, external: false }
+    name: 'neem:entry-files',
+    // Once written, so under the name any other plugin left it.
+    writeBundle(_options, bundle) {
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.isEntry) continue
+        for (const [key, entry] of entries) {
+          if (chunk.facadeModuleId === entry) files.set(key, chunk.fileName)
         }
-        throw new Error(`Failed to resolve entry [${file}] from [${importer}]`)
-      },
+      }
     },
-    // Last, for the names other plugins leave.
-    generateBundle: {
-      order: 'post',
-      handler(_options, bundle) {
-        for (const chunk of Object.values(bundle)) {
-          if (chunk.type !== 'chunk' || !chunk.isEntry) continue
-          const key = byModule.get(chunk.facadeModuleId ?? '')
-          if (key) files.set(key, chunk.fileName)
-        }
-      },
-    },
-    // The worker definition owns replacement; edits to its dependencies bubble
-    // to this boundary before Neem starts a new runtime instance. Which module
-    // that is shows only once it is resolved, so no filter can name it.
-    ...(watch && targets[0]?.kind === 'runtime-worker'
-      ? {
-          transform: {
-            order: 'post',
-            handler: (code, id) =>
-              byModule.has(id)
-                ? {
-                    code: `${code}\nif (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))\n`,
-                    // Appending leaves existing locations intact. An omitted
-                    // map discards this module's mappings, misattributing
-                    // worker errors.
-                    map: null,
-                  }
-                : null,
-          },
-        }
-      : {}),
   }
 }
 
