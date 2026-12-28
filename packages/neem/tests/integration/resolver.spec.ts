@@ -144,12 +144,16 @@ describe('resolveEntry', () => {
         compilerOptions: { paths: { '@demo/worker': ['./local'] } },
       },
       'local.mts': null,
+      'data.json': {},
       'neem.runtime.ts': null,
     })
     const importer = resolve(root, 'neem.runtime.ts')
 
     expect(await resolveEntry('@demo/worker', importer)).toBe(
       resolve(root, 'local.mts'),
+    )
+    expect(await resolveEntry('./data', importer)).toBe(
+      resolve(root, 'data.json'),
     )
     await expect(
       resolveEntry('@demo/worker', importer, {

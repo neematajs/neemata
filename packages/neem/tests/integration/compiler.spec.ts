@@ -414,7 +414,10 @@ describe('Neem compiler', () => {
   it('reports a failed first watch build once', async () => {
     const watcher = createWatcher()
     rolldownMock.watch.mockReturnValue(watcher)
-    const onError = vi.fn()
+    // Also when reporting it fails.
+    const onError = vi.fn(() => {
+      throw new Error('reporter failed')
+    })
     const { ready } = watchTargets([await createTarget()], { onError })
     const failure = new Error('broken source')
 

@@ -40,8 +40,12 @@ export type BuildTarget = {
   artifact: {
     id: string
     kind: NeemArtifactKind
+    /** As declared, until `resolveGraphEntries` replaces it with its file. */
     entry: NeemArtifactEntry
-    /** The file that declares the entry, which a specifier resolves from. */
+    /**
+     * The file that declares the entry, which a specifier resolves from. Unset
+     * for Neem's own entries.
+     */
     importer?: string
     rolldown?: RolldownOptions
     chunks?: NeemChunkingOptions
@@ -320,7 +324,7 @@ function createRuntimeNode(options: {
         id: 'host',
         kind: 'module',
         entry: hostEntry,
-        importer,
+        importer: declaration.host?.entry ? importer : undefined,
         rolldown: hostRolldown,
         chunks: declaration.host?.build?.chunks,
       },

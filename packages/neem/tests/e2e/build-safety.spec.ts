@@ -39,9 +39,9 @@ describe('Neem build output safety', () => {
     )
   }, 60_000)
 
-  it.each(['./missing.ts', '@demo/missing'])(
-    'preserves existing output when the entry %s names no file',
-    async (entry) => {
+  it.each(['build', 'dev'])(
+    'preserves existing output when an entry names no file in %s',
+    async (command) => {
       const fixture = await createNeemFixture()
       await mkdir(fixture.outDir, { recursive: true })
       const previousStart = resolve(fixture.outDir, 'start.js')
@@ -53,11 +53,11 @@ describe('Neem build output safety', () => {
       )
       await writeFile(
         resolve(configDir, 'entry.runtime.ts'),
-        `import { defineRuntime } from '@nmtjs/neem'\nexport default defineRuntime({ name: 'api', planner: './entry.runtime.ts', worker: { entry: '${entry}' } })\n`,
+        `import { defineRuntime } from '@nmtjs/neem'\nexport default defineRuntime({ name: 'api', planner: './entry.runtime.ts', worker: { entry: './missing.ts' } })\n`,
       )
 
       const neem = spawnNeem([
-        'build',
+        command,
         '--config',
         fixture.configFile,
         '--outDir',
@@ -66,7 +66,7 @@ describe('Neem build output safety', () => {
       const exit = await neem.waitForExit()
 
       expect(exit.code).not.toBe(0)
-      expect(neem.stderr()).toContain(`Failed to resolve entry [${entry}]`)
+      expect(neem.stderr()).toContain('Failed to resolve entry [./missing.ts]')
       await expect(readFile(previousStart, 'utf8')).resolves.toBe(
         'previous deploy output\n',
       )

@@ -23,7 +23,8 @@ export async function resolveGraphEntries(
   await Promise.all(
     graph.targets.map(async ({ artifact }) => {
       const { entry, importer, rolldown } = artifact
-      // Neem's own entries are files already.
+      // Neem's own entries come from `import.meta.url`, a real path already;
+      // each resolution adds about 7 MB to a build's peak memory.
       if (!importer) return
       artifact.entry = await resolveEntry(entry, importer, rolldown)
     }),
@@ -89,7 +90,8 @@ async function resolveImport(
       resolveId: (id) => (id === input ? id : null),
       load(id) {
         if (id !== input) file = id
-        return ''
+        // Whatever its extension: an empty file is not valid JSON.
+        return { code: '', moduleType: 'js' }
       },
     },
   })

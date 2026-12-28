@@ -294,12 +294,11 @@ export function watchTargets(
       finishBuild()
       // An END follows, with no output to resolve.
       initialWatchBuild = false
-      ready.reject(event.error)
-      await handlers.onError?.(event.error)
       if ('result' in event) await event.result?.close?.()
+      throw event.error
     }
   }
-  // Rolldown only prints what a listener throws.
+  // Every failure is reported here; Rolldown only prints what a listener throws.
   watcher.on('event', (event) =>
     settle(onEvent(event), (error) => {
       ready.reject(error)
