@@ -186,6 +186,7 @@ export type {
 export {
   malformed,
   opened,
+  reading,
   resultsKey,
   Store,
   unitKey,
@@ -211,6 +212,7 @@ export type {
   Plan,
   Planned,
   ReadScope,
+  RecordScope,
   ReleaseOptions,
   ResultsRead,
   RunFilter,

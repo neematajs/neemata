@@ -294,7 +294,7 @@ describe('the schema', slow, () => {
       expect(
         yield* failure('UPDATE workflow_schema_version SET version = 5'),
       ).toContain(
-        'Unsupported workflow schema generation [5], expected [9]: apply the schema upgrades',
+        'Unsupported workflow schema generation [5], expected [10]: apply the schema upgrades',
       )
       expect(yield* failure('DELETE FROM workflow_schema_version')).toContain(
         'Missing workflow schema version',
@@ -394,6 +394,27 @@ describe('the schema', slow, () => {
       const { items } = yield* store.schedules({ limit: 10 })
       expect(items).toHaveLength(1)
       expect(items[0]).not.toHaveProperty('unique')
+    }).pipe(Effect.provide(database)),
+  )
+
+  it.live('migrating generation 9 gives the schema an install gives', () =>
+    Effect.gen(function* () {
+      const expected = yield* installed
+      yield* generation4
+      // Generation 9 as the release before this one installed it.
+      const to9 = Postgres.MIGRATION_FROM_4.slice(
+        0,
+        -Postgres.MIGRATION_FROM_9.length,
+      )
+      const { pglite } = yield* PgliteClient.PgliteClient
+      yield* Effect.promise(() =>
+        pglite.exec(
+          `BEGIN; ${to9.join(';\n')}; UPDATE workflow_schema_version SET version = 9; COMMIT;`,
+        ),
+      )
+      yield* Postgres.migrateFrom9
+      yield* Postgres.verify
+      expect(yield* catalog).toEqual(expected)
     }).pipe(Effect.provide(database)),
   )
 
@@ -1505,6 +1526,7 @@ function adapter(real: boolean) {
           readonly 'Node Type': string
           readonly 'Relation Name'?: string
           readonly 'Index Name'?: string
+          readonly 'Total Cost': number
           readonly 'Actual Rows': number
           readonly 'Actual Loops': number
           readonly 'Rows Removed by Filter'?: number
@@ -1514,18 +1536,22 @@ function adapter(real: boolean) {
           'QUERY PLAN': readonly [{ readonly Plan: Node }]
         }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${CLAIM}`, [
           JSON.stringify([
-            { kind: 'continueRun', routes: [{ name: 'flow' }] },
-            { kind: 'runTask', routes: [{ name: 'flow', revision: 'r1' }] },
+            ['continueRun', 'flow', null],
+            ['runTask', 'flow', 'r1'],
           ]),
           1,
           60_000,
           20,
         ])
+        const { Plan } = explained!['QUERY PLAN'][0]
+        // Below what the database compiles a statement for, `jit_above_cost`:
+        // that takes longer than any claim does, and is done at each.
+        expect(Plan['Total Cost']).toBeLessThan(100_000)
         const nodes = (node: Node): readonly Node[] => [
           node,
           ...(node.Plans ?? []).flatMap(nodes),
         ]
-        const scans = nodes(explained!['QUERY PLAN'][0].Plan).filter(
+        const scans = nodes(Plan).filter(
           (node) => node['Relation Name'] === 'workflow_commands',
         )
 
@@ -1552,6 +1578,158 @@ function adapter(real: boolean) {
             `SELECT dedupe FROM workflow_commands WHERE lease_token IS NOT NULL`,
           ),
         ).toEqual([{ dedupe: `continue:${run.id}` }])
+      }),
+    )
+
+    test(
+      'a read neither waits for a commit under way nor holds one up',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const run = yield* create
+        const holds = Latch.makeUnsafe()
+        const ends = Latch.makeUnsafe()
+        const writer = yield* Effect.forkScoped(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* bump(run.id)
+              yield* holds.open
+              yield* ends.await
+            }),
+          ),
+        )
+        yield* holds.await
+        // As it was before the commit, and at once.
+        const detail = yield* Client.getDetail(run.id).pipe(
+          Effect.timeout('5 seconds'),
+        )
+        expect(detail?.run.version).toBe(1)
+        yield* ends.open
+        yield* Fiber.join(writer)
+
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            expect((yield* Client.getDetail(run.id))?.run.version).toBe(2)
+            expect(yield* locks).toBe(0)
+          }),
+        )
+      }),
+    )
+
+    test(
+      'a store that closes sends the hints of its last commits first',
+      Effect.gen(function* () {
+        const store = yield* Store
+        const run = yield* create
+        const sql = yield* SqlClient.SqlClient
+        const [{ schema }] = (yield* sql.unsafe<{ schema: string }>(
+          'SELECT current_schema() AS schema',
+        )) as [{ schema: string }]
+        const topic = yield* store.listen('last')
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const brief = yield* Postgres.make({ channel: `hints_${schema}` })
+            yield* brief.transact({ runs: [run.id] }, () =>
+              commit({ notify: ['last'] }, undefined),
+            )
+          }),
+        )
+        yield* topic.pipe(Effect.timeout('5 seconds'))
+      }),
+    )
+
+    test(
+      'looks for runs that have not ended, and removes one that has, by indexes',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const store = yield* Store
+        yield* sql.unsafe(
+          `INSERT INTO workflow_runs (id, kind, name, status, root_run_id, version, created_at, updated_at)
+           SELECT id, 'task', 'flow', 'completed', id, 1, now(), now()
+           FROM (SELECT gen_random_uuid() AS id FROM generate_series(1, 5000)) AS made`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO workflow_nodes (run_id, name, kind, status, version, created_at, updated_at)
+           SELECT id, 'step', 'task', 'completed', 1, now(), now() FROM workflow_runs`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO workflow_attempts (id, run_id, node_name, child_key, status, attempt_number, retry_attempt_number, dispatched_at)
+           SELECT gen_random_uuid(), id, 'step', '$self', 'completed', 1, 1, now() FROM workflow_runs`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO workflow_node_children (run_id, node_name, child_key, kind, status, current_attempt_id, version, created_at, updated_at)
+           SELECT run_id, node_name, child_key, 'task', 'completed', id, 1, now(), now() FROM workflow_attempts`,
+        )
+        yield* sql.unsafe(
+          'ANALYZE workflow_runs, workflow_nodes, workflow_attempts, workflow_node_children',
+        )
+        const late = yield* create
+        /** The scans work makes: of whole tables of history, and of the index. */
+        const scans = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+          sql.withTransaction(
+            Effect.gen(function* () {
+              // Of this connection, which a transaction keeps.
+              const count = query<{ whole: number; active: number }>(
+                `SELECT (
+                   SELECT sum(seq_scan)::int FROM pg_stat_xact_user_tables
+                   WHERE schemaname = current_schema()
+                     AND relname IN ('workflow_runs', 'workflow_nodes', 'workflow_attempts', 'workflow_node_children')
+                 ) AS whole,
+                 pg_stat_get_xact_numscans('workflow_runs_active_idx'::regclass)::int AS active`,
+              )
+              const [before] = yield* count
+              const value = yield* work
+              const [after] = yield* count
+              return {
+                value,
+                whole: after!.whole - before!.whole,
+                active: after!.active - before!.active,
+              }
+            }),
+          )
+
+        const swept = yield* scans(
+          store.runs({
+            filter: {
+              kind: 'workflow',
+              name: 'flow',
+              revision: null,
+              status: ['queued', 'running', 'waiting', 'blocked'],
+              activeBefore: late.activeSince + 1,
+            },
+            limit: 100,
+          }),
+        )
+        expect(swept.value.items.map(({ id }) => id)).toEqual([late.id])
+        expect(swept.whole).toBe(0)
+        expect(swept.active).toBeGreaterThan(0)
+
+        const [ended] = yield* query<{ id: string }>(
+          `SELECT id FROM workflow_runs WHERE status = 'completed' LIMIT 1`,
+        )
+        const removed = yield* scans(Client.deleteRun(ended!.id))
+        expect(removed).toMatchObject({ value: { deleted: true }, whole: 0 })
+        expect(yield* store.load(ended!.id)).toBeUndefined()
+      }),
+    )
+
+    test(
+      'a payload that did not change is not written again',
+      Effect.gen(function* () {
+        const store = yield* Store
+        // Incompressible, so that it is stored apart from its row.
+        const input = Array.from({ length: 4_000 }, () => crypto.randomUUID())
+        const run = yield* store.transact({}, (snapshot) => {
+          const run = { ...stored(snapshot.id('run'), snapshot.now), input }
+          return commit({ runs: [run] }, run)
+        })
+        const size = query(
+          `SELECT pg_relation_size(reltoastrelid)::int AS bytes FROM pg_class
+           WHERE oid = 'workflow_runs'::regclass`,
+        )
+        const before = yield* size
+        yield* bump(run.id)
+        expect(yield* size).toEqual(before)
+        expect((yield* store.load(run.id))?.run).toEqual({ ...run, version: 2 })
       }),
     )
 

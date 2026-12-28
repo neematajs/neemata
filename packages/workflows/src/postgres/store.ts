@@ -46,6 +46,7 @@ import {
   linking,
   malformed,
   opened,
+  reading,
   resultsKey,
   Store,
   unitKey,
@@ -57,6 +58,7 @@ import {
   ACTIVE,
   attempts,
   children,
+  LANED,
   millis,
   nodes,
   PENDING,
@@ -135,6 +137,8 @@ const TOPIC = 'topic:'
 // A payload the server would refuse must not fail the commit that hints it:
 // a longer topic is not hinted, which a hint may always be.
 const MAX_TOPIC = 2_000
+/** How long a store that closes waits for its last hints to be sent. */
+const CLOSE_MS = 1_000
 
 /**
  * An id as the database gives one back, and the only spelling that names a
@@ -201,6 +205,17 @@ const lease = (param: string) =>
  */
 const finished = (param: string) => `status::text = ${texts(param)}`
 const ENDED = json(STATUSES.terminal)
+/** Every status of a run, in the one order a statement names them in. */
+const RUN_STATUSES: Readonly<Record<RunStatus, true>> = {
+  queued: true,
+  running: true,
+  waiting: true,
+  blocked: true,
+  cancelling: true,
+  completed: true,
+  failed: true,
+  cancelled: true,
+}
 
 /**
  * How a command's row says where it is: `lease_token` is set by its first
@@ -736,8 +751,6 @@ type CommitParam =
   | 'removed'
   | 'enqueue'
   | 'now'
-  | 'channel'
-  | 'topics'
 
 /**
  * Which parts of a commit a mutation has: one it has nothing for is not in
@@ -758,7 +771,6 @@ type CommitShape = {
   readonly unschedule: boolean
   readonly removed: boolean
   readonly enqueue: boolean
-  readonly topics: boolean
 }
 
 /**
@@ -771,8 +783,8 @@ type CommitShape = {
  * claims to remove and to keep, `runs` and the runs `found` by the plan's
  * reads, `nodes`, nodes `kept` but for their input, `attempts`, `children`,
  * keys `released` and `acquired`, `definitions`, `schedules`, schedules to
- * `unschedule`, the roots of families `removed`, commands to `enqueue` as of
- * `now`, and the hint `channel` with the `topics` hinted on it.
+ * `unschedule`, the roots of families `removed`, and commands to `enqueue`
+ * as of `now`.
  */
 function commit(shape: CommitShape) {
   const params: CommitParam[] = []
@@ -853,14 +865,23 @@ function commit(shape: CommitShape) {
   if (shape.enqueue) {
     const now = instant($('now'))
     const wanted = $('enqueue')
+    // By an array, here as elsewhere: found one by one by an index.
+    const keys = `ANY(ARRAY(
+      SELECT x->>'dedupe' FROM jsonb_array_elements(${wanted}::jsonb) AS x))`
     parts.push(`revived AS (
     -- A command queued again for the same work is what decides it now,
     -- whether it is queued or skipped: the dead ones with its key go.
     DELETE FROM workflow_commands
     WHERE dead_at IS NOT NULL
-      AND dedupe IN (
-        SELECT x->>'dedupe' FROM jsonb_array_elements(${wanted}::jsonb) AS x
-      )
+      AND dedupe = ${keys}
+  ), waiting AS MATERIALIZED (
+    -- Those no claim is out for: one never claimed, or ones given back. One
+    -- arm for each index that finds a command by its key.
+    SELECT id, seq, dedupe FROM workflow_commands
+    WHERE dedupe = ${keys} AND ${NEVER_CLAIMED}
+    UNION ALL
+    SELECT id, seq, dedupe FROM workflow_commands
+    WHERE dedupe = ${keys} AND ${GIVEN_BACK}
   ), enqueued AS (
     INSERT INTO workflow_commands (
       kind, run_id, name, revision, payload, dedupe, run_at, created_at
@@ -875,14 +896,9 @@ function commit(shape: CommitShape) {
       coalesce(${instant(`(x->>'availableAt')`)}, ${now}),
       ${now}
     FROM jsonb_array_elements(${wanted}::jsonb) WITH ORDINALITY AS wanted(x, position)
-    -- Skipped while an unclaimed command with the key waits: one never
-    -- claimed, or one given back. A claimed one is found by neither.
+    -- Skipped while an unclaimed command with the key waits.
     WHERE NOT EXISTS (
-      SELECT FROM workflow_commands AS waiting
-      WHERE waiting.dedupe = x->>'dedupe' AND ${NEVER_CLAIMED}
-    ) AND NOT EXISTS (
-      SELECT FROM workflow_commands AS waiting
-      WHERE waiting.dedupe = x->>'dedupe' AND ${GIVEN_BACK}
+      SELECT FROM waiting WHERE waiting.dedupe = x->>'dedupe'
     )
     ORDER BY position
     -- Two commits that share no guard see neither's command above. The
@@ -897,59 +913,21 @@ function commit(shape: CommitShape) {
   ), hastened AS (
     -- The command that waits, the first queued of them, is due no later
     -- than the one it kept from being added would have been.
-    UPDATE workflow_commands AS waiting
-    SET run_at = wanted.run_at
+    UPDATE workflow_commands AS command
+    SET run_at = first.run_at
     FROM (
-      SELECT x->>'dedupe' AS dedupe,
+      SELECT DISTINCT ON (waiting.dedupe) waiting.id,
              coalesce(${instant(`(x->>'availableAt')`)}, ${now}) AS run_at
-      FROM jsonb_array_elements(${wanted}::jsonb) AS x
-    ) AS wanted
-    WHERE waiting.id = (
-        -- One arm for each index that finds a command by its key.
-        SELECT id FROM (
-          SELECT id, seq FROM workflow_commands
-          WHERE dedupe = wanted.dedupe AND ${NEVER_CLAIMED}
-          UNION ALL
-          SELECT id, seq FROM workflow_commands
-          WHERE dedupe = wanted.dedupe AND ${GIVEN_BACK}
-        ) AS unclaimed
-        ORDER BY seq
-        LIMIT 1
-      )
-      AND waiting.run_at > wanted.run_at
+      FROM waiting JOIN jsonb_array_elements(${wanted}::jsonb) AS x
+        ON waiting.dedupe = x->>'dedupe'
+      ORDER BY waiting.dedupe, waiting.seq
+    ) AS first
+    WHERE command.id = ANY(ARRAY(SELECT id FROM waiting))
+      AND command.id = first.id
+      AND command.run_at > first.run_at
       -- Judged again as it is, when a claimer took it while this waited.
-      AND waiting.dead_at IS NULL
-      AND (waiting.lease_token IS NULL OR waiting.lease_expires_at IS NULL)
-  )`)
-  }
-  if (shape.enqueue || shape.topics) {
-    // Of every command wanted now, and every one not added, whenever wanted:
-    // one not added may have met the command that waits at the index, which
-    // held it to this commit, and a claimer woken by the commit that queued
-    // it passed over it then. What waits may be due though this one is not,
-    // and only this commit can say so. The commits of two children that end
-    // at once each wake their parent so. A hint for nothing due costs a
-    // claim that finds nothing.
-    const hints = [
-      ...(shape.enqueue
-        ? [
-            `SELECT '${KIND}' || (x->'command'->>'kind') AS hint
-      FROM jsonb_array_elements(${$('enqueue')}::jsonb) AS x
-      WHERE coalesce(${instant(`(x->>'availableAt')`)}, ${instant($('now'))})
-          <= ${instant($('now'))}
-        OR x->>'dedupe' NOT IN (SELECT dedupe FROM enqueued)`,
-          ]
-        : []),
-      ...(shape.topics
-        ? [`SELECT jsonb_array_elements_text(${$('topics')}::jsonb) AS hint`]
-        : []),
-    ]
-    parts.push(`hinted AS (
-    -- Delivered when the transaction commits, and not at all otherwise.
-    SELECT pg_notify(${$('channel')}, hint)
-    FROM (
-      ${hints.join('\n      UNION\n      ')}
-    ) AS hints
+      AND command.dead_at IS NULL
+      AND (command.lease_token IS NULL OR command.lease_expires_at IS NULL)
   )`)
   }
   const ids = (cte: string, column: string, present: boolean) =>
@@ -964,8 +942,8 @@ function commit(shape: CommitShape) {
     ${ids('held', 'id', shape.claims)} AS held,
     ${ids('run', 'id', shape.runs)} AS runs,
     ${ids('saved', 'key', shape.definitions)} AS saved,
-    ${count('kept', shape.kept)} AS kept,
-    ${count('hinted', shape.enqueue || shape.topics)} AS hinted`
+    ${ids('enqueued', 'dedupe', shape.enqueue)} AS enqueued,
+    ${count('kept', shape.kept)} AS kept`
   return { text: compact(text), params }
 }
 
@@ -1044,7 +1022,7 @@ const heads = (
     WHERE command.kind = route.kind
       AND command.name = route.name
       AND command.revision ${versioned ? '= route.revision' : 'IS NULL'}
-      AND command.dead_at IS NULL
+      AND ${LANED}
       AND command.run_at <= (SELECT now FROM clock)
       AND (command.lease_expires_at IS NULL
            OR command.lease_expires_at <= (SELECT now FROM clock))
@@ -1059,7 +1037,7 @@ const heads = (
     .join('\n  UNION ALL')
 
 /**
- * `$1` lanes, `$2` limit, `$3` lease, `$4` deliveries allowed.
+ * `$1` routes as `[kind, name, revision]`, `$2` limit, `$3` lease, `$4` deliveries allowed.
  *
  * In two steps. The heads of the lanes are read without a lock, to see how
  * many commands of each lane are among the first the claim may take, with
@@ -1079,10 +1057,11 @@ export const CLAIM = compact(`
     -- present even late in a transaction of the caller's.
     SELECT clock_timestamp() AS now
   ), served AS MATERIALIZED (
-    SELECT DISTINCT lane->>'kind' AS kind, route->>'name' AS name,
-                    route->>'revision' AS revision
-    FROM jsonb_array_elements($1::jsonb) AS lane,
-      jsonb_array_elements(lane->'routes') AS route
+    -- One list, as each is taken for a hundred rows: routes in a list of
+    -- lanes would be ten thousand to the planner, a cost at which the
+    -- database compiles the statement, for longer than any claim runs.
+    SELECT DISTINCT route->>0 AS kind, route->>1 AS name, route->>2 AS revision
+    FROM jsonb_array_elements($1::jsonb) AS route
   ), head AS MATERIALIZED (${heads(
     'served',
     'route.kind, route.name, route.revision, due.seq, due.delivery_count >= $4 AS spent',
@@ -1137,7 +1116,7 @@ export const CLAIM = compact(`
   FROM claimed
   ORDER BY seq`)
 
-/** `$1` id, `$2` token, `$3` delay, `$4` error, `$5` the hint channel. */
+/** `$1` id, `$2` token, `$3` delay, `$4` error. One row when it was held. */
 const RELEASE = compact(`
   WITH ${locked('SELECT $1::uuid')}, released AS (
     UPDATE workflow_commands
@@ -1148,14 +1127,9 @@ const RELEASE = compact(`
           - CASE WHEN $4::jsonb IS NULL THEN 1 ELSE 0 END,
         last_error = coalesce($4::jsonb, last_error)
     WHERE id = (SELECT id FROM locked WHERE lease_token = $2 AND ${HELD})
-    RETURNING kind
-  ), hinted AS (
-    SELECT pg_notify($5, '${KIND}' || kind)
-    FROM released WHERE $3::float8 <= 0
+    RETURNING id
   )
-  SELECT
-    (SELECT count(*)::int FROM released) AS released,
-    (SELECT count(*)::int FROM hinted) AS hinted`)
+  SELECT id FROM released`)
 
 /**
  * `$1` id, `$2` token, `$3` lease. One row when the claim was held. The
@@ -1173,6 +1147,11 @@ const RENEW = compact(`
     SELECT ${runs.rows} FROM workflow_runs WHERE id = renewed.run_id
   ) AS runs
   FROM renewed`)
+
+/** `$1` the channel, `$2` the payloads. */
+const TELL = compact(`
+  SELECT pg_notify($1, payload)
+  FROM jsonb_array_elements_text($2::jsonb) AS payload`)
 
 /** `$1` run ids. */
 const CLAIMED = compact(`
@@ -1380,6 +1359,48 @@ export const make = Effect.fnUntraced(function* (
     // Either way: a store that cannot listen yet is a store that polls.
     yield* settled.await
   }
+
+  // Hints are sent once what they tell of is committed, and never in its
+  // transaction: the database lets one transaction that notifies commit at a
+  // time, its flush to disk included, so every commit of every process would
+  // wait for all the others. Those of the commits made while one statement
+  // is out go together in the next, each told once.
+  const untold = new Set<string>()
+  const telling = Latch.makeUnsafe()
+  const told = Latch.makeUnsafe(true)
+  /** Hints when the transaction around commits, a caller's own included. */
+  const tell = (payloads: readonly string[]) =>
+    payloads.length === 0
+      ? Effect.void
+      : sql.afterCommit(
+          Effect.sync(() => {
+            for (const payload of payloads) untold.add(payload)
+            told.closeUnsafe()
+            telling.openUnsafe()
+          }),
+        )
+  const teller = Effect.forkDetach(
+    Effect.gen(function* () {
+      for (;;) {
+        yield* telling.await
+        telling.closeUnsafe()
+        const payloads = json(Array.from(untold))
+        untold.clear()
+        // Lost, they are only hints: who waits for one looks again anyway.
+        yield* Effect.ignore(ask(TELL, [channel, payloads]))
+        if (untold.size === 0) told.openUnsafe()
+      }
+    }),
+  )
+  // A process that starts a run and ends still tells of it, but does not wait
+  // long for a silent database: nor for the statement then interrupted, which
+  // the client's close waits for as for every connection out.
+  yield* Effect.acquireRelease(teller, (fiber) =>
+    Effect.andThen(
+      Effect.timeoutOption(told.await, CLOSE_MS),
+      Effect.sync(() => fiber.interruptUnsafe()),
+    ),
+  )
 
   const read = Effect.fnUntraced(function* (
     scope: ReadScope,
@@ -1714,10 +1735,6 @@ export const make = Effect.fnUntraced(function* (
           : { ...first, availableAt: Math.min(at(first), at(entry)) },
       )
     }
-    const topics = (mutation.notify ?? [])
-      .filter((topic) => topic.length <= MAX_TOPIC)
-      .map((topic) => `${TOPIC}${topic}`)
-
     // A run written without having been loaded is one the plan creates, and
     // whoever loaded its id as absent holds its guard. It is taken now, so
     // that the insert waits for them and is judged on what they left. An id
@@ -1729,8 +1746,9 @@ export const make = Effect.fnUntraced(function* (
     if (fresh.length > 0) yield* ask(LOCK, [json(fresh), json([])])
 
     const writes = Object.values(mutation).some((part) => part.length > 0)
-    // A plan that writes nothing only read the families, at one moment.
-    if (roots.length > 0 && writes) {
+    // Its answer is of what it was shown, which its transaction holds.
+    if (!writes) return
+    if (roots.length > 0) {
       yield* ask(HOLD_ROOTS, [json(roots)])
       yield* ask(HOLD_MEMBERS, [json(roots)])
       const counted = yield* ask<{
@@ -1773,7 +1791,6 @@ export const make = Effect.fnUntraced(function* (
       unschedule: (mutation.unschedule?.length ?? 0) > 0,
       removed: removed.length > 0,
       enqueue: wanted.size > 0,
-      topics: topics.length > 0,
     })
     const values: Record<CommitParam, () => unknown> = {
       acks: () => pairs(acks),
@@ -1794,14 +1811,13 @@ export const make = Effect.fnUntraced(function* (
       removed: () => json(removed),
       enqueue: () => json(Array.from(wanted.values())),
       now: () => snapshot.now,
-      channel: () => channel,
-      topics: () => json(topics),
     }
     const rows = yield* ask<{
       acked: readonly string[]
       held: readonly string[]
       runs: readonly string[]
       saved: readonly string[]
+      enqueued: readonly string[]
       kept: number
     }>(
       statement.text,
@@ -1827,6 +1843,25 @@ export const make = Effect.fnUntraced(function* (
         throw new Error(`Definition [${key}] is already saved`)
       }
     }
+
+    // Of every command wanted now, and every one not added, whenever wanted:
+    // one not added may have met the command that waits at the index, which
+    // held it to this commit, and a claimer woken by the commit that queued
+    // it passed over it then. What waits may be due though this one is not,
+    // and only this commit can say so. The commits of two children that end
+    // at once each wake their parent so. A hint for nothing due costs a
+    // claim that finds nothing.
+    yield* tell([
+      ...Array.from(wanted.values())
+        .filter(
+          ({ dedupe, availableAt = snapshot.now }) =>
+            availableAt <= snapshot.now || !result.enqueued.includes(dedupe),
+        )
+        .map(({ command }) => `${KIND}${command.kind}`),
+      ...(mutation.notify ?? [])
+        .filter((topic) => topic.length <= MAX_TOPIC)
+        .map((topic) => `${TOPIC}${topic}`),
+    ])
   })
 
   const transact = <A, E = never>(
@@ -1935,10 +1970,16 @@ export const make = Effect.fnUntraced(function* (
     return run(initial)
   }
 
+  const readOnly = reading((scope) => storage(read(scope)))
+
   const claim = <K extends Command['kind']>(request: ClaimOptions<K>) =>
     storage(
       ask<Claim<Extract<Command, { kind: K }>>>(CLAIM, [
-        json(request.lanes),
+        json(
+          request.lanes.flatMap(({ kind, routes }) =>
+            routes.map(({ name, revision }) => [kind, name, revision ?? null]),
+          ),
+        ),
         request.limit,
         request.leaseMs,
         maxDeliveries,
@@ -1963,15 +2004,20 @@ export const make = Effect.fnUntraced(function* (
   ) =>
     held(
       released,
-      Effect.map(
-        ask<{ released: number }>(RELEASE, [
+      Effect.flatMap(
+        ask<{ id: string }>(RELEASE, [
           released.id,
           released.token,
           delayMs,
           error === undefined ? null : json(storedError(error)),
-          channel,
         ]),
-        ([row]) => (row!.released > 0 ? Option.some(undefined) : Option.none()),
+        (rows) =>
+          rows.length === 0
+            ? Effect.succeedNone
+            : Effect.as(
+                tell(delayMs <= 0 ? [`${KIND}${released.command.kind}`] : []),
+                Option.some(undefined),
+              ),
       ),
     )
 
@@ -2037,7 +2083,18 @@ export const make = Effect.fnUntraced(function* (
     else if (revision !== undefined) {
       add(`execution_revision = ${bind(revision)}`)
     }
-    if (status !== undefined) add(`status::text = ${texts(bind(json(status)))}`)
+    if (status !== undefined) {
+      // Named in the text, for the planner to see when none of them ends a
+      // run: the index over those that have not ended then serves the list.
+      const named = Object.keys(RUN_STATUSES).filter((known) =>
+        status.some((asked) => asked === known),
+      )
+      add(
+        named.length === 0
+          ? 'false'
+          : `status IN (${named.map((known) => `'${known}'`).join(', ')})`,
+      )
+    }
     if (filter.activeBefore !== undefined) {
       add(`active_since < ${instant(bind(filter.activeBefore))}`)
     }
@@ -2206,6 +2263,7 @@ export const make = Effect.fnUntraced(function* (
 
   return Store.of({
     transact,
+    read: readOnly,
     claim,
     release,
     renew,

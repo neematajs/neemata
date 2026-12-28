@@ -1370,8 +1370,8 @@ describe('inspection of damaged definitions', () => {
     read: (runId: string) => Effect.Effect<void, unknown, Store>,
   ) => {
     const { provide, store } = deployment()
-    const tampered: typeof store.transact = (scope, plan) =>
-      store.transact(scope, (snapshot: Snapshot) => {
+    const tampered: typeof store.read = (scope, plan) =>
+      store.read(scope, (snapshot: Snapshot) => {
         const definitions = new Map(snapshot.definitions)
         change(definitions)
         return plan({ ...snapshot, definitions })
@@ -1385,7 +1385,7 @@ describe('inspection of damaged definitions', () => {
         })
         yield* Effect.provideService(read(run.id), Store, {
           ...store,
-          transact: tampered,
+          read: tampered,
         })
       }),
     )

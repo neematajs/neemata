@@ -17,10 +17,10 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 
-import { ACTIVE, PENDING } from './records.ts'
+import { ACTIVE, LANED, PENDING, UNENDED } from './records.ts'
 
 /**
- * Schema generation 6 as Drizzle objects, for applications that keep their
+ * Schema generation 10 as Drizzle objects, for applications that keep their
  * migrations with Drizzle. For the schema only: the adapter itself speaks
  * SQL through `SqlClient`. Object names are fixed.
  */
@@ -169,6 +169,10 @@ export function createSchema(options: CreateSchemaOptions = {}) {
         .on(t.status, t.updatedAt)
         .where(sql.raw('parent_run_id IS NULL')),
       index('workflow_runs_created_idx').on(t.createdAt, t.id),
+      // The runs that have not ended: what the maintenance sweeps look among.
+      index('workflow_runs_active_idx')
+        .on(t.status, t.name, t.activeSince)
+        .where(sql.raw(UNENDED)),
       ...(searchIndexes
         ? [
             index('workflow_runs_input_gin_idx').using(
@@ -222,7 +226,6 @@ export function createSchema(options: CreateSchemaOptions = {}) {
         t.childKey,
         t.attemptNumber,
       ),
-      index('workflow_attempts_node_idx').on(t.runId, t.nodeName),
       foreignKey({
         name: 'workflow_attempts_node_fk',
         columns: [t.runId, t.nodeName],
@@ -254,7 +257,6 @@ export function createSchema(options: CreateSchemaOptions = {}) {
     },
     (t) => [
       primaryKey({ columns: [t.runId, t.nodeName, t.childKey] }),
-      index('workflow_node_children_node_idx').on(t.runId, t.nodeName),
       index('workflow_node_children_child_run_idx').on(t.childRunId),
       // A node's children by ordinal: a map's waiting, under way, and all.
       index('workflow_children_pending_ordinal_idx')
@@ -283,11 +285,6 @@ export function createSchema(options: CreateSchemaOptions = {}) {
         name: 'workflow_node_children_child_run_fk',
         columns: [t.childRunId],
         foreignColumns: [runs.id],
-      }).onDelete('set null'),
-      foreignKey({
-        name: 'workflow_node_children_current_attempt_fk',
-        columns: [t.currentAttemptId],
-        foreignColumns: [attempts.id],
       }).onDelete('set null'),
     ],
   )
@@ -334,7 +331,7 @@ export function createSchema(options: CreateSchemaOptions = {}) {
       // head of each lane it serves.
       index('workflow_commands_lane_idx')
         .on(t.kind, t.name, t.revision, t.seq, t.runAt)
-        .where(sql.raw('dead_at IS NULL')),
+        .where(sql.raw(LANED)),
       // The predicates are the dedupe rule: one command never claimed per
       // key, and any number of commands given back.
       uniqueIndex('workflow_commands_fresh_idx')
@@ -349,6 +346,9 @@ export function createSchema(options: CreateSchemaOptions = {}) {
         ),
       index('workflow_commands_dead_idx')
         .on(t.deadAt)
+        .where(sql.raw('dead_at IS NOT NULL')),
+      index('workflow_commands_dead_key_idx')
+        .on(t.dedupe)
         .where(sql.raw('dead_at IS NOT NULL')),
       index('workflow_commands_run_idx').on(t.runId),
       foreignKey({

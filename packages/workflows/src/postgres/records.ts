@@ -58,6 +58,23 @@ export const ACTIVE = `status IN (${STATUSES.active
   .join(', ')})`
 
 /**
+ * A run that has not ended, as the predicate of the index over those alone. A
+ * statement served by it names the statuses it wants, none of them of these.
+ */
+export const UNENDED = `status NOT IN (${STATUSES.terminal
+  .map((status) => `'${status}'`)
+  .join(', ')})`
+
+/**
+ * A command of a lane, as the predicate of the index a claim reads. Of `seq`
+ * it says what is always so, for the index to serve a claim alone: any other
+ * statement about commands that are not dead would have an index to scan
+ * whole, which a plan made while the queue is short takes for the cheapest
+ * way to a few of them, and keeps when it is long.
+ */
+export const LANED = 'dead_at IS NULL AND seq > 0'
+
+/**
  * A time as the store gives it back: whole Unix milliseconds, rounded down.
  * The engine writes whole milliseconds, which stay as they are; a column can
  * still hold microseconds, from `now()` or by hand. Down agrees with filters,
@@ -79,6 +96,18 @@ function written({ path, type }: Field) {
   if (type === 'text') return `x #>> ${at(path)}`
   return `(x #>> ${at(path)})::${type}`
 }
+
+/**
+ * What a write leaves in a column. A payload is mostly as it was: a run and
+ * what it owns are written whole at every change of status. One that is equal
+ * is kept as the row has it, which a large one is stored apart from: the row
+ * goes on naming what is stored, and it is not written again.
+ */
+const kept = ({ column, type }: Field, stored: string, value: string) =>
+  type === 'json'
+    ? `CASE WHEN ${stored}.${column} IS NOT DISTINCT FROM ${value}
+        THEN ${stored}.${column} ELSE ${value} END`
+    : value
 
 /** The field's value in a row array; NULL is a field that is not set. */
 function read({ column, type }: Field) {
@@ -149,9 +178,12 @@ function rows<Stored extends object>(
       SELECT ${fields.map(written).join(', ')}
       FROM jsonb_array_elements(${param}::jsonb) AS x
       ON CONFLICT (${keyColumns.join(', ')}) DO UPDATE SET
-        ${names
-          .filter((column) => !keyColumns.includes(column))
-          .map((column) => `${column} = EXCLUDED.${column}`)
+        ${fields
+          .filter(({ column }) => !keyColumns.includes(column))
+          .map(
+            (field) =>
+              `${field.column} = ${kept(field, name, `EXCLUDED.${field.column}`)}`,
+          )
           .join(', ')}`,
     /**
      * Writes the records of the JSON array `param` over the rows of their
@@ -161,7 +193,10 @@ function rows<Stored extends object>(
       UPDATE ${name} AS stored SET
         ${fields
           .filter(({ column }) => !keyColumns.includes(column))
-          .map((field) => `${field.column} = ${written(field)}`)
+          .map(
+            (field) =>
+              `${field.column} = ${kept(field, 'stored', `(${written(field)})`)}`,
+          )
           .join(', ')}
       FROM jsonb_array_elements(${param}::jsonb) AS x
       WHERE ${keyFields

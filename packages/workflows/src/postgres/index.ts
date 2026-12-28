@@ -8,6 +8,7 @@ export {
   migrateFrom6,
   migrateFrom7,
   migrateFrom8,
+  migrateFrom9,
   MIGRATION_FROM_4,
   MIGRATION_FROM_4_SQL,
   MIGRATION_FROM_6,
@@ -16,6 +17,8 @@ export {
   MIGRATION_FROM_7_SQL,
   MIGRATION_FROM_8,
   MIGRATION_FROM_8_SQL,
+  MIGRATION_FROM_9,
+  MIGRATION_FROM_9_SQL,
   SCHEMA_VERSION,
   verify,
 } from './schema.ts'

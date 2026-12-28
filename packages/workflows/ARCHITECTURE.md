@@ -22,6 +22,9 @@ An adapter provides `Store` and nothing else:
   Everything loaded is guarded: if any of it changed before the commit, the
   plan is run again on a fresh snapshot. A plan may also answer `Need` to have
   more loaded, or `Fail` to refuse with a typed error.
+- `read(scope, plan)` answers a plan that writes nothing from records as they
+  are at one moment. It guards nothing, so showing a run neither waits for
+  the commits that move it nor holds them up.
 - `claim` / `renew` / `release` are the command queue. A command is delivered
   at least once; a claim is the right to act on it until its lease ends.
   `renew` extends the lease while a handler runs and answers with the head of
