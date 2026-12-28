@@ -625,12 +625,12 @@ async function watchWorkerTarget(
     run,
     query,
   }: PatchPull): Promise<RenderedPatch> {
-    const response = await engine.renderPatch(query)
-    if (response.type === 'Reload') return response
     if (run > latestRun) {
       latestRun = run
       retirePatches()
     }
+    const response = await engine.renderPatch(query)
+    if (response.type === 'Reload') return response
     const { code, sourcemap } = response
     const name = `__neem_patch_${run}_${createHash('sha256')
       .update(code)
