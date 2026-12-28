@@ -494,7 +494,6 @@ async function watchWorkerTarget(
   // Every patch file on disk, with the runtime run that pulled it.
   const patchFiles = new Map<string, { run: number; written: Promise<void> }>()
   let latestRun = 0
-  let patchesRetired: Promise<unknown> = Promise.resolve()
 
   await mkdir(target.outDir, { recursive: true })
   const { output, ...input } = createRolldownOptions(target, metadata)
@@ -595,12 +594,7 @@ async function watchWorkerTarget(
     },
     async close() {
       await engine.close()
-      await Promise.allSettled([
-        outputApplied,
-        assetsWritten,
-        updatesApplied,
-        patchesRetired,
-      ])
+      await Promise.allSettled([outputApplied, assetsWritten, updatesApplied])
     },
   }
 
@@ -681,7 +675,7 @@ async function watchWorkerTarget(
         await rm(file, { force: true })
         await rm(`${file}.map`, { force: true })
       })
-    patchesRetired = Promise.allSettled([patchesRetired, ...removals])
+    void Promise.allSettled(removals)
   }
 
   async function applyOutput(

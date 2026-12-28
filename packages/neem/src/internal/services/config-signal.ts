@@ -103,7 +103,8 @@ export async function watchConfigSignal({
  * Whether the config differs between two signal builds. A module only the
  * later one read, such as a declaration just added, counts as changed: it may
  * have been edited since the config was loaded, and there is nothing to compare
- * it with.
+ * it with. So adding a runtime replaces the watcher, and restarts the host, a
+ * second time; the comparison after that one has read the same modules.
  */
 export function configChanged(
   before: ConfigContents,

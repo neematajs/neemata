@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
   signals: [] as FakeSignal[],
   // The config source on disk; undefined while it fails to build.
   config: 'v1' as string | undefined,
+  // Declarations the signal watchers created from now on read.
+  declarations: [] as string[],
   // Runs while a watcher starts, after it loaded the config.
   onWatcherStart: undefined as (() => void) | undefined,
   // Whether the next watchers fail to start.
@@ -153,12 +155,16 @@ vi.mock(
     }: Pick<ConfigSignalWatchOptions, 'onInvalidated'>) => {
       // A signal watcher reads the config once, then again on every event.
       let read = state.config
+      const declarations = state.declarations
       const signal = {
         close: vi.fn(async () => {}),
         contents: () =>
           read === undefined
             ? undefined
-            : new Map([['/app/neem.config.ts', read]]),
+            : new Map([
+                ['/app/neem.config.ts', read],
+                ...declarations.map((id) => [id, 'declaration'] as const),
+              ]),
         onInvalidated: () => {
           read = state.config
           return onInvalidated()
@@ -184,6 +190,7 @@ afterEach(() => {
   state.lateResults = undefined
   state.startFails = false
   state.config = 'v1'
+  state.declarations = []
   state.onWatcherStart = undefined
   state.watcherFails = false
 })
@@ -403,6 +410,17 @@ describe('DevSession config edits', () => {
     await waitForThread(probe, 'api:1')
     await expectOpen(session)
     expect(state.watchers).toHaveLength(2)
+  })
+
+  it('settles after one more replacement when the config adds a runtime', async () => {
+    const { session, probe } = await startSession()
+
+    state.declarations = ['/app/jobs.runtime.ts']
+    editConfig('v2')
+
+    await waitForThread(probe, 'api:2')
+    await expectOpen(session)
+    expect(state.watchers).toHaveLength(3)
   })
 
   it('replaces a crashed watcher once more for an edit made meanwhile', async () => {
