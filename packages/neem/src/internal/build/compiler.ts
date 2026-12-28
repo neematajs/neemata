@@ -36,7 +36,7 @@ import type {
 } from './graph.ts'
 import type { WorkerUpdate } from './updates.ts'
 import { mergeRolldownOptions } from '../../shared/rolldown.ts'
-import { normalizeError, toFilePath } from '../utils.ts'
+import { normalizeError, throwCollected, toFilePath } from '../utils.ts'
 import {
   createUnmappedDependenciesPlugin,
   NEEM_PACKAGE_DIR,
@@ -115,10 +115,23 @@ export async function compileGraph(
   command: Exclude<NeemBuildCommand, 'dev'> = 'build',
 ): Promise<CompiledGraph> {
   await configurePlugins(graph, createBuildContext(graph, command))
-  const groups = await Promise.all(
+  // Waits for every group even when one fails, so nothing still writes to the
+  // output once the caller puts the previous one back.
+  const groups = await Promise.allSettled(
     graph.buildGroups.map((group) => compileBuildGroup(group)),
   )
-  return createCompiledGraph(graph, groups.flat())
+  throwCollected(
+    groups.flatMap((group) =>
+      group.status === 'rejected' ? [normalizeError(group.reason)] : [],
+    ),
+    'Neem build failed',
+  )
+  return createCompiledGraph(
+    graph,
+    groups.flatMap((group) =>
+      group.status === 'fulfilled' ? group.value : [],
+    ),
+  )
 }
 
 async function compileBuildGroup(

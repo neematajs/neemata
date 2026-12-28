@@ -16,8 +16,6 @@ export function enableCompileCache(directory?: string): string | undefined {
     return undefined
   }
   // Workers enable it from their own environment only.
-  if (result.status === ENABLED) {
-    process.env.NODE_COMPILE_CACHE = result.directory
-  }
+  process.env.NODE_COMPILE_CACHE ??= result.directory
   return result.directory
 }
