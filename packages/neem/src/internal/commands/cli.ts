@@ -1,7 +1,7 @@
-import * as module from 'node:module'
 import { resolve } from 'node:path'
 
 import type { NeemTestProbe } from '../test-probe.ts'
+import { enableCompileCache } from '../compile-cache.ts'
 import { MANIFEST_FILE } from '../manifest/manifest.ts'
 import { enableDefaultSourceMaps } from '../source-maps.ts'
 import { createNeemTestProbe } from '../test-probe.ts'
@@ -131,6 +131,7 @@ async function serveBuiltOutput(options: {
   signal: AbortSignal
   probe: NeemTestProbe | undefined
 }): Promise<void> {
+  enableCompileCache()
   // Loaded on demand: `build` and `--help` never start a host.
   const { loadRuntimeSnapshot, runHostUntilClosed } =
     await import('../host/bootstrap.ts')
@@ -162,14 +163,10 @@ export async function runDevCommand(
   const { DevSession } = await import('../dev/session.ts')
   // Load before spawning services so config evaluation and runtime workers inherit the values.
   await loadCliEnvFiles(args['env-files'])
-  if (args.cache && 'enableCompileCache' in module) {
-    const result = module.enableCompileCache({ directory: args.cacheDir })
-    if (result && typeof result === 'object') {
-      const { status, directory } = result
-      if (status === module.constants.compileCacheStatus.ENABLED) {
-        process.env.NODE_COMPILE_CACHE = directory
-        console.log(`Node.js compile cache enabled at ${directory}`)
-      }
+  if (args.cache) {
+    const directory = enableCompileCache(args.cacheDir)
+    if (directory) {
+      console.log(`Node.js compile cache enabled at ${directory}`)
     }
   }
   const cwd = process.cwd()

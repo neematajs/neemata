@@ -12,6 +12,7 @@ import type {
 import type {
   NeemMode,
   NeemRecoveryConfig,
+  NeemWorkerResourceLimits,
 } from '../../../../src/shared/types.ts'
 import type { AppWorkerData } from '../fixtures/app.worker.ts'
 import { createHostHooks } from '../../../../src/internal/hooks.ts'
@@ -40,6 +41,7 @@ export function createSupervisor(options: {
   // `false` declares no runtime host, like most applications.
   host?: false
   livenessTimeout?: number
+  resourceLimits?: NeemWorkerResourceLimits
   stopTimeout?: number
   recoveryAttempts?: number
   recoveryStableAfterMs?: number
@@ -76,7 +78,7 @@ export function createSupervisor(options: {
         recovery: options.recovery,
         livenessTimeout: options.livenessTimeout,
       },
-      runtimes: { app: {} },
+      runtimes: { app: { resourceLimits: options.resourceLimits } },
     },
     runtimes: {
       app: {
@@ -151,6 +153,8 @@ export function listenToWorkers() {
     crash: (id: string) => channel.postMessage({ crash: id }),
     /** Keeps the worker's thread busy, deaf to the host, for `ms`. */
     busy: (id: string, ms: number) => channel.postMessage({ busy: id, ms }),
+    /** Fills the worker's heap until it hits its limit. */
+    leak: (id: string) => channel.postMessage({ leak: id }),
     release: (id: string) => channel.postMessage({ release: id }),
     waitFor: async (event: string, timeoutMs = 10_000) => {
       const until = Date.now() + timeoutMs

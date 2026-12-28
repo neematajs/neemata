@@ -177,6 +177,26 @@ Empty values are ignored. Port overrides must be integers from 0 to 65535.
 Enabling TLS with no built TLS config requires both paths. With built TLS,
 either path can be overridden separately.
 
+## Worker memory
+
+`worker.resourceLimits` in a runtime declaration sets V8 heap limits for each of
+its worker threads, in MiB:
+
+```ts
+export default defineRuntime({
+  planner: './neem.planner.ts',
+  worker: {
+    entry: './neem.worker.ts',
+    resourceLimits: { maxOldGenerationSizeMb: 512 },
+  },
+})
+```
+
+A worker that exceeds its limit dies alone and is recovered. Without one, every
+worker may use as much heap as the whole process, so in a small container a leak
+can get the server killed instead. Leave room for memory outside the V8 heap,
+such as buffers, which the limits do not cover. Bun ignores them.
+
 ## Logger and Plugins
 
 Inline logger options use `NeemLoggerOptions` (`pinoOptions`, `destinations`),
@@ -184,7 +204,10 @@ but only JSON-serializable settings survive the manifest. For streams,
 transports, functions, or env-sensitive setup, set `logger` to a module entry
 that default-exports a Pino `Logger`; open resources there. Logger modules load
 in the contexts that use them, not as a shared cross-thread instance. Default
-levels are `debug` in development and `info` in production.
+levels are `debug` in development and `info` in production. Without
+`destinations`, development prints coloured text and production, `neem preview`
+included, writes one JSON object per line to stdout; pipe it through
+`pino-pretty` to read it.
 
 A plugin declaration has `{ name, entry?, options?, build? }`; use
 `definePlugin` or a package helper. `name` must be nonempty; keep `options`

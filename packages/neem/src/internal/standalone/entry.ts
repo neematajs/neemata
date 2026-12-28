@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import * as Effect from 'effect/Effect'
 
 import { runHostUntilClosed } from '../../bootstrap.ts'
+import { enableCompileCache } from '../compile-cache.ts'
 import { MANIFEST_FILE } from '../manifest/manifest.ts'
 import { loadSnapshot } from '../snapshot.ts'
 import { toFilePath } from '../utils.ts'
@@ -19,6 +20,7 @@ export type StandaloneStartOptions = {
 export async function startStandalone(
   options: StandaloneStartOptions,
 ): Promise<void> {
+  enableCompileCache()
   const outDir = toFilePath(options.outDir)
   const snapshot = await Effect.runPromise(
     loadSnapshot({

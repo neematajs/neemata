@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { threadId } from 'node:worker_threads'
 
 import { pino } from 'pino'
@@ -52,7 +54,8 @@ describe('Neem logger', () => {
     expect(JSON.parse(errorLines[0])).toMatchObject({
       err: { message: 'outer', cause: { message: 'inner' } },
     })
-    expect(logger.bindings().$label).toBe('neem')
+    // Repeated keys are not portable JSON.
+    expect(errorLines[0].match(/"\$label"/g)).toHaveLength(1)
   })
 
   it('accepts a plain destination stream using the info threshold', () => {
@@ -67,6 +70,29 @@ describe('Neem logger', () => {
 
     expect(lines).toHaveLength(1)
     expect(JSON.parse(lines[0]).msg).toBe('visible')
+  })
+
+  it('writes one JSON line per message by default in production', async () => {
+    const script = `
+      const { createDefaultLogger } = await import(${JSON.stringify(
+        new URL('../../src/internal/logger.ts', import.meta.url).href,
+      )})
+      const logger = createDefaultLogger('production')
+      logger.error({ err: new Error('boom') }, 'failed')
+      process.exit(0)
+    `
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ['--input-type=module', '-e', script],
+      { env: { ...process.env, NODE_ENV: 'production' } },
+    )
+    const lines = stdout.trimEnd().split('\n')
+    expect(lines).toHaveLength(1)
+    expect(JSON.parse(lines[0])).toMatchObject({
+      level: 50,
+      msg: 'failed',
+      err: { message: 'boom' },
+    })
   })
 
   it('disables the default logger during tests', () => {

@@ -154,8 +154,18 @@ const manifestLifecycleConfigSchema = Schema.Struct({
   ),
 })
 
+const heapLimitSchema = Schema.optional(
+  Schema.Number.check(Schema.isGreaterThan(0)),
+)
+
 const manifestRuntimeConfigSchema = Schema.Struct({
   proxy: Schema.optional(manifestRuntimeProxySchema),
+  resourceLimits: Schema.optional(
+    Schema.Struct({
+      maxOldGenerationSizeMb: heapLimitSchema,
+      maxYoungGenerationSizeMb: heapLimitSchema,
+    }),
+  ),
 })
 
 const manifestConfigSchema = Schema.Struct({

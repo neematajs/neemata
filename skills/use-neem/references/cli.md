@@ -30,6 +30,14 @@ neem start [runtime[,runtime...]] [--config <file>] [--outDir <dir>]
   build output; `--outDir` overrides it without evaluating the config.
 - Dev enables Node's compile cache when the API is available. Use `--no-cache`
   to disable it or `--cacheDir` to choose its directory.
+- `start`, `preview`, and generated `start.js` enable it too, in Node's default
+  directory under the system's temporary one. It lowers startup time and memory
+  only once it is warm: where that directory does not survive a restart, such
+  as in containers, point `NODE_COMPILE_CACHE` at one that does.
+  `NODE_DISABLE_COMPILE_CACHE=1` turns it off.
+- A build that fails puts the previous output back. While it runs, that output
+  waits in `.neem-previous` inside the output directory; a killed build leaves
+  it there, and the next build restores it or replaces it.
 
 ## Runtime Selection
 

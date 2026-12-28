@@ -177,6 +177,8 @@ export class Thread {
         workerData: this.workerData(),
         transferList: [this.transferPort],
         env,
+        resourceLimits:
+          snapshot.config.runtimes[this.runtimeName]?.resourceLimits,
         group: ThreadRpcs,
         tracing: settings.tracing,
         registry: this.options.context.registry,
