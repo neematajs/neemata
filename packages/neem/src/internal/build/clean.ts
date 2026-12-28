@@ -39,6 +39,7 @@ const OUTPUT_ENTRIES = [
   MANIFEST_FILE,
 ]
 const PREVIOUS_DIR = '.neem-previous'
+const DISCARDED_DIR = '.neem-discarded'
 
 export async function cleanNeemOutDir(outDir: string): Promise<void> {
   await Promise.all(
@@ -50,8 +51,7 @@ export async function cleanNeemOutDir(outDir: string): Promise<void> {
 
 /**
  * Runs `build` against an output directory cleared of Neem's files. The
- * previous output is set aside meanwhile and put back when the build fails, so
- * a failed build never leaves less than there was.
+ * previous output is set aside meanwhile and put back when the build fails.
  *
  * The build writes to its final place instead of a staging directory, because
  * plugins and source maps record paths relative to it.
@@ -61,20 +61,35 @@ export async function replaceNeemOutput<T>(
   build: () => Promise<T>,
 ): Promise<T> {
   const previous = resolve(outDir, PREVIOUS_DIR)
-  // Left by a build that was killed: it holds the last complete output, and
-  // what is beside it is partial.
-  if (!existsSync(previous)) await moveOutput(outDir, previous)
+  const discarded = resolve(outDir, DISCARDED_DIR)
+  const restore = async () => {
+    await moveOutput(previous, outDir)
+    await rm(previous, { recursive: true, force: true })
+  }
+  // A build that was killed leaves the output it set aside, and what is beside
+  // it is partial.
+  if (!existsSync(previous)) {
+    try {
+      await moveOutput(outDir, previous)
+    } catch (error) {
+      await restore()
+      throw error
+    }
+  }
   await cleanNeemOutDir(outDir)
   let result: T
   try {
     result = await build()
   } catch (error) {
     await cleanNeemOutDir(outDir)
-    await moveOutput(previous, outDir)
-    await rm(previous, { recursive: true, force: true })
+    await restore()
     throw error
   }
-  await rm(previous, { recursive: true, force: true })
+  // Renamed first, so a build killed while it deletes leaves nothing that
+  // looks like an output set aside.
+  await rm(discarded, { recursive: true, force: true })
+  await rename(previous, discarded)
+  await rm(discarded, { recursive: true, force: true })
   return result
 }
 

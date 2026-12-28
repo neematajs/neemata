@@ -212,7 +212,7 @@ export type NeemRuntimeWorkerDeclaration = {
   build?: NeemRuntimeBuildConfig
   /**
    * V8 heap limits of each worker thread, in MiB. A worker that exceeds them
-   * dies alone and is recovered; without them every worker may use as much as
+   * fails like one that crashed; without them every worker may use as much as
    * the whole process, so a leak can get the process killed instead. They do
    * not cover memory outside the V8 heap, such as buffers. Bun ignores them.
    */

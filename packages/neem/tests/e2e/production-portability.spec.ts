@@ -14,6 +14,50 @@ import {
 } from './support/e2e.ts'
 
 describe('Neem production portability', () => {
+  // Bun ignores heap limits of workers.
+  it.skipIf(process.versions.bun !== undefined)(
+    'gives the workers of a built start.js their heap limit and a compile cache',
+    async () => {
+      const { copiedOutDir, fixture } = await buildCopiedFixture({
+        config: 'replace-worker',
+      })
+      const temporary = await createTempDir('neem-compile-cache-')
+      const start = async (env: Record<string, string>) => {
+        const node = spawnNode([resolve(copiedOutDir, 'start.js')], {
+          env: {
+            NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile,
+            NEEM_SERVER_PORT: '0',
+            TMPDIR: temporary,
+            ...env,
+          },
+        })
+        const known = (await readRuntimeEvents(fixture.eventsFile)).length
+        const started = await waitFor(
+          async () => {
+            const events = await readRuntimeEvents(fixture.eventsFile)
+            const starts = events
+              .slice(known)
+              .filter((event) => event.event === 'replace-worker-start')
+            return starts.length === 2 && starts
+          },
+          30_000,
+          () => formatSpawnedOutput(node),
+        )
+        await node.stop()
+        return started
+      }
+
+      for (const event of await start({})) {
+        expect(event.heapLimitMb).toBe(128)
+        expect(event.compileCache).toContain(temporary)
+      }
+      for (const event of await start({ NODE_DISABLE_COMPILE_CACHE: '1' })) {
+        expect(event.compileCache).toBeUndefined()
+      }
+    },
+    60_000,
+  )
+
   it('starts a copied production build after original source fixtures are removed', async () => {
     const { copiedOutDir, fixture } = await buildCopiedFixture({
       config: 'plugin',

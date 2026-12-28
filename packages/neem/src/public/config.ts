@@ -96,7 +96,8 @@ function mergeRuntimeProxyConfig(
   }
 }
 
-// Worker and host declarations share the same {entry, build} merge shape.
+// Worker and host declarations merge alike: only `build` is merged deeper, any
+// other field of the user's layer replaces the common one.
 function mergeEntryDeclaration<
   T extends { entry?: NeemEntryInput; build?: NeemRuntimeBuildConfig },
 >(common: Partial<T> | undefined, user: Partial<T> | undefined): T | undefined {

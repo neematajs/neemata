@@ -13,6 +13,7 @@ import type { RuntimeSnapshot } from './manifest/snapshot.ts'
 import { callHook, hookCall, lifecycleOf, withHookTimeout } from './context.ts'
 import { invoke } from './hooks.ts'
 import { attempt, boundedScope, releaseStep } from './lifetime.ts'
+import { childLogger } from './logger.ts'
 import { importDefault } from './utils.ts'
 
 export type PluginFactory<Options = unknown> = (
@@ -70,7 +71,7 @@ export const acquirePlugins = (
             name: plugin.name,
             mode: snapshot.mode,
             options: plugin.options,
-            logger: snapshot.logger,
+            logger: childLogger(snapshot.logger, 'neem'),
             getHealth,
           }),
         ),

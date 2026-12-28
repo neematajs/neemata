@@ -201,7 +201,8 @@ export default defineRuntime({
 })
 ```
 
-A worker that exceeds its limit dies alone and is recovered. Without one, every
+A worker that exceeds its limit is recovered like a
+[crashed one](cli.md#start-failure-and-shutdown). Without a limit, every
 worker may use as much heap as the whole process, so in a small container a leak
 can get the server killed instead. Leave room for memory outside the V8 heap,
 such as buffers, which the limits do not cover. Bun ignores them.
