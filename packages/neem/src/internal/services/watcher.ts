@@ -174,9 +174,8 @@ export class WatcherService {
 
     const compiled = await graphWatcher.ready
     this.graphWatcher = graphWatcher
-    this.closePatches = servePatches(
-      this.options.outDir,
-      (runtimeName, query) => graphWatcher.renderPatch(runtimeName, query),
+    this.closePatches = servePatches(this.options.outDir, (pull) =>
+      graphWatcher.renderPatch(pull),
     )
     return this.writeManifestSnapshot(compiled)
   }

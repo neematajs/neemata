@@ -84,10 +84,17 @@ type WorkerSlot = {
  * still current listens, so a released run cannot steer its successor.
  */
 type RuntimeRun = {
+  readonly id: number
   readonly lifetime: Lifetime
   readonly failure: Deferred.Deferred<never, Error>
   slots: readonly WorkerSlot[]
 }
+
+// Numbers every run of this process, so a later run of a runtime always has a
+// higher id, also across supervisors. A run starts only once the threads of the
+// one before it exited, which lets the watcher retire their patch files as soon
+// as it hears from a later run.
+let runs = 0
 
 /**
  * Sole owner of one runtime. A start or a recovery is the runtime's one
@@ -318,6 +325,7 @@ export class RuntimeSupervisor {
     return Effect.gen({ self: this }, function* () {
       const lifetime = this.lifetime.fork()
       const run: RuntimeRun = {
+        id: ++runs,
         lifetime,
         failure: Deferred.makeUnsafe(),
         slots: [],
@@ -488,6 +496,7 @@ export class RuntimeSupervisor {
         context: this.options.context,
         snapshot: this.options.snapshot,
         runtimeName: this.name,
+        run: run.id,
         plan,
         index,
         onFailure: (error) => this.onWorkerFailure(run, slot, error),

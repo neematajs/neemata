@@ -10,6 +10,7 @@ import type { ManifestLogger } from '../manifest/manifest.ts'
 export type RuntimeWorkerData = {
   mode: NeemMode
   runtimeName: string
+  run: number
   name: string
   data: unknown
   artifact: NeemResolvedArtifact

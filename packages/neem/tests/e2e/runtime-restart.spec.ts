@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises'
+import { readdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -178,10 +178,20 @@ export default defineConfig({
       30_000,
     )
     expect(fallback.reason).toContain('patch budget')
+    const retired = await patchFiles(fixture)
+    expect(retired.length).toBeGreaterThan(0)
     await instances(fixture, neem, 'v4', 1)
     expect(
       neem.events().filter((event) => event.event === 'runtime:thread-stopped'),
     ).toHaveLength(2)
+
+    // The first patch the new threads pull retires the old threads' files.
+    await editMarker(fixture, neem, 'v4', 'v5')
+    await instances(fixture, neem, 'v5', 2)
+    await waitFor(async () => {
+      const files = await patchFiles(fixture)
+      return files.length > 0 && !files.some((file) => retired.includes(file))
+    })
   }, 60_000)
 
   it('refreshes a stale bundle after host-internal crash recovery', async () => {
@@ -535,6 +545,11 @@ function patchable(neem: SpawnedNeem, since?: number) {
     runtimeName: 'api',
     since,
   })
+}
+
+async function patchFiles(fixture: { outDir: string }): Promise<string[]> {
+  const files = await readdir(fixture.outDir, { recursive: true })
+  return files.filter((file) => file.includes('__neem_patch_'))
 }
 
 function editMarker(
