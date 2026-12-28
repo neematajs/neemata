@@ -491,10 +491,10 @@ async function watchWorkerTarget(
   let updatesApplied = Promise.resolve()
   // A failed asset write fails the next update, which needs those assets.
   let assetFailure: Error | undefined
-  // Every patch file on disk, with the latest runtime run that pulled it.
+  // Every patch file on disk, with the runtime run that pulled it.
   const patchFiles = new Map<string, { run: number; written: Promise<void> }>()
   let latestRun = 0
-  let patchesRetired = Promise.resolve()
+  let patchesRetired: Promise<unknown> = Promise.resolve()
 
   await mkdir(target.outDir, { recursive: true })
   const { output, ...input } = createRolldownOptions(target, metadata)
@@ -625,29 +625,29 @@ async function watchWorkerTarget(
   }
 
   // Threads of one runtime usually send the same query, so a patch is named
-  // by its content and written once; a second writer would truncate the file
-  // under a thread importing it.
+  // by its run and content and written once; a second writer would truncate the
+  // file under a thread importing it.
   async function renderPatch({
     run,
     query,
   }: PatchPull): Promise<RenderedPatch> {
     const response = await engine.renderPatch(query)
     if (response.type === 'Reload') return response
+    if (run > latestRun) {
+      latestRun = run
+      retirePatches()
+    }
     const { code, sourcemap } = response
-    const name = `__neem_patch_${createHash('sha256')
+    const name = `__neem_patch_${run}_${createHash('sha256')
       .update(code)
       .update(sourcemap ?? '')
       .digest('hex')
       .slice(0, 16)}.js`
-    let file = patchFiles.get(name)
-    if (file) {
-      file.run = Math.max(file.run, run)
-    } else {
+    let written = patchFiles.get(name)?.written
+    if (!written) {
       // The map is prepared for a patch file in outDir. Without a map,
       // `code` is either unmapped or ends with an inline one.
-      const written = (async () => {
-        // A retired patch rendered again must not lose its new file.
-        await patchesRetired
+      written = (async () => {
         if (sourcemap) {
           await writeOutputFile(target.outDir, `${name}.map`, sourcemap)
         }
@@ -659,44 +659,29 @@ async function watchWorkerTarget(
             : code,
         )
       })()
-      const added = { run, written }
-      file = added
-      patchFiles.set(name, added)
-      written.catch(() => {
-        if (patchFiles.get(name) === added) patchFiles.delete(name)
-      })
+      patchFiles.set(name, { run, written })
+      written.catch(() => patchFiles.delete(name))
     }
-    if (run > latestRun) {
-      latestRun = run
-      retirePatches()
-    }
-    await file.written
+    await written
     return { type: 'Patch', file: resolve(target.outDir, name) }
   }
 
   // A pull from a later run proves that every thread of the earlier ones has
   // exited: nothing imports their patches or maps an error through them now.
   // Files of the current run stay, since its threads may do both at any time;
-  // `maxPatches` bounds them.
+  // `maxPatches` bounds them. A file that cannot be removed is left to the next
+  // watcher start, which cleans the output directory.
   function retirePatches(): void {
-    const retired = [...patchFiles].filter(([, { run }]) => run < latestRun)
-    for (const [name] of retired) patchFiles.delete(name)
-    const previous = patchesRetired
-    patchesRetired = (async () => {
-      await previous
-      // A file that cannot be removed is left to the next watcher start, which
-      // cleans the output directory.
-      await Promise.allSettled(
-        retired.map(async ([name, { written }]) => {
-          await written.catch(() => {})
-          const file = resolve(target.outDir, name)
-          await Promise.all([
-            rm(file, { force: true }),
-            rm(`${file}.map`, { force: true }),
-          ])
-        }),
-      )
-    })()
+    const removals = [...patchFiles]
+      .filter(([, { run }]) => run < latestRun)
+      .map(async ([name, { written }]) => {
+        patchFiles.delete(name)
+        await written.catch(() => {})
+        const file = resolve(target.outDir, name)
+        await rm(file, { force: true })
+        await rm(`${file}.map`, { force: true })
+      })
+    patchesRetired = Promise.allSettled([patchesRetired, ...removals])
   }
 
   async function applyOutput(

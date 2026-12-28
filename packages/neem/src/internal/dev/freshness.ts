@@ -79,8 +79,9 @@ export class DevFreshness {
   }
 
   /**
-   * What a worker patch for this runtime resumes. The patch means the worker
-   * builds again, so a restart deferred on its stale output can run now. A
+   * What a worker patch for this runtime, or a refresh of its output that
+   * outlived its request, resumes. Either means the worker builds again, so a
+   * restart deferred on its stale output can run now. A
    * deferred host restart is session-wide and wins over any runtime's own; it
    * resumes even on fresh output, since a reload or recovery may have
    * refreshed the output it was waiting for without running it.
