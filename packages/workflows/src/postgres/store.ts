@@ -602,14 +602,18 @@ function load({ held, units, open, linked, results }: LoadShape) {
       results
         ? `(
       SELECT coalesce(jsonb_agg(jsonb_build_array(
-        (SELECT ${nodes.row} FROM workflow_nodes
-         WHERE run_id = (node->>0)::uuid AND name = node->>1),
+        CASE WHEN target.run_id IS NOT NULL THEN ${nodes.row} END,
         (SELECT coalesce(jsonb_agg(${children.row}
             ORDER BY ordinal, child_key), '[]'::jsonb)
          FROM workflow_node_children
-         WHERE run_id = (node->>0)::uuid AND node_name = node->>1)
+         WHERE run_id = (node->>0)::uuid AND node_name = node->>1),
+        CASE WHEN target.run_id IS NULL THEN
+          (SELECT count(*) FROM workflow_nodes WHERE run_id = (node->>0)::uuid)
+        END
       ) ORDER BY place), '[]'::jsonb)
       FROM jsonb_array_elements(${$('results')}::jsonb) WITH ORDINALITY AS wanted(node, place)
+      LEFT JOIN workflow_nodes AS target
+        ON target.run_id = (node->>0)::uuid AND target.name = node->>1
     )`
         : `'[]'::jsonb`
     },
@@ -698,6 +702,7 @@ type Loaded = {
   readonly results: readonly (readonly [
     node: unknown[] | null,
     children: readonly unknown[][],
+    nodeCount: number | null,
   ])[]
   readonly keys: readonly (readonly [key: string, runId: string])[]
   readonly definitions: readonly (readonly [key: string, value: unknown])[]
@@ -1559,11 +1564,12 @@ export const make = Effect.fnUntraced(function* (
     )
     const nodeResults = new Map(
       results.map((read, index): [string, ChildResults] => {
-        const [node, rows] = loaded.results[index]!
+        const [node, rows, nodeCount] = loaded.results[index]!
         return [
           resultsKey(read),
           {
             node: node === null ? undefined : nodes.decode(node),
+            ...(nodeCount === null ? {} : { nodeCount }),
             children: rows.map((row) => children.decode(row)),
           },
         ]

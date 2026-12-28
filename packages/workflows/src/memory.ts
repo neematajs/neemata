@@ -377,9 +377,9 @@ function childResults(
   nodeName: string,
 ): ChildResults {
   const node = owner?.nodes.get(nodeName)
-  const children = node
-    ? Array.from(owner!.siblings.get(nodeName)?.all.values() ?? [])
-    : []
+  if (!owner || !node)
+    return { node, children: [], nodeCount: owner?.nodes.size ?? 0 }
+  const children = Array.from(owner.siblings.get(nodeName)?.all.values() ?? [])
   return { node, children: children.sort(byOrdinal) }
 }
 

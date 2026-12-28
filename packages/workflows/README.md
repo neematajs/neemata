@@ -2177,9 +2177,11 @@ only through a durable store. Details, logging and stopping:
 ### From 0.21
 
 - **The PostgreSQL schema is generation 10.** It changes indexes and drops a
-  foreign key, and no column: stop the workers, run `Postgres.migrateFrom9`,
-  or generate the migration from `createSchema()`, and deploy. It builds an
-  index over every run kept: see
+  foreign key, and no column. Stop the workers, run `Postgres.migrateFrom9`,
+  check with `Postgres.verify`, and start the new release. Runs cannot be
+  written while it builds an index over every run kept, and there is no
+  migration back. One generated from `createSchema()` has to set the version
+  row as well: see
   [Migrating from generation 9](./src/postgres/README.md#migrating-from-generation-9).
 - **Reads of a run do not wait for its commits.** `Client.getDetail`,
   `inspect`, `list`, `read`, `watch` and `wait` show what is committed as they
@@ -2374,7 +2376,7 @@ case:
 2. Stop every process of the old engine.
 3. Upgrade the storage as below, then start the new engine.
 
-**PostgreSQL: generation 4 to 9.** `0.18.0-alpha.4` installs schema
+**PostgreSQL: generation 4 to 10.** `0.18.0-alpha.4` installs schema
 generation 4; a database at an earlier generation applies that release's
 upgrades to 4 first. The migration keeps history, identity keys and
 schedules in place, all unversioned, and rebuilds the command queue. It

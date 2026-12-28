@@ -125,9 +125,9 @@ is read no further: neither its attempt nor its run. A window is counted in
 children of any other node are read all, and a map the scope does not name
 has none read. Then the current attempt of each child read, by id. A node's
 results are the node whole and all its children by ordinal, which
-`workflow_children_ordinal_idx` holds in order. Both are guarded and held as
-a run loaded
-whole is: the run's guard is taken alone, and its row and its parent's are
+`workflow_children_ordinal_idx` holds in order. When the named node is absent,
+the results read counts the run's nodes for the ordinal of an early input.
+Both reads are guarded and held as a run loaded whole is: the run's guard is taken alone, and its row and its parent's are
 key-shared.
 
 A run opened is shown, too, the run of each child read that has not ended,
@@ -173,7 +173,7 @@ and a prepared statement's plan takes each list it is given for a hundred
 rows, so each list is read by the keys of its table. Before it is sent, what the
 mutation writes of what runs own is checked against what was read: a run
 loaded whole or created, or else what a unit, an open read or a results
-read found, what an open read found absent, and attempts with an id of this
+read found, what an open or counted results read found absent, and attempts with an id of this
 transaction under a child it may write. A guard held is not a record seen,
 and a window of a map's children is not all of them. A run is written over
 only where its record was read: any other is created, and refused when it
@@ -345,8 +345,25 @@ transaction; `MIGRATION_FROM_9_SQL` is the same as a script, and
 `migrateFrom9` runs it. It rewrites no row, but `workflow_runs_active_idx` is
 built over every run kept, and runs cannot be written meanwhile: that is what
 takes time that grows with the history, here and in the migrations below,
-which all end with these steps. Stop the workers of the older release first:
-their code knows no generation 10.
+which all end with these steps.
+
+1. Stop the workers of the older release, and whatever else starts or reads
+   runs: its code knows no generation 10, and the migration locks these tables
+   until it commits.
+2. Take a backup, or be ready to go forward only. There is no migration back,
+   and the older release refuses a database at 10.
+3. Run `migrateFrom9`, or your own migration as below.
+4. Run `Postgres.verify`, and start the new release once it passes.
+
+### With Drizzle
+
+A migration generated from `createSchema()` changes the schema and leaves the
+row that names its generation at 9, which `verify` refuses. Add the update to the
+end of the generated file, so that both are of one transaction:
+
+```sql
+UPDATE workflow_schema_version SET version = 10 WHERE id = 1;
+```
 
 ## Migrating from generation 8
 

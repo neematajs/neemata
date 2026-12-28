@@ -421,6 +421,37 @@ describe('the schema', slow, () => {
     }).pipe(Effect.provide(database)),
   )
 
+  it.live(
+    'a migration of the schema alone needs the documented version update',
+    () =>
+      Effect.gen(function* () {
+        yield* generation4
+        const run = (statements: readonly string[]) =>
+          Effect.flatMap(PgliteClient.PgliteClient, ({ pglite }) =>
+            Effect.promise(() =>
+              pglite.exec(`BEGIN; ${statements.join(';\n')}; COMMIT;`),
+            ),
+          )
+        // What Drizzle generates from `createSchema()` stops before the version.
+        yield* run([
+          ...Postgres.MIGRATION_FROM_4.slice(
+            0,
+            -Postgres.MIGRATION_FROM_9.length,
+          ),
+          'UPDATE workflow_schema_version SET version = 9',
+          ...Postgres.MIGRATION_FROM_9.slice(0, -1),
+        ])
+        const refused = yield* Effect.exit(Postgres.verify)
+        expect(
+          String(Exit.isFailure(refused) && Cause.squash(refused.cause)),
+        ).toContain('generation [9], expected [10]')
+        yield* run([
+          'UPDATE workflow_schema_version SET version = 10 WHERE id = 1',
+        ])
+        yield* Postgres.verify
+      }).pipe(Effect.provide(database)),
+  )
+
   it.live('the migration as one script does the same', () =>
     Effect.gen(function* () {
       const expected = yield* installed

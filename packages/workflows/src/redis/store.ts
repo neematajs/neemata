@@ -501,11 +501,12 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
         ),
         childResults: new Map(
           results.map(([key], index): [string, ChildResults] => {
-            const [node, input, children] = resultFields[index]!
+            const [node, input, children, nodeCount] = resultFields[index]!
             return [
               key,
               {
                 node: node === null ? undefined : whole(node, input),
+                ...(nodeCount === undefined ? {} : { nodeCount }),
                 children: children.map((child) => JSON.parse(child)),
               },
             ]

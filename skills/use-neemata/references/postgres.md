@@ -106,6 +106,10 @@ The schema is generation **10**. The application owns production migrations.
   `searchIndexes: true` adds GIN indexes for the `tags` / `input` list
   filters, at a cost on every run write. The optional `drizzle-orm` peer is
   `>=1.0.0-rc.4 <2.0.0`.
+- A migration generated from `createSchema()` does not touch the row that names
+  the generation. Append
+  `UPDATE workflow_schema_version SET version = 10 WHERE id = 1;` to it, in the
+  same transaction, or `verify` refuses the database.
 - `Postgres.verify` dies unless the schema on `search_path` is generation 10
   with the columns and indexes the adapter needs. Run it at startup;
   building the layer verifies nothing.

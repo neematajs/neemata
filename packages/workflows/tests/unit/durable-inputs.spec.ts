@@ -110,6 +110,15 @@ describe('inputs of durable workflows', () => {
         // Both answers before any pass: the second long before its prompt.
         yield* Client.send(Session, run.id, 'answer', 'a', { text: 'one' })
         yield* Client.send(Session, run.id, 'answer', 'b', { text: 'two' })
+        expect(
+          (yield* records(run.id)).nodes.map(({ name, operation }) => [
+            name,
+            operation?.ordinal,
+          ]),
+        ).toEqual([
+          ['@answer:a', 0],
+          ['@answer:b', 1],
+        ])
         yield* serve(sessions)
 
         const { run: done } = yield* records(run.id)
