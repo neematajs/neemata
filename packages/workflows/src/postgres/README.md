@@ -164,10 +164,11 @@ added to locks already held. Two commits therefore never wait on each other,
 whatever order their plans ask in.
 
 The plan then runs on what was read under the locks, and its mutation is one
-statement: records, keys, definitions, acknowledged claims, new commands and
-their hints are applied together or not at all. The load and the commit are
+statement: records, keys, definitions, acknowledged claims and new commands
+are applied together or not at all. A plan that writes nothing sends none. The
+load and the commit are
 each made of the parts the scope and the mutation have, and nothing of the
-others, and a plan that writes nothing sends no commit at all: the database plans and runs every part of a statement, empty or not,
+others: the database plans and runs every part of a statement, empty or not,
 and a prepared statement's plan takes each list it is given for a hundred
 rows, so each list is read by the keys of its table. Before it is sent, what the
 mutation writes of what runs own is checked against what was read: a run
@@ -312,7 +313,10 @@ same statement, makes it due no later than its own would have been
 
 The predicate of `workflow_commands_lane_idx` also says `seq > 0`, which is
 always so: a claim names it, and nothing else does, so no other statement is
-planned to scan that index whole while the queue is short. Dead commands are
+planned to scan that index whole while the queue is short. The table itself
+may still be scanned, by a plan a connection cached after the short queue was
+analyzed: a queue that then grows by tens of thousands costs each claim and
+commit milliseconds more, until autovacuum analyzes it again. Dead commands are
 found by their key in `workflow_commands_dead_key_idx`, as every commit that
 queues a command removes those of its key.
 

@@ -70,7 +70,9 @@ export const UNENDED = `status NOT IN (${STATUSES.terminal
  * it says what is always so, for the index to serve a claim alone: any other
  * statement about commands that are not dead would have an index to scan
  * whole, which a plan made while the queue is short takes for the cheapest
- * way to a few of them, and keeps when it is long.
+ * way to a few of them, and keeps when it is long. It is no help against a
+ * scan of the table, which such a plan may choose once the short queue was
+ * analyzed: that lasts until the table is analyzed again.
  */
 export const LANED = 'dead_at IS NULL AND seq > 0'
 
@@ -96,18 +98,6 @@ function written({ path, type }: Field) {
   if (type === 'text') return `x #>> ${at(path)}`
   return `(x #>> ${at(path)})::${type}`
 }
-
-/**
- * What a write leaves in a column. A payload is mostly as it was: a run and
- * what it owns are written whole at every change of status. One that is equal
- * is kept as the row has it, which a large one is stored apart from: the row
- * goes on naming what is stored, and it is not written again.
- */
-const kept = ({ column, type }: Field, stored: string, value: string) =>
-  type === 'json'
-    ? `CASE WHEN ${stored}.${column} IS NOT DISTINCT FROM ${value}
-        THEN ${stored}.${column} ELSE ${value} END`
-    : value
 
 /** The field's value in a row array; NULL is a field that is not set. */
 function read({ column, type }: Field) {
@@ -172,7 +162,12 @@ function rows<Stored extends object>(
     row,
     /** Every such row, as one JSON array of arrays. */
     rows: `coalesce(jsonb_agg(${row} ORDER BY ${keyColumns.join(', ')}), '[]'::jsonb)`,
-    /** Writes the records of the JSON array `param`, whole, over their rows. */
+    /**
+     * Writes the records of the JSON array `param`, whole, over their rows. A
+     * payload is mostly as it was, as a record is written at every change of
+     * status: an equal one is kept as the row has it, and a large one, which
+     * is stored apart from its row, is then not written again.
+     */
     upsert: (param: string) => `
       INSERT INTO ${name} (${names.join(', ')})
       SELECT ${fields.map(written).join(', ')}
@@ -180,9 +175,12 @@ function rows<Stored extends object>(
       ON CONFLICT (${keyColumns.join(', ')}) DO UPDATE SET
         ${fields
           .filter(({ column }) => !keyColumns.includes(column))
-          .map(
-            (field) =>
-              `${field.column} = ${kept(field, name, `EXCLUDED.${field.column}`)}`,
+          .map(({ column, type }) =>
+            type === 'json'
+              ? `${column} = CASE
+                  WHEN ${name}.${column} IS NOT DISTINCT FROM EXCLUDED.${column}
+                  THEN ${name}.${column} ELSE EXCLUDED.${column} END`
+              : `${column} = EXCLUDED.${column}`,
           )
           .join(', ')}`,
     /**
@@ -193,10 +191,7 @@ function rows<Stored extends object>(
       UPDATE ${name} AS stored SET
         ${fields
           .filter(({ column }) => !keyColumns.includes(column))
-          .map(
-            (field) =>
-              `${field.column} = ${kept(field, 'stored', `(${written(field)})`)}`,
-          )
+          .map((field) => `${field.column} = ${written(field)}`)
           .join(', ')}
       FROM jsonb_array_elements(${param}::jsonb) AS x
       WHERE ${keyFields

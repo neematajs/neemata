@@ -1,3 +1,4 @@
+import * as Context from 'effect/Context'
 import * as SecureRandom from 'effect/crypto/SecureRandom'
 import * as Effect from 'effect/Effect'
 import * as Latch from 'effect/Latch'
@@ -134,8 +135,8 @@ function invalid({ maxDeliveries, channel, answerTimeoutMs }: PostgresOptions) {
 export const CHANNEL = 'workflow_hints'
 const KIND = 'kind:'
 const TOPIC = 'topic:'
-// A payload the server would refuse must not fail the commit that hints it:
-// a longer topic is not hinted, which a hint may always be.
+// A payload the server refuses would lose every hint sent with it: a longer
+// topic is not hinted, which a hint may always be.
 const MAX_TOPIC = 2_000
 /** How long a store that closes waits for its last hints to be sent. */
 const CLOSE_MS = 1_000
@@ -1390,7 +1391,12 @@ export const make = Effect.fnUntraced(function* (
         yield* Effect.ignore(ask(TELL, [channel, payloads]))
         if (untold.size === 0) told.openUnsafe()
       }
-    }),
+      // Of no transaction the store is made in, which it outlives.
+    }).pipe(
+      Effect.updateContext((context: Context.Context<never>) =>
+        Context.omit(sql.transactionService)(context),
+      ),
+    ),
   )
   // A process that starts a run and ends still tells of it, but does not wait
   // long for a silent database: nor for the statement then interrupted, which

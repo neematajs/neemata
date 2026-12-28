@@ -1,15 +1,18 @@
 import type { Vitest } from '@effect/vitest'
 import type * as Scope from 'effect/Scope'
+import { PgClient } from '@effect/sql-pg'
 import { PgliteClient } from '@effect/sql-pglite'
 import { describe, expect, it, layer } from '@effect/vitest'
 import { getTableConfig } from 'drizzle-orm/pg-core'
 import * as Cause from 'effect/Cause'
+import * as Context from 'effect/Context'
 import * as Effect from 'effect/Effect'
 import * as Exit from 'effect/Exit'
 import * as Fiber from 'effect/Fiber'
 import * as Latch from 'effect/Latch'
 import * as Layer from 'effect/Layer'
 import * as Option from 'effect/Option'
+import * as Redacted from 'effect/Redacted'
 import * as SqlClient from 'effect/sql/SqlClient'
 import * as SqlError from 'effect/sql/SqlError'
 
@@ -1240,6 +1243,57 @@ function adapter(real: boolean) {
     )
 
     test(
+      'a commit does not notify, which would have it wait for every other that does',
+      Effect.gen(function* () {
+        const store = yield* Store
+        const sql = yield* SqlClient.SqlClient
+        const hint = yield* store.hints(['continueRun'])
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const [{ schema }] = (yield* query<{ schema: string }>(
+              'SELECT current_schema() AS schema',
+            )) as [{ schema: string }]
+            // Found before the database's own, in this transaction alone.
+            yield* query(
+              `CREATE FUNCTION ${schema}.pg_notify(text, text) RETURNS void
+               LANGUAGE plpgsql AS $$ BEGIN RAISE 'notified in the commit'; END $$`,
+            )
+            yield* query(`SET LOCAL search_path = ${schema}, pg_catalog`)
+            yield* create
+            yield* query(`DROP FUNCTION ${schema}.pg_notify(text, text)`)
+          }),
+        )
+        yield* hint.pipe(Effect.timeout('5 seconds'))
+      }),
+    )
+
+    test(
+      'a store made in a transaction hints when that has ended',
+      Effect.gen(function* () {
+        const store = yield* Store
+        const sql = yield* SqlClient.SqlClient
+        const run = yield* create
+        const [{ schema }] = (yield* query<{ schema: string }>(
+          'SELECT current_schema() AS schema',
+        )) as [{ schema: string }]
+        const topic = yield* store.listen('later')
+        const made = yield* sql.withTransaction(
+          Effect.provideService(
+            Postgres.make({ channel: `hints_${schema}` }),
+            Postgres.Notifications,
+            Postgres.Notifications.of({
+              listen: () => Effect.succeed(Effect.never),
+            }),
+          ),
+        )
+        yield* made.transact({ runs: [run.id] }, () =>
+          commit({ notify: ['later'] }, undefined),
+        )
+        yield* topic.pipe(Effect.timeout('5 seconds'))
+      }),
+    )
+
+    test(
       'a read the database refuses fails as a commit it refuses does',
       Effect.gen(function* () {
         const store = yield* Store
@@ -1616,23 +1670,56 @@ function adapter(real: boolean) {
     )
 
     test(
-      'a store that closes sends the hints of its last commits first',
+      'a store that closes waits for the hints of its last commits to be sent',
       Effect.gen(function* () {
         const store = yield* Store
         const run = yield* create
-        const sql = yield* SqlClient.SqlClient
-        const [{ schema }] = (yield* sql.unsafe<{ schema: string }>(
+        const topic = yield* store.listen('last')
+        const [{ schema }] = (yield* query<{ schema: string }>(
           'SELECT current_schema() AS schema',
         )) as [{ schema: string }]
-        const topic = yield* store.listen('last')
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const brief = yield* Postgres.make({ channel: `hints_${schema}` })
-            yield* brief.transact({ runs: [run.id] }, () =>
-              commit({ notify: ['last'] }, undefined),
-            )
-          }),
+        // One connection, which the hint has to wait for as the store closes.
+        const client = yield* Layer.build(
+          Layer.orDie(
+            PgClient.layer({
+              url: Redacted.make(POSTGRES_URL!),
+              maxConnections: 1,
+              startupParameters: { search_path: schema },
+            }),
+          ),
         )
+        const slow = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient
+          const brief = yield* Postgres.make({ channel: `hints_${schema}` })
+          const busy = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* brief.transact({ runs: [run.id] }, () =>
+                commit({ notify: ['last'] }, undefined),
+              )
+              const next = yield* Effect.forkDetach(
+                Effect.updateContext(
+                  sql.unsafe('SELECT pg_sleep(0.3)'),
+                  (context: Context.Context<never>) =>
+                    Context.omit(sql.transactionService)(context),
+                ),
+              )
+              // Until it is the one waiting for the connection.
+              yield* Effect.sleep('50 millis')
+              return next
+            }),
+          )
+          return busy
+        }).pipe(
+          Effect.provideService(
+            Postgres.Notifications,
+            Postgres.Notifications.of({
+              listen: () => Effect.succeed(Effect.never),
+            }),
+          ),
+          Effect.scoped,
+          Effect.provideContext(client),
+        )
+        yield* Fiber.join(yield* slow)
         yield* topic.pipe(Effect.timeout('5 seconds'))
       }),
     )
