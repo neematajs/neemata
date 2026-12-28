@@ -17,16 +17,14 @@ async function createWorkspace() {
   const workers = resolve(fixture.fixtureDir, 'shared/workers')
   const workspace = resolve(fixture.dir, 'linked')
   const modules = resolve(workspace, 'node_modules')
-  // Only the linked workspace can resolve these packages by name. A bare
+  // Only the linked workspace can resolve this package by name. A bare
   // external import from the generated worker would fail.
-  for (const name of ['dep', '@scope/kept', 'lazy']) {
-    const dir = resolve(modules, name)
-    await mkdir(dir, { recursive: true })
-    await writeFile(
-      resolve(dir, 'index.mjs'),
-      "export const value = typeof __ROLE__ === 'undefined' ? 'external' : __ROLE__",
-    )
-  }
+  const dep = resolve(modules, 'dep')
+  await mkdir(dep, { recursive: true })
+  await writeFile(
+    resolve(dep, 'index.mjs'),
+    "export const value = typeof __ROLE__ === 'undefined' ? 'external' : __ROLE__",
+  )
   await mkdir(resolve(workers, 'node_modules'))
   await symlink(
     workspace,
@@ -38,29 +36,22 @@ async function createWorkspace() {
     source,
     `
     import { value } from 'dep/index.mjs'
-    import { value as kept } from '@scope/kept/index.mjs'
-    export const values = async () => [__ROLE__, value, kept, 'first', (await import('lazy/index.mjs')).value]
+    export const values = () => [__ROLE__, value, 'first']
   `,
   )
   await updateFileAtomically(
     resolve(workers, 'generic-runtime.ts'),
     (code) =>
       "import { values } from 'linked/index.mjs'\n" +
-      code
-        .replace('start() {', 'async start() {')
-        .replace(
-          "event: 'runtime-start',",
-          "event: 'runtime-start', values: await values(),",
-        ),
+      code.replace(
+        "event: 'runtime-start',",
+        "event: 'runtime-start', values: values(),",
+      ),
   )
   for (const role of ['api', 'jobs']) {
     const build = {
-      dev:
-        role === 'api'
-          ? { externalize: { include: 'installed', exclude: ['@scope/kept'] } }
-          : undefined,
+      dev: role === 'api' ? { externalize: 'installed' } : undefined,
       rolldown: {
-        resolve: { symlinks: role !== 'api' },
         transform: { define: { __ROLE__: JSON.stringify(role) } },
       },
     }
@@ -91,8 +82,8 @@ it('loads installed JS from the importing workspace and patches its sources per 
   await waitForPatchableRuntime(neem, { threads: 4 })
   expect(await starts()).toEqual(
     expect.arrayContaining([
-      ['api', 'external', 'api', 'first', 'external'],
-      ['jobs', 'jobs', 'jobs', 'first', 'jobs'],
+      ['api', 'external', 'first'],
+      ['jobs', 'jobs', 'first'],
     ]),
   )
 
@@ -105,8 +96,8 @@ it('loads installed JS from the importing workspace and patches its sources per 
   }
   expect(await starts()).toEqual(
     expect.arrayContaining([
-      ['api', 'external', 'api', 'second', 'external'],
-      ['jobs', 'jobs', 'jobs', 'second', 'jobs'],
+      ['api', 'external', 'second'],
+      ['jobs', 'jobs', 'second'],
     ]),
   )
   await neem.stop()
@@ -118,8 +109,8 @@ it('keeps both workers’ dependency transforms in preview', async () => {
   await neem.waitForEvent((e) => e.event === 'runtime:ready', 30_000)
   expect(await starts()).toEqual(
     expect.arrayContaining([
-      ['api', 'api', 'api', 'first', 'api'],
-      ['jobs', 'jobs', 'jobs', 'first', 'jobs'],
+      ['api', 'api', 'first'],
+      ['jobs', 'jobs', 'first'],
     ]),
   )
   await neem.stop()

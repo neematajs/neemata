@@ -268,14 +268,6 @@ describe('Neem public runtime API', () => {
     })
     const inherited = preset({ worker: { build: { chunks: false } } })
     expect(inherited.worker?.build?.dev?.externalize).toBe('installed')
-    const policy = {
-      include: 'installed',
-      exclude: ['@app/transformed'],
-    } as const
-    const custom = preset({
-      worker: { build: { dev: { externalize: policy } } },
-    })
-    expect(custom.worker?.build?.dev?.externalize).toEqual(policy)
     const disabled = preset({
       worker: { build: { dev: { externalize: false } } },
     })

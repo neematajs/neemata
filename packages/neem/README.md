@@ -326,20 +326,21 @@ export default defineRuntime({
 })
 ```
 
-In `neem dev`, Neem resolves static ESM imports and literal `import()` calls
-from their original importer using the worker's Rolldown settings. Installed
-`.js`, `.mjs` and `.cjs` files under `node_modules` load by file URL. This
-preserves the package version a workspace resolves even when the generated
-worker cannot import the package by name. Linked workspace sources outside
-`node_modules` stay bundled and editable. CommonJS `require()` calls keep
-their normal bundling behavior.
+In `neem dev`, Neem adds installed `.js`, `.mjs` and `.cjs` files to the
+worker's Rolldown `external` option once they are resolved, so the worker loads
+them from `node_modules` by path. This keeps the version the importer resolves.
+Linked workspace sources outside `node_modules` stay bundled and editable.
+Explicit `rolldown.external` settings still apply.
 
-External packages run without Rolldown transforms or hot updates. Restart
-dev after changing them. To keep a package and its subpaths in the bundle,
-use `externalize: { include: 'installed', exclude: ['@app/transformed'] }`.
-An external package loads its own dependencies directly, so exclude its
-importers too if they need the same transformed copy. Explicit
-`rolldown.external` settings still apply.
+External packages run without Rolldown transforms or hot updates. Restart dev
+after changing them, and leave the option off for a runtime that transforms
+its dependencies. With `resolve.symlinks: false`, a linked workspace resolves
+inside `node_modules`, so its JavaScript files are external too.
+
+After an edit, Rolldown restores the original package name in the edited
+module's `import()` calls. A package that only a linked workspace can resolve
+then fails to load from the generated worker. Import it statically, or add it
+to the application's own dependencies.
 
 The default is `false`, which also overrides a runtime preset's opt-in.
 This setting leaves other roles, hosts, planners, `neem build` and

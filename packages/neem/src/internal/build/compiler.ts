@@ -41,7 +41,6 @@ import {
   createUnmappedDependenciesPlugin,
   NEEM_PACKAGE_DIR,
 } from './dependencies.ts'
-import { externalizeInstalled } from './dev-externalize.ts'
 import { NEEM_DEV_RUNTIME } from './dev-runtime.ts'
 import {
   DEFAULT_PROD_MINIFY,
@@ -496,15 +495,7 @@ async function watchWorkerTarget(
     ...input.experimental,
     devMode: { implement: NEEM_DEV_RUNTIME, lazy: false },
   }
-  const externalize = target.artifact.dev?.externalize
   input.plugins = [
-    ...(externalize
-      ? [
-          externalizeInstalled(
-            externalize === 'installed' ? [] : externalize.exclude,
-          ),
-        ]
-      : []),
     ...normalizePlugins(input.plugins),
     {
       name: 'neem:runtime-restart-boundary',
@@ -809,6 +800,7 @@ function createRolldownOptions(
     },
     external: createExternalOption(
       target.bundleDependencies ? undefined : userOptions.external,
+      metadata.watch && target.artifact.dev?.externalize === 'installed',
     ),
     plugins: [
       createNativeAddonPlugin(),
@@ -933,11 +925,19 @@ function resolveCodeSplitting(
   }
 }
 
+/** JavaScript that Node or Bun can load from where it is installed. */
+const INSTALLED_JS = /[\\/]node_modules[\\/].*\.[cm]?js$/
+
 function createExternalOption(
   userExternal: rolldown.BuildOptions['external'],
+  externalizeInstalled = false,
 ): rolldown.BuildOptions['external'] {
   return (id, importer, isResolved) => {
     if (isBuiltin(id)) return true
+    // Only the resolved path tells an installed package from a linked
+    // workspace, and it loads from the output directory, where a package
+    // name may not resolve.
+    if (externalizeInstalled && isResolved && INSTALLED_JS.test(id)) return true
     if (!userExternal) return false
     if (typeof userExternal === 'function') {
       return userExternal(id, importer, isResolved)
