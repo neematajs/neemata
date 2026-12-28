@@ -9,7 +9,7 @@ import type {
 import { toFilePath } from '../utils.ts'
 
 // Entries used to resolve with these extensions. They stay a fallback for when
-// Rolldown's own find no file, so an extensionless entry backed by, say, a
+// Rolldown finds no file with its own, so an extensionless entry backed by, say, a
 // `.mts` file still builds.
 const FALLBACK_EXTENSIONS = ['.ts', '.mts', '.js', '.mjs', '.json', '.node']
 
