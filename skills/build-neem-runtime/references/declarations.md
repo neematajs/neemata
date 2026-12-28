@@ -27,8 +27,8 @@ export default defineRuntime({
   if it has the right fields. `isNeemRuntimeDeclaration(value)` checks the
   marker; it does not validate all declaration fields.
 - Resolution requires a worker with an entry or a custom `host.entry`.
-  `host: {}` alone is invalid. Worker-only declarations get Neem's default
-  no-op host and still have a host-runner thread.
+  `host: {}` alone is invalid. Without a host, the host-runner thread ends
+  once the planner returned.
 - A planner is required even for host-only runtimes. Without explicit
   `planner`, lookup tries sibling `neem.planner.ts`, `.mts`, `.js`, `.mjs`, in
   that order. Host-only planners must return no workers.

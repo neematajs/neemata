@@ -105,7 +105,9 @@ It returns `NeemRuntimePlan<Options, Data>` or a promise of it:
 - Required `workers`: `readonly Data[]` or
   `Record<string, readonly Data[]>`. Array names are `<runtime>:<index>`;
   grouped names are `<runtime>:<group>:<index>`. Groups share the same worker
-  entry; use a data discriminator for different roles.
+  entry; use a data discriminator for different roles, and one group per role:
+  workers of one group, or of an array, count as interchangeable, so readiness
+  only needs one of them.
 - Optional `options?: Options`: passed to the host factory in the same
   host-runner thread. It is retained there, so it need not be cloneable.
 - Worker items cross threads and must be structured-cloneable. Host-only
@@ -256,7 +258,9 @@ Every event has `{ mode, error? }`. Runtime events add `name` and optional
 These are `NeemHostHookEvent`, `NeemHostRuntimeHookEvent`, and
 `NeemHostWorkerHookEvent`. `NeemHostHooks` is the typed Hookable container.
 `runtime:reload` also fires when a development patch changed the runtime's
-upstreams without restarting it.
+upstreams without restarting it, and in production once a failed worker was
+replaced on its own. Such a replacement otherwise fires only the `worker:*`
+hooks; `runtime:fail` follows when the worker's attempts run out.
 Hooks are awaited serially in registration order; exceptions can fail the
 lifecycle operation. Use `initialize`/`dispose` for plugin-owned resources;
 failed initialize triggers dispose cleanup and hook removal.
