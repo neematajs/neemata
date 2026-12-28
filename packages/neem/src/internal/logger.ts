@@ -217,7 +217,7 @@ function createPrettyStream(): DestinationStream {
     ignore: 'hostname,$label,$threadId',
     errorLikeObjectKeys: ['err', 'error', 'cause'],
     messageFormat(log, messageKey) {
-      const group = foreground(`[${String(log.$label ?? 'neem')}]`, 11)
+      const group = foreground(`[${String(log.$label)}]`, 11)
       const message = foreground(
         String(log[messageKey]),
         messageColors[Number(log.level)],

@@ -22,7 +22,9 @@ export default defineRuntime({
   Supplied `env` is separately copied and frozen; this is not deep freezing.
 - Declaration fields are optional `name`, `planner`, `env`, `proxy`, `worker`,
   and `host`. A complete worker declaration requires `entry`; host `entry` is
-  optional. Both accept `build: { rolldown?, chunks? }`.
+  optional. Both accept `build: { rolldown?, chunks? }`; a worker also accepts
+  `resourceLimits`. Across layers only `build` is merged, so a user's
+  `resourceLimits` replaces the common one as a whole.
 - Discovery requires the marker. A plain default-exported object fails even
   if it has the right fields. `isNeemRuntimeDeclaration(value)` checks the
   marker; it does not validate all declaration fields.
