@@ -43,7 +43,7 @@ const MAX_PING_INTERVAL_MS = 5_000
 
 export type ThreadPlan = {
   name: string
-  /** The planner's group; workers of one group do the same job. */
+  /** The planner's group; readiness needs one ready worker of each. */
   group?: string
   artifact: NeemResolvedArtifact
   data?: unknown
@@ -85,6 +85,7 @@ export class Thread {
     | ((effect: Effect.Effect<void>) => Fiber.Fiber<void>)
     | undefined
   private worker: SpawnedWorker<ThreadRpcs> | undefined
+  private failing: Fiber.Fiber<void> | undefined
   // Fails readiness when the worker dies or reports an error before it.
   private readonly startFailure = Deferred.makeUnsafe<never, Error>()
   private state: NeemWorkerState = 'idle'
@@ -284,6 +285,16 @@ export class Thread {
     this.fail(error)
   }
 
+  /**
+   * Waits for the hooks told of a failure after readiness, which closing the
+   * thread's lifetime would cut off. The hook timeout bounds them.
+   */
+  failureHandled(): Effect.Effect<void> {
+    return Effect.suspend(() =>
+      this.failing ? Effect.asVoid(Fiber.await(this.failing)) : Effect.void,
+    )
+  }
+
   private fail(error: Error): void {
     if (this.state === 'failed' || this.state === 'stopped') return
     const previous = this.state
@@ -293,7 +304,7 @@ export class Thread {
       Deferred.doneUnsafe(this.startFailure, Effect.fail(error))
       return
     }
-    this.runBackground?.(this.failHook(error))
+    this.failing = this.runBackground?.(this.failHook(error))
     this.options.onFailure(error)
   }
 

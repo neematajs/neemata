@@ -157,9 +157,11 @@ set with `server.health.paths`), before routing, so they never reach a runtime:
 
 - `/health` returns 503 once the server failed or began stopping, otherwise 200.
 - `/ready` returns 200 only when the server is running, every runtime is ready,
-  and proxy routing has converged; otherwise 503. A runtime stays ready while
-  a crashed worker is replaced as long as its planner group has another one. Use readiness during
-  startup, reload, recovery, and while `neem dev` patches a worker.
+  each proxied runtime has a routed upstream of every type it serves, and no
+  routing update failed; otherwise 503. A runtime stays ready while a crashed
+  worker is replaced as long as its planner group has another one. Use
+  readiness during startup, reload, recovery, and while `neem dev` patches a
+  worker.
 - Bodies are only `{ ok, healthy, ready }`, where `ok` is the probed flag. The
   detailed health report stays in-process: plugins read it with `getHealth()`.
 

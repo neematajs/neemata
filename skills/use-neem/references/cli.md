@@ -81,7 +81,8 @@ and any external dependencies needed by the artifacts.
 ## Dev Reload
 
 Dev uses a watcher service worker for config/builds and a runtime service
-worker for the controller. Each runtime has a host-runner thread and its
+worker for the controller. Each runtime has a host-runner thread, which
+ends after planning when there is no custom host, and its
 planned application worker threads.
 
 - Initial watcher readiness starts the runtime service.

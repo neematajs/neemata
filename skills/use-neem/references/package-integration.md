@@ -49,7 +49,9 @@ they run, passed through unchanged: `concurrency` (1), `leaseMs` (30,000) and
 maintenance options (`reaping`, `runTimeouts`, `scheduling`, `retention`) for
 the coordinator. Concurrency is per thread, not cluster-wide. The plan is
 copied to threads as data, so schedules belong to the worker. Neem names the
-threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`.
+threads `<runtime>:coordinator:<n>` and `<runtime>:execution:<n>`. Readiness
+needs one ready thread of each of these two, not of every pool: `/ready` can be
+200 while the only thread of one pool is being replaced.
 
 `groups: { background: ['reports', 'exports'] }` runs those pools in one
 thread, `<runtime>:background:0`, to save the memory of a thread each. Every
