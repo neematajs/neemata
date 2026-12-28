@@ -1,4 +1,4 @@
-import { access, readFile } from 'node:fs/promises'
+import { access, readFile, rm } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -132,6 +132,63 @@ describe('Neem watcher dev reload', () => {
         event.name?.startsWith('api:') === true &&
         (event.env as Record<string, unknown> | undefined)?.runtimeOnly ===
           'runtime-declaration-v2',
+    )
+
+    await neem.stop()
+  }, 60_000)
+
+  it('applies a config edit saved while the previous one is being built', async () => {
+    const fixture = await createNeemFixture({ config: 'generic-runtime' })
+    const buildFile = resolve(fixture.dir, 'worker-build')
+    const holdFile = resolve(fixture.dir, 'hold-build')
+    // Reports every worker build and holds it while the hold file exists, so
+    // the second edit lands after the replacement loaded the first one.
+    await replaceInFile(
+      resolve(fixture.fixtureDir, 'cases/generic-runtime/api.runtime.ts'),
+      "worker: { entry: '../../shared/workers/generic-runtime.ts' },",
+      `worker: {
+    entry: '../../shared/workers/generic-runtime.ts',
+    build: {
+      rolldown: {
+        plugins: [
+          {
+            name: 'test:hold-build',
+            async buildStart() {
+              const { existsSync, writeFileSync } = await import('node:fs')
+              if (!existsSync(${JSON.stringify(holdFile)})) return
+              writeFileSync(${JSON.stringify(buildFile)}, '')
+              while (existsSync(${JSON.stringify(holdFile)})) {
+                await new Promise((resolve) => setTimeout(resolve, 10))
+              }
+            },
+          },
+        ],
+      },
+    },
+  },`,
+    )
+    const neem = spawnNeem(
+      ['dev', '--config', fixture.configFile, '--outDir', fixture.outDir],
+      { env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile } },
+    )
+    await waitForProbeEventCount(neem, 'runtime:ready', 1)
+
+    await writeFileAtomically(holdFile, '')
+    await replaceInFile(
+      fixture.configFile,
+      "NEEM_ENV_ROOT_ONLY: 'root'",
+      "NEEM_ENV_ROOT_ONLY: 'config-v2'",
+    )
+    await waitForFile(buildFile)
+    await replaceInFile(fixture.configFile, 'config-v2', 'config-v3')
+    await rm(holdFile)
+
+    await waitForRuntimeEvent(
+      fixture.eventsFile,
+      (event) =>
+        event.event === 'runtime-create' &&
+        (event.env as Record<string, unknown> | undefined)?.rootOnly ===
+          'config-v3',
     )
 
     await neem.stop()
