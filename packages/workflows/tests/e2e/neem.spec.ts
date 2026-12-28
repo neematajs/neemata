@@ -167,7 +167,12 @@ describe.each(modes)('Neem hosting the workflow workers in %s', (mode) => {
       .filter((line) => line.includes('shouting hello'))
     expect(logged).toHaveLength(2)
     for (const line of logged) {
-      expect(line).toMatch(
+      // Production logs JSON, development text for a person.
+      const text =
+        mode === 'production'
+          ? `[${JSON.parse(line).$label}] ${JSON.parse(line).msg}`
+          : line
+      expect(text).toMatch(
         /\[runtime:workflows:execution:[01]\] shouting hello$/,
       )
     }
