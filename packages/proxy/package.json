@@ -37,8 +37,8 @@
     ]
   },
   "devDependencies": {
-    "@napi-rs/cli": "3.11.1",
-    "@types/ws": "^8.18.1",
+    "@napi-rs/cli": "3.13.0",
+    "@types/ws": "^8.18.2",
     "ws": "^8.23.0"
   },
   "files": [
