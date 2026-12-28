@@ -56,7 +56,7 @@ export type ThreadOptions = {
   plan: ThreadPlan
   index: number
   /** Reports a failure after readiness; the runtime decides what follows. */
-  onFailure: (error: Error, thread: Thread) => void
+  onFailure: (error: Error) => void
 }
 
 /**
@@ -294,7 +294,7 @@ export class Thread {
       return
     }
     this.runBackground?.(this.failHook(error))
-    this.options.onFailure(error, this)
+    this.options.onFailure(error)
   }
 
   // A worker whose event loop is blocked still accepts connections and reports
