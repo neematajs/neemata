@@ -543,6 +543,31 @@ describe('RuntimeSupervisor', () => {
       expect(failures).toEqual([])
     })
 
+    it('lets every fail hook finish before it releases the failed worker', async () => {
+      workers = listenToWorkers()
+      const marker = join(await createTempDir('neem-replace-hooks-'), 'crash')
+      writeFileSync(marker, '')
+      const called: string[] = []
+      const hooks = createHostHooks()
+      hooks.hook('worker:fail', async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        called.push('slow fail')
+      })
+      hooks.hook('worker:fail', () => void called.push('fail'))
+      hooks.hook('worker:stop', () => void called.push('stop'))
+      const { supervisor } = createSupervisor({
+        host: false,
+        plan: [{ id: 'crashing', crashOnceFile: marker }],
+        recoveryAttempts: 1,
+        hooks,
+      })
+      await Effect.runPromise(supervisor.start())
+      workers.crash('crashing')
+
+      await vi.waitUntil(() => count('crashing:start') === 2, 10_000)
+      expect(called).toEqual(['slow fail', 'fail', 'stop'])
+    })
+
     it('is not ready while a group has no worker left', async () => {
       workers = listenToWorkers()
       const marker = join(await createTempDir('neem-group-'), 'crash')
