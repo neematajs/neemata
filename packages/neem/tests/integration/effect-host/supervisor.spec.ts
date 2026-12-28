@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { serve, type Host } from '../../../src/host.ts'
 import { createHostHooks } from '../../../src/internal/hooks.ts'
@@ -256,6 +256,55 @@ describe('RuntimeSupervisor', () => {
     expect(
       await Effect.runPromise(supervisor.stop(Deadline.after(5_000))),
     ).toEqual([])
+  })
+
+  it.each([
+    { stableAfterMs: 60_000, recoveries: 2, state: 'failed' },
+    // Any time spent ready counts as stable.
+    { stableAfterMs: 0, recoveries: 3, state: 'ready' },
+  ])(
+    'spends one recovery budget on failures less than $stableAfterMs ms apart',
+    async ({ stableAfterMs, recoveries, state }) => {
+      workers = listenToWorkers()
+      const marker = join(await createTempDir('neem-crash-loop-'), 'crash')
+      const { supervisor, failures, recovered } = createSupervisor({
+        plan: [{ id: 'crashing', crashOnceFile: marker }],
+        recoveryAttempts: 2,
+        recoveryStableAfterMs: stableAfterMs,
+      })
+      await Effect.runPromise(supervisor.start())
+
+      for (let crash = 1; crash <= 3; crash++) {
+        writeFileSync(marker, '')
+        workers.crash('crashing')
+        await vi.waitUntil(
+          () => recovered() === crash || failures.length > 0,
+          10_000,
+        )
+      }
+      expect(recovered()).toBe(recoveries)
+      expect(supervisor.getState()).toBe(state)
+      expect(failures.map((error) => error.message)).toEqual(
+        state === 'failed'
+          ? ['Worker [app:0] runtime error: crash crashing']
+          : [],
+      )
+    },
+  )
+
+  it('takes its recovery from the lifecycle config', async () => {
+    workers = listenToWorkers()
+    const marker = join(await createTempDir('neem-recovery-config-'), 'crash')
+    writeFileSync(marker, '')
+    const { supervisor, failures } = createSupervisor({
+      plan: [{ id: 'crashing', crashOnceFile: marker }],
+      recovery: { attempts: 0 },
+    })
+    await Effect.runPromise(supervisor.start())
+    workers.crash('crashing')
+
+    await vi.waitUntil(() => failures.length > 0, 10_000)
+    expect(supervisor.getState()).toBe('failed')
   })
 
   it('withdraws surviving routes before it stops their threads', async () => {

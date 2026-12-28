@@ -4,11 +4,9 @@ import type { Logger } from 'pino'
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
-import * as Duration from 'effect/Duration'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
 import * as Option from 'effect/Option'
-import * as Schedule from 'effect/Schedule'
 import * as Scope from 'effect/Scope'
 
 import type {
@@ -27,7 +25,7 @@ import type { RuntimeSnapshot } from './manifest/snapshot.ts'
 import type { WorkerPatchResult } from './protocol.ts'
 import { callHook, hookCall, lifecycleOf } from './context.ts'
 import { createRuntimeEnv } from './host/env.ts'
-import { createRecoveryPolicy } from './host/recovery.ts'
+import { createRecoveryPolicy, getRecoveryDelay } from './host/recovery.ts'
 import {
   resolveRequiredRuntimeArtifact,
   resolveThreadTopology,
@@ -88,11 +86,15 @@ export class RuntimeSupervisor {
   private readonly options: RuntimeSupervisorOptions
   private readonly logger: Logger
   private readonly lifetime: Lifetime
+  private readonly policy: RecoveryPolicy
   private state: NeemRuntimeState = 'idle'
   private lastError: Error | undefined
   private patching = 0
   private current: RuntimeRun | undefined
   private recovery: Fiber.Fiber<void> | undefined
+  // Restarts spent since the runtime last stayed ready for `stableAfterMs`.
+  private restarts = 0
+  private readyAt = 0
   private stopping: Fiber.Fiber<readonly Error[]> | undefined
   private runRecovery:
     | ((effect: Effect.Effect<void>) => Fiber.Fiber<void>)
@@ -103,6 +105,11 @@ export class RuntimeSupervisor {
     this.name = options.runtimeName
     this.logger = childLogger(options.snapshot.logger, runtimeLabel(this.name))
     this.lifetime = Lifetime.make(lifecycleOf(options.snapshot).stopTimeout)
+    this.policy = createRecoveryPolicy(
+      options.snapshot.mode,
+      options.snapshot.config.lifecycle?.recovery,
+      options.recovery,
+    )
   }
 
   getState(): NeemRuntimeState {
@@ -438,13 +445,14 @@ export class RuntimeSupervisor {
   // Only a ready runtime recovers; any other state already has an owner.
   private onFailure(run: RuntimeRun, error: Error): void {
     if (this.current !== run || this.state !== 'ready') return
-    const policy = createRecoveryPolicy(
-      this.options.snapshot.mode,
-      this.options.recovery,
-    )
-    this.setState(policy.attempts === 0 ? 'failed' : 'recovering', error)
+    // A runtime that keeps failing soon after it becomes ready spends one
+    // budget, or its crash loop would never end.
+    if (this.now() - this.readyAt >= this.policy.stableAfterMs) {
+      this.restarts = 0
+    }
+    this.setState(this.exhausted() ? 'failed' : 'recovering', error)
     this.recovery = this.runRecovery!(
-      this.recover(error, policy).pipe(
+      this.recover(error).pipe(
         Effect.withSpan('neem.runtime.recovery', {
           attributes: { runtime: this.name },
         }),
@@ -462,10 +470,7 @@ export class RuntimeSupervisor {
     )
   }
 
-  private recover(
-    initialError: Error,
-    policy: RecoveryPolicy,
-  ): Effect.Effect<void> {
+  private recover(initialError: Error): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       // Detached before hooks and delays, so routing stops reaching the dead
       // worker. Bounded, so a stuck update cannot hold up a stop's join.
@@ -476,54 +481,51 @@ export class RuntimeSupervisor {
         ),
       ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
       yield* this.failHook(initialError)
-      if (policy.attempts === 0) {
-        this.options.onFailure(initialError)
-        return
-      }
 
-      let attemptNumber = 0
+      const { attempts } = this.policy
       let lastError = initialError
-      const next = yield* Schedule.toStepWithSleep(
-        Schedule.exponential(policy.delayMs, policy.factor).pipe(
-          Schedule.modifyDelay(({ duration }) =>
-            Effect.succeed(
-              Math.min(Duration.toMillis(duration), policy.maxDelayMs),
-            ),
-          ),
-        ),
-      )
-      const restart = Effect.gen({ self: this }, function* () {
-        attemptNumber++
+      while (!this.exhausted()) {
+        this.restarts++
         this.logger.warn(
           { err: lastError },
-          `Restarting Neem runtime after failure (${attemptNumber}/${policy.attempts})`,
+          `Restarting Neem runtime after failure (${this.restarts}/${attempts})`,
         )
-        yield* next(lastError).pipe(Effect.orDie)
-        yield* this.releaseCurrent()
-        if (this.options.prepareRecovery)
-          yield* attempt(this.options.prepareRecovery)
-        yield* this.startRun()
-      }).pipe(
-        Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause)
-          lastError = Cause.squash(cause) as Error
-          return Effect.fail(lastError)
-        }),
-      )
-      // The first restart also waits; retry counts are additional attempts.
-      const started = yield* Effect.exit(
-        restart.pipe(Effect.retry(Schedule.recurs(policy.attempts - 1))),
-      )
-      if (started._tag === 'Success') {
-        this.setState('ready')
-        this.options.onRecovered()
-        return
+        const started = yield* Effect.exit(this.restart())
+        if (started._tag === 'Success') {
+          this.setState('ready')
+          this.options.onRecovered()
+          return
+        }
+        if (Cause.hasInterruptsOnly(started.cause)) {
+          return yield* Effect.interrupt
+        }
+        lastError = Cause.squash(started.cause) as Error
       }
-      if (Cause.hasInterruptsOnly(started.cause)) return yield* Effect.interrupt
-      this.logger.error({ err: lastError }, 'Neem runtime recovery exhausted')
+      if (attempts > 0) {
+        this.logger.error({ err: lastError }, 'Neem runtime recovery exhausted')
+      }
       this.setState('failed', lastError)
       this.options.onFailure(lastError)
     })
+  }
+
+  private restart(): Effect.Effect<void, Error> {
+    return Effect.gen({ self: this }, function* () {
+      yield* Effect.sleep(getRecoveryDelay(this.policy, this.restarts))
+      yield* this.releaseCurrent()
+      if (this.options.prepareRecovery)
+        yield* attempt(this.options.prepareRecovery)
+      yield* this.startRun()
+    })
+  }
+
+  private exhausted(): boolean {
+    return this.restarts >= this.policy.attempts
+  }
+
+  /** Monotonic milliseconds. */
+  private now(): number {
+    return Number(this.lifetime.clock.monotonicTimeNanosUnsafe()) / 1e6
   }
 
   // A replaced run is gone either way: what missed the deadline was
@@ -604,6 +606,7 @@ export class RuntimeSupervisor {
     if (this.state === 'stopping' && state !== 'stopped') return
     this.state = state
     this.lastError = error
+    if (state === 'ready') this.readyAt = this.now()
     this.logger.trace({ state, err: error }, 'Neem runtime state')
     this.options.onStateChange()
   }

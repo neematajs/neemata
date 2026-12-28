@@ -24,7 +24,8 @@ use this skill when implementing those helpers or a custom runtime.
 - Workers must become ready before the host factory runs. Do not make worker
   startup wait for a message from that host.
 - Worker `start()` returns optional proxy upstreams, not cleanup callbacks.
-  Worker `stop()` must handle partial startup within a hard 5,000 ms deadline.
+  Worker `stop()` must handle partial startup within the shutdown's shared
+  `lifecycle.stopTimeout` (default 15,000 ms).
 - Use `finished` to report long-lived worker work ending. A failure before
   readiness rejects startup; it does not enter ready-worker recovery.
 

@@ -53,6 +53,15 @@ describe('Neem watcher dev reload', () => {
     expect(
       neem.events().some((event) => event.event === 'runtime:stopped'),
     ).toBe(true)
+    // Rolldown reports the unchanged broken config on every fresh watcher,
+    // which must not count as another edit.
+    const invalidations = () =>
+      neem
+        .events()
+        .filter((event) => event.event === 'watcher:config-invalidated').length
+    const reported = invalidations()
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    expect(invalidations()).toBe(reported)
 
     await writeFileAtomically(
       fixture.configFile,

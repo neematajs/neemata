@@ -119,13 +119,18 @@ describe('Neem manifest', () => {
 
     expect(() =>
       validateManifest(
-        withLifecycle({ stopTimeout: 20_000, startTimeout: 60_000 }),
+        withLifecycle({
+          stopTimeout: 20_000,
+          startTimeout: 60_000,
+          recovery: { attempts: 0, delay: 500, stableAfter: 0 },
+        }),
       ),
     ).not.toThrow()
     for (const invalid of [
       { stopTimeout: 0 },
       { startTimeout: 1.5 },
       { stopTimeout: 1_000, deadline: 5 },
+      { recovery: { attempts: -1 } },
     ]) {
       expect(() => validateManifest(withLifecycle(invalid))).toThrow(
         /lifecycle/,

@@ -161,8 +161,13 @@ Manifest settings/artifacts remain the source of truth, with the documented
   workers, and exits the command unsuccessfully. Server readiness is not
   published. Each worker has 30,000 ms to become ready during startup.
 - After readiness, a host/worker failure restarts the whole affected runtime,
-  including its sibling workers. CLI dev allows one recovery attempt;
-  production allows three with a one-second delay. Exhaustion is fatal.
+  including its sibling workers. CLI dev restarts it once,
+  at once, for every failure of a ready runtime.
+  Production allows six, waiting 1 s, 2 s, 4 s and so on up to 30 s before
+  each; a runtime gets its attempts back once it stayed ready for a minute.
+  Exhaustion is fatal: the whole server stops with an error. `lifecycle.recovery`
+  (`attempts`, `delay`, `maxDelay`, `stableAfter`, in ms) tunes production and
+  is baked in at build time; `attempts: 0` disables recovery.
   A failed worker's upstreams leave the proxy immediately, and the rest when
   the runtime is cleaned up for restart; until recovery re-attaches them the
   proxy answers that route with 503 and `Retry-After: 1`. Successful recovery
@@ -171,9 +176,10 @@ Manifest settings/artifacts remain the source of truth, with the documented
   Stop reaches workers while startup is pending, including an asynchronous
   factory. Once a factory resolves, Neem calls the runtime's stop once even
   if start never ran, and suppresses late readiness.
-- Workers have a hard 5,000 ms stop deadline shared by unfinished factory work
-  and finalizers; after it Neem terminates the thread. The deadline is not a
-  `NeemConfig` option. Workflow `cleanupTimeoutMs` cannot extend it.
+- One stop deadline, `lifecycle.stopTimeout` (default 15,000 ms), covers the
+  whole shutdown, including unfinished factory work and finalizers in workers;
+  after it Neem terminates the thread. Workflow `cleanupTimeoutMs` cannot
+  extend it.
 - Runtime `finished` completion/rejection before a requested stop is a failure.
   After stop is requested it does not trigger recovery. Resource cleanup must
   be cooperative and bounded; shutdown does not promise finalizers past the

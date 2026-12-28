@@ -140,8 +140,8 @@ commands given back for redelivery, coordinator passes under way finish, then
 the handler services and the store are released. A handler that outlives its
 pool's `cleanupTimeoutMs` fails the thread with `CleanupTimeout` so Neem
 replaces it; services are not released under a running handler. A requested
-stop has Neem's separate hard
-[5,000 ms thread deadline](cli.md#start-failure-and-shutdown).
+stop is also bounded by Neem's own
+[`lifecycle.stopTimeout`](cli.md#start-failure-and-shutdown).
 
 This helper owns the coordinator/execution workers and readiness; it is built
 on `defineEffectWorker` from `@nmtjs/effect`, whose application-owned

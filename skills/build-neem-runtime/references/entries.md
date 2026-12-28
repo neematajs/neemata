@@ -180,9 +180,9 @@ Shutdown calls host stop, then stops all workers concurrently, then shuts down
 the host runner. A host stop error does not skip worker cleanup.
 
 - Worker readiness has a fixed 30,000 ms timeout.
-- Worker stop has a hard 5,000 ms deadline from its stop request. This includes
-  waiting for a pending factory and all finalizers; then Neem terminates the
-  thread. There is no public configurable worker stop deadline. Package-level
+- Worker stop is bounded by the shutdown's shared deadline,
+  `lifecycle.stopTimeout` (default 15,000 ms). It covers waiting for a pending
+  factory and all finalizers; then Neem terminates the thread. Package-level
   timeouts cannot extend it.
 - Stop during bootstrap awaits the factory and invokes the eventual runtime's
   stop once, even if start has not run. Stop during start invokes cleanup
@@ -193,8 +193,8 @@ the host runner. A host stop error does not skip worker cleanup.
   cleanup hangs, the worker readiness timeout still bounds startup.
 - Host-runner RPC requests (plan/start/stop/shutdown) default to 30,000 ms,
   overridable with positive `NEEM_HOST_RUNNER_REQUEST_TIMEOUT_MS` in its env.
-  After shutdown acknowledgement, runner exit has a separate 5,000 ms wait
-  before termination. These are distinct from the worker stop deadline.
+  On shutdown the shared stop deadline bounds them too, and terminates a
+  runner that has not exited by then.
 
 A worker-reported error reaches the host as `NeemWorkerError`, with `worker`,
 `origin: NeemWorkerErrorOrigin`, and an `Error` cause containing the serialized

@@ -28,9 +28,15 @@ describe('Neem config signal watcher', () => {
       code: 'ERROR',
       error: new Error('config is broken'),
     })
+    // Rolldown ends the failed build too; reported as an edit, it would replace
+    // the watcher service over and over while the config stays broken.
+    watcher.emit('event', { code: 'END' })
 
     await expect(signalWatcherPromise).resolves.toBe(watcher)
     expect(onInvalidated).not.toHaveBeenCalled()
+
+    watcher.emit('event', { code: 'END' })
+    expect(onInvalidated).toHaveBeenCalledTimes(1)
   })
 
   it('emits invalidation when a watched rebuild fails after ready', async () => {
@@ -49,6 +55,7 @@ describe('Neem config signal watcher', () => {
       code: 'ERROR',
       error: new Error('config is broken'),
     })
+    watcher.emit('event', { code: 'END' })
 
     expect(onInvalidated).toHaveBeenCalledTimes(1)
     const options = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions

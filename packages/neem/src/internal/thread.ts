@@ -170,11 +170,7 @@ export class Thread {
         entry: snapshot.workerEntry,
         workerData: this.workerData(),
         transferList: [this.transferPort],
-        env: createRuntimeEnv({
-          manifest: snapshot.manifest,
-          runtimeName: this.runtimeName,
-          overrideEnv: snapshot.env,
-        }),
+        env,
         group: ThreadRpcs,
         tracing: settings.tracing,
         registry: this.options.context.registry,
