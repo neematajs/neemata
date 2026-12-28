@@ -1,4 +1,4 @@
-import { cp, rm, writeFile } from 'node:fs/promises'
+import { cp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -21,6 +21,12 @@ describe('Neem production portability', () => {
       const { copiedOutDir, fixture } = await buildCopiedFixture({
         config: 'replace-worker',
       })
+      // The cache covers nothing loaded before start.js turned it on, so the
+      // module it imports must not pull in the host bundle by itself.
+      expect(
+        await readFile(resolve(copiedOutDir, 'runtime/start.js'), 'utf8'),
+      ).not.toMatch(/^(?:import|export)\b.*["']\.\.?\//m)
+
       const temporary = await createTempDir('neem-compile-cache-')
       const start = async (env: Record<string, string>) => {
         const node = spawnNode([resolve(copiedOutDir, 'start.js')], {

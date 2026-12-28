@@ -56,6 +56,9 @@ describe('Neem logger', () => {
     })
     // Repeated keys are not portable JSON.
     expect(errorLines[0].match(/"\$label"/g)).toHaveLength(1)
+
+    logger.error('root')
+    expect(JSON.parse(errorLines[1])).toMatchObject({ $label: 'neem' })
   })
 
   it('accepts a plain destination stream using the info threshold', () => {
