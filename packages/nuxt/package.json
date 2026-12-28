@@ -62,7 +62,7 @@
     "nuxt": ">=4.0.0 <5"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.5",
     "nuxt": "^4.6.4"
   },
   "files": [
