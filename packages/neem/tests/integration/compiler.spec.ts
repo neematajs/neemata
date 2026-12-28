@@ -870,11 +870,10 @@ describe('Neem compiler', () => {
         const shared = await pull(1, 'shared')
         expect(await onDisk()).toEqual(withMaps([first, second, shared]))
 
-        // `shared` is pulled again by the run that retires it, and `second`
-        // while its old file is being removed.
-        await Promise.all([pull(2, 'shared'), pull(2, 'second')])
+        // A patch of an earlier run is written anew for a later one.
+        const again = await Promise.all([pull(2, 'shared'), pull(2, 'second')])
         await vi.waitFor(async () =>
-          expect(await onDisk()).toEqual(withMaps([second, shared])),
+          expect(await onDisk()).toEqual(withMaps(again)),
         )
 
         const third = await pull(3, 'third')

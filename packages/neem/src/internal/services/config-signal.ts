@@ -1,11 +1,13 @@
+import { createHash } from 'node:crypto'
 import { isBuiltin } from 'node:module'
 
 import type { MaybePromise } from '@nmtjs/common'
 import { createFuture } from '@nmtjs/common'
 import * as rolldown from 'rolldown'
 
-// Source of every config module by id, or undefined while they fail to build.
-type ConfigContents = ReadonlyMap<string, string | null | undefined> | undefined
+// Hash of every config module's source by id, or undefined while they fail to
+// build.
+type ConfigContents = ReadonlyMap<string, string> | undefined
 
 export type ConfigSignalWatcher = rolldown.RolldownWatcher & {
   /** What the latest signal build read. */
@@ -46,7 +48,9 @@ export async function watchConfigSignal({
             : new Map(
                 Array.from(this.getModuleIds(), (id) => [
                   id,
-                  this.getModuleInfo(id)?.code,
+                  createHash('sha256')
+                    .update(this.getModuleInfo(id)?.code ?? '')
+                    .digest('hex'),
                 ]),
               )
         },
@@ -96,17 +100,18 @@ export async function watchConfigSignal({
 }
 
 /**
- * Whether the config differs between two signal builds. The builds may start
- * from different declarations, so only modules both read are compared: a module
- * joins or leaves one entry's graph only when its importer changed.
+ * Whether the config differs between two signal builds. A module only the
+ * later one read, such as a declaration just added, counts as changed: it may
+ * have been edited since the config was loaded, and there is nothing to compare
+ * it with.
  */
 export function configChanged(
   before: ConfigContents,
   after: ConfigContents,
 ): boolean {
   if (!before || !after) return before !== after
-  for (const [id, code] of after) {
-    if (before.has(id) && before.get(id) !== code) return true
+  for (const [id, hash] of after) {
+    if (before.get(id) !== hash) return true
   }
   return false
 }

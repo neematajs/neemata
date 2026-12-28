@@ -34,8 +34,11 @@ describe('Neem config signal contents', () => {
 
     await writeFile(importedFile, "export const env = 'v1'\n")
     expect(configChanged(loaded, await read(configFile))).toBe(false)
-    // A declaration only one of them reads is not an edit.
-    expect(configChanged(loaded, await read(configFile, addedFile))).toBe(false)
+    // An added declaration may have been edited after the config was loaded; a
+    // removed one no longer matters.
+    const extended = await read(configFile, addedFile)
+    expect(configChanged(loaded, extended)).toBe(true)
+    expect(configChanged(extended, loaded)).toBe(false)
 
     await writeFile(importedFile, "export const env = 'v2'\n")
     expect(configChanged(loaded, await read(configFile))).toBe(true)
