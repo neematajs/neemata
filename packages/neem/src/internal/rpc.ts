@@ -43,6 +43,8 @@ export type RpcChannelOptions = {
 
 export type RpcRequestOptions = {
   timeoutMs?: number
+  /** Called when the result arrives after the request timed out. */
+  onLateResult?: () => void
   transfer?: readonly TransferListItem[]
 }
 
@@ -53,7 +55,12 @@ export class RpcChannel<TMap extends RpcCommandMap> {
   private nextId = 1
   private readonly pending = new Map<
     number,
-    { future: Future<unknown>; timeout: NodeJS.Timeout }
+    {
+      future: Future<unknown>
+      timeout: NodeJS.Timeout
+      // Set once the request timed out while its caller still wants to know.
+      onLateResult?: () => void
+    }
   >()
 
   // No parameter property: worker entries load this module with Node's
@@ -73,7 +80,12 @@ export class RpcChannel<TMap extends RpcCommandMap> {
     const future = createFuture<unknown>()
     const timeoutMs = options.timeoutMs ?? this.options.timeoutMs()
     const timeout = setTimeout(() => {
-      this.pending.delete(id)
+      const pending = this.pending.get(id)
+      if (pending && options.onLateResult) {
+        pending.onLateResult = options.onLateResult
+      } else {
+        this.pending.delete(id)
+      }
       future.reject(new Error(this.options.timeoutMessage(type, timeoutMs)))
     }, timeoutMs)
     timeout.unref()
@@ -103,6 +115,7 @@ export class RpcChannel<TMap extends RpcCommandMap> {
       pending.future.reject(deserializeError(message.error))
     } else {
       pending.future.resolve(message.data)
+      pending.onLateResult?.()
     }
     return true
   }

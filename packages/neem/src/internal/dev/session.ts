@@ -653,9 +653,18 @@ export class DevSession {
   // restart retries once the worker builds again.
   private async refreshWorkerOutput(runtimeName: string): Promise<boolean> {
     try {
-      const manifest = await this.watcher?.request('ensure-worker-output', {
-        runtimeName,
-      })
+      const manifest = await this.watcher?.request(
+        'ensure-worker-output',
+        { runtimeName },
+        {
+          // The watcher announces no rebuild for output a restart asked for, so
+          // this reply is all that tells a restart deferred by the timeout that
+          // the output landed. The restart asks again rather than trust it:
+          // threads may have accepted newer patches meanwhile.
+          onLateResult: () =>
+            this.enqueue(() => this.resumeDeferredRestart(runtimeName)),
+        },
+      )
       if (!manifest) return false
       this.acceptManifest(manifest)
       this.freshness.outputRefreshed(runtimeName)
