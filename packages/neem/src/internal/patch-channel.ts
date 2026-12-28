@@ -13,7 +13,14 @@ import { BroadcastChannel } from 'node:worker_threads'
  * epoch differs from the one the threads' output came from, so Rolldown
  * answers their pulls with a reload.
  */
-type PatchRequest = { id: string; runtimeName: string; query: string }
+type PatchRequest = PatchPull & { id: string }
+
+export type PatchPull = {
+  runtimeName: string
+  /** The runtime run of the pulling thread; a later run has a higher one. */
+  run: number
+  query: string
+}
 
 export type RenderedPatch =
   | { type: 'Patch'; file: string }
@@ -27,7 +34,7 @@ const channelName = (outDir: string) => `neem:patches:${resolve(outDir)}`
 /** Serves pulls until the returned function closes the channel. */
 export function servePatches(
   outDir: string,
-  render: (runtimeName: string, query: string) => Promise<RenderedPatch>,
+  render: (pull: PatchPull) => Promise<RenderedPatch>,
 ): () => void {
   const channel = new BroadcastChannel(channelName(outDir))
   channel.unref()
@@ -40,7 +47,7 @@ export function servePatches(
     const reply = (result: PatchResult) => {
       if (!closed) channel.postMessage({ ...result, id: request.id })
     }
-    render(request.runtimeName, request.query).then(reply, (error) =>
+    render(request).then(reply, (error) =>
       reply({ type: 'Error', message: String(error?.message ?? error) }),
     )
   }
@@ -57,6 +64,7 @@ export function servePatches(
 export function createPatchPuller(
   outDir: string,
   runtimeName: string,
+  run: number,
   timeout: number,
 ): (query: string) => Promise<RenderedPatch> {
   let channel: BroadcastChannel | undefined
@@ -87,7 +95,12 @@ export function createPatchPuller(
         reject(new Error(`No patch from the Neem watcher within ${timeout}ms`))
       }, timeout)
       pending.set(id, { resolve, timer })
-      channel!.postMessage({ id, runtimeName, query } satisfies PatchRequest)
+      channel!.postMessage({
+        id,
+        runtimeName,
+        run,
+        query,
+      } satisfies PatchRequest)
     })
     if (reply.type === 'Error') throw new Error(reply.message)
     return reply
