@@ -43,6 +43,7 @@ import {
   foundRuns,
   malformed,
   opened,
+  reading,
   resultsKey,
   Store,
   unitKey,
@@ -810,6 +811,10 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
       )
     })
 
+  const readOnly = reading((scope) =>
+    Effect.map(read(scope), ({ snapshot }) => snapshot),
+  )
+
   const claim = <K extends Command['kind']>(request: ClaimOptions<K>) => {
     const lanes = unique(
       request.lanes.flatMap(({ kind, routes }) =>
@@ -1060,6 +1065,7 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
 
   return Store.of({
     transact,
+    read: readOnly,
     claim,
     release,
     renew,

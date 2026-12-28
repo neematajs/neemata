@@ -19,8 +19,8 @@ Build the client without name transforms. The adapter is written for
 `READ COMMITTED`, the default.
 
 An engine call made inside the caller's `sql.withTransaction` is part of that
-transaction: it commits or rolls back with it, its hints are sent when it
-commits, and the guards it took are held until then. A fiber forked inside a
+transaction: it commits or rolls back with it, its hints are sent once it
+has committed, and the guards it took are held until then. A fiber forked inside a
 transaction is part of it too. A call that is refused there, as a start is by
 `IdempotencyConflict`, `RunConflict` or `DefinitionConflict`, undoes only
 itself, to a savepoint: the caller's transaction stays usable and commits its
@@ -89,6 +89,15 @@ otherwise. A channel belongs to the database, so stores of two schemas in one
 database hear each other's hints unless they are given different channels;
 that costs needless claims and nothing else.
 
+Hints are sent after the commit they tell of, by a statement of their own.
+PostgreSQL lets one transaction that notifies commit at a time, in the whole
+server and with its flush to disk, so a `NOTIFY` in every commit of the
+engine would hold all of them to one disk's flushes in a row. The hints of
+the commits made while one such statement is out go together in the next. A
+store that closes sends its last hints first, and waits a second for that at
+most; a process that dies between a commit and its hints loses them, and
+polling finds the work.
+
 ## How a commit is guarded
 
 Everything a scope names is guarded by an advisory transaction lock on its
@@ -143,6 +152,10 @@ of it stays open; one that saves it waits for those that read it absent, and
 they for it. A plan that turns out to save what it read under a shared guard
 is run again with that guard taken alone.
 
+A read (`Store.read`: a run's detail, its head, a watch) takes no guard and
+no row lock. It is one statement, so it shows one moment; one that asks for
+more is made again for all of it.
+
 The locks of a scope are taken in one statement, in the order of their lock
 ids, by a transaction that holds none, with those of the runs of the children
 a run opened will be read with, when its read asks for them. When a plan needs more, the transaction
@@ -154,7 +167,7 @@ The plan then runs on what was read under the locks, and its mutation is one
 statement: records, keys, definitions, acknowledged claims, new commands and
 their hints are applied together or not at all. The load and the commit are
 each made of the parts the scope and the mutation have, and nothing of the
-others: the database plans and runs every part of a statement, empty or not,
+others, and a plan that writes nothing sends no commit at all: the database plans and runs every part of a statement, empty or not,
 and a prepared statement's plan takes each list it is given for a hundred
 rows, so each list is read by the keys of its table. Before it is sent, what the
 mutation writes of what runs own is checked against what was read: a run
@@ -164,6 +177,10 @@ transaction under a child it may write. A guard held is not a record seen,
 and a window of a map's children is not all of them. A run is written over
 only where its record was read: any other is created, and refused when it
 exists, as a family's root is, which a family read guards and does not read.
+
+A payload equal to the stored one is left as the row has it. Records are
+written whole at every change of status, and a large input or output, which
+PostgreSQL stores apart from its row, is then not written again.
 
 A commit hints every command it wants due, and every one it does not add,
 whenever wanted. One not added for a command of its key that waits due
@@ -227,9 +244,9 @@ no guard and no claim, and a write under it is refused as a defect.
 
 ## Schema
 
-`install` creates generation 9 on a database without workflow tables; it is
+`install` creates generation 10 on a database without workflow tables; it is
 for tests and local development. `verify` dies unless the schema on
-`search_path` is generation 9 with the columns and indexes the adapter's
+`search_path` is generation 10 with the columns and indexes the adapter's
 statements need. `@nmtjs/workflows/postgres/drizzle` has the same schema
 as Drizzle objects, for applications that keep their migrations with Drizzle.
 
@@ -241,6 +258,15 @@ IN ('running', 'waiting', 'cancelling')`). A pass of a map reads a window of
 the second and all of the third, so what it reads is near what may run at
 once however many items the map has; a map that is done reads all its
 children once.
+
+`workflow_runs_active_idx` holds the runs that have not ended, by status,
+name and `active_since`. The sweeps for timeouts and cancellations look among
+those alone, and so does any list by statuses none of which ends a run,
+however long the history.
+
+`current_attempt_id` of a child is not a foreign key: an attempt goes only
+with its node, as the child does, and a key would look for the child of every
+attempt that a removal deletes.
 
 `createSchema({ searchIndexes: true })` adds two GIN indexes the adapter does
 not need, for lists of runs (`runs`) that filter by what they index:
@@ -284,6 +310,12 @@ see neither's command: the second meets the first's at that index and, in the
 same statement, makes it due no later than its own would have been
 (`ON CONFLICT … DO UPDATE`).
 
+The predicate of `workflow_commands_lane_idx` also says `seq > 0`, which is
+always so: a claim names it, and nothing else does, so no other statement is
+planned to scan that index whole while the queue is short. Dead commands are
+found by their key in `workflow_commands_dead_key_idx`, as every commit that
+queues a command removes those of its key.
+
 A claim reads the head of each lane it serves, a lane being a kind, a name
 and a revision or none, from `workflow_commands_lane_idx`, which holds every
 lane in the order of `seq`. Commands of other lanes are not read, and those
@@ -294,38 +326,55 @@ claim takes fewer than its limit and the next one goes on. Commands held by
 another claim (a lease that has not ended) are read and passed over one by
 one, so a lane costs a claim what it has in flight.
 
+## Migrating from generation 9
+
+Generation 10 changes indexes and constraints, and no column:
+
+- `workflow_runs_active_idx` and `workflow_commands_dead_key_idx` are added,
+  and `workflow_commands_lane_idx` is made again with another predicate;
+- `workflow_attempts_node_idx` and `workflow_node_children_node_idx` are
+  dropped, as other indexes begin with the same columns;
+- the foreign key `workflow_node_children_current_attempt_fk` is dropped.
+
+`MIGRATION_FROM_9` is the migration, one statement per entry, to run in one
+transaction; `MIGRATION_FROM_9_SQL` is the same as a script, and
+`migrateFrom9` runs it. It rewrites no row, but `workflow_runs_active_idx` is
+built over every run kept, and runs cannot be written meanwhile: that is what
+takes time that grows with the history, here and in the migrations below,
+which all end with these steps. Stop the workers of the older release first:
+their code knows no generation 10.
+
 ## Migrating from generation 8
 
 Generation 9 adds the `unique_key`, `unique_scope` and `unique_behavior`
 columns of `workflow_schedules`: the unique key a schedule's runs hold, which
-a reconcile builds from the declaration. It only adds, so it takes no time
-that grows with the history. A schedule generation 8 stored reads as one
+a reconcile builds from the declaration, and generation 10 what is said
+above. A schedule generation 8 stored reads as one
 without a key until the first coordinator of the new release reconciles it.
 `MIGRATION_FROM_8` is the migration, one statement per entry, to run in one
 transaction; `MIGRATION_FROM_8_SQL` is the same as a script, and
 `migrateFrom8` runs it. Stop the workers of the older release first: their
-code knows no generation 9.
+code knows no generation 10.
 
 ## Migrating from generation 7
 
 Generation 8 adds the `headers` column of `workflow_runs`, which runs are
-started with, and generation 9 what is said above. It only adds, so it takes
-no time that grows with the history, and a run generation 7 stored reads as
-one started without headers. `MIGRATION_FROM_7` takes a database from 7 to 9,
+started with, and generations 9 and 10 what is said above. A run generation 7
+stored reads as one started without headers. `MIGRATION_FROM_7` takes a
+database from 7 to 10,
 one statement per entry, to run in one transaction; `MIGRATION_FROM_7_SQL` is
 the same as a script, and `migrateFrom7` runs it. Stop the workers of the
-older release first: their code knows no generation 9.
+older release first: their code knows no generation 10.
 
 ## Migrating from generation 6
 
 Generation 7 adds what durable workflows store: the node kinds `sleep`, `now`
 and `input`, the `operation` column of `workflow_nodes`, and the run status
-`blocked`; generations 8 and 9 add what is said above. `MIGRATION_FROM_6`
-takes a database from 6 to 9 and only adds, so it takes no time that grows with the
-history, and what generation 6 stored reads as it did. It is one statement per
+`blocked`; generations 8 to 10 bring what is said above. `MIGRATION_FROM_6`
+takes a database from 6 to 10, and what generation 6 stored reads as it did. It is one statement per
 entry, to run in one transaction; `MIGRATION_FROM_6_SQL` is the same as a
 script, and `migrateFrom6` runs it. Stop the workers of the older release
-first: their code knows no generation 9.
+first: their code knows no generation 10.
 
 ## Migrating from generation 4
 
@@ -335,7 +384,7 @@ generation 4. A database at an earlier generation applies that release's
 upgrades to 4 first. No release installed a generation 5, and the migration
 refuses every generation but 4.
 
-It ends at generation 9, the steps from 6 included.
+It ends at generation 10, the steps from 6 included.
 `MIGRATION_FROM_4` is the migration, one statement per entry, to run in one
 transaction; `MIGRATION_FROM_4_SQL` is the same as a script. Tables are named
 unqualified: set `search_path` first when they live in another schema.

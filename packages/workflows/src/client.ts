@@ -577,7 +577,7 @@ export const inspect = (
   { children = false }: DetailOptions = {},
 ): Effect.Effect<RunInspection | undefined, StorageError, Store> =>
   Effect.flatMap(Store, (store) =>
-    store.transact(
+    store.read(
       { runs: [runId] },
       planning((draft) => {
         const records = draft.records(runId)
@@ -609,7 +609,7 @@ export const inspect = (
         }
       }),
     ),
-  ).pipe(claimless)
+  )
 
 /**
  * A saved revision and its graph, for showing a binding's target before, or
@@ -624,7 +624,7 @@ export const getDefinition = (
   Store
 > =>
   Effect.flatMap(Store, (store) =>
-    store.transact(
+    store.read(
       { definitions: [revisionKey(ref)] },
       planning((draft) => {
         const revision = draft.definition(revisionKey(ref)) as
@@ -637,7 +637,6 @@ export const getDefinition = (
       }),
     ),
   ).pipe(
-    claimless,
     Effect.flatMap((saved) => {
       if (!saved) return Effect.succeed(undefined)
       const { revision } = saved
@@ -661,11 +660,11 @@ export const getDefinition = (
 /** A run record alone, as stored; `undefined` when no such run exists. */
 const head = (runId: string) =>
   Effect.flatMap(Store, (store) =>
-    store.transact(
+    store.read(
       { heads: [runId] },
       planning((draft) => draft.head(runId)),
     ),
-  ).pipe(claimless)
+  )
 
 const ACTIVE: readonly RunStatus[] = [
   'queued',
@@ -851,17 +850,15 @@ export const list = (
     const ids = items.map(({ id }) => id)
     // A page is one read and its records another: a run that went away in
     // between is left out.
-    const runs = yield* store
-      .transact(
-        { heads: ids },
-        planning((draft) =>
-          ids.flatMap((id) => {
-            const run = draft.head(id)
-            return run ? [run] : []
-          }),
-        ),
-      )
-      .pipe(claimless)
+    const runs = yield* store.read(
+      { heads: ids },
+      planning((draft) =>
+        ids.flatMap((id) => {
+          const run = draft.head(id)
+          return run ? [run] : []
+        }),
+      ),
+    )
     return cursored(next, runs)
   })
 
@@ -874,7 +871,7 @@ export const getDetail = (
   { children = false }: DetailOptions = {},
 ): Effect.Effect<RunDetail | undefined, StorageError, Store> =>
   Effect.flatMap(Store, (store) =>
-    store.transact(
+    store.read(
       { runs: [runId] },
       planning((draft): RunDetail | undefined => {
         const records = draft.records(runId)
@@ -882,7 +879,7 @@ export const getDetail = (
         return withChildren(draft, records, detailOf(draft, records), children)
       }),
     ),
-  ).pipe(claimless)
+  )
 
 /** One node of a run with its children and their attempts, as stored. */
 export type NodeSnapshot = {

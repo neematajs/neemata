@@ -927,6 +927,13 @@ const ChatImplementation = Chat.implement((input) =>
 
 ## Upgrading
 
+### From 0.21
+
+PostgreSQL's schema is generation 10: stop the workers and run
+`Postgres.migrateFrom9` (see [PostgreSQL](postgres.md)). `Client` reads of a
+run no longer wait for a commit under way. A `Store` implemented outside the
+package provides `read`; `reading` makes it from a loader.
+
 ### From 0.20
 
 Pools can share a Neem thread through the plan's `groups`. Two things
@@ -979,8 +986,8 @@ activities; turning a started task into an activity is a new revision.
 (`defineTask` / `implementTask`, `createWorkflowRuntimeClient`,
 `/effect`, `/runtime`, Standard Schema, `lifecycle.signal`). Its code does not
 carry over: follow the README's "Upgrading → From the Promise engine" tables
-to 0.19's API, then "From 0.19" and "From 0.20". Runs in flight are never converted: drain
+to 0.19's API, then "From 0.19", "From 0.20" and "From 0.21". Runs in flight are never converted: drain
 and stop the old engine first. PostgreSQL then migrates schema generation 4,
-which `0.18.0-alpha.4` installs, to 8 (`Postgres.migrateFrom4` or
+which `0.18.0-alpha.4` installs, to 10 (`Postgres.migrateFrom4` or
 `MIGRATION_FROM_4_SQL`, which refuse while runs or commands are in flight;
 old runs stay unversioned); Redis starts empty.

@@ -43,6 +43,7 @@ import {
   linking,
   malformed,
   opened,
+  reading,
   resultsKey,
   Store,
   unitKey,
@@ -1087,6 +1088,10 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
       return runIds.filter((runId) => held.has(runId))
     })
 
+  const read = reading((scope) =>
+    Effect.map(Clock.currentTimeMillis, (now) => load(scope, now).snapshot),
+  )
+
   const schedules_ = ({
     due,
     ...paging
@@ -1148,6 +1153,7 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
   return {
     store: Store.of({
       transact,
+      read,
       claim,
       release,
       renew,

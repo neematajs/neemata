@@ -58,6 +58,7 @@ function flaky(programs: readonly Program[]) {
     ...store,
     transact: (scope, plan) =>
       failable('transact', store.transact(scope, plan)),
+    read: (scope, plan) => failable('read', store.read(scope, plan)),
     claim: (options) => failable('claim', store.claim(options)),
     release: (claim, options) =>
       failable('release', store.release(claim, options)),
@@ -299,7 +300,13 @@ describe('the client', () => {
     return provide(
       Effect.gen(function* () {
         const run = yield* Client.start(Job, 1)
-        for (const operation of ['transact', 'load', 'runs', 'dead'] as const) {
+        for (const operation of [
+          'transact',
+          'read',
+          'load',
+          'runs',
+          'dead',
+        ] as const) {
           failing.add(operation)
         }
 

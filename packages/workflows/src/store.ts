@@ -1,6 +1,6 @@
-import type * as Effect from 'effect/Effect'
 import type * as Scope from 'effect/Scope'
 import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
 
 import type { StaleClaim, StorageError } from './errors.ts'
 import type {
@@ -666,6 +666,49 @@ export type Planned<A, E = never> =
  */
 export type Plan<A, E = never> = (snapshot: Snapshot) => Planned<A, E>
 
+/**
+ * What `Store.read` may load: records, by their names. The rest of a scope
+ * is what plans decide commits from.
+ */
+export type RecordScope = Pick<ReadScope, 'runs' | 'heads' | 'definitions'>
+
+const RECORDS: ReadonlySet<string> = new Set<keyof RecordScope>([
+  'runs',
+  'heads',
+  'definitions',
+])
+
+/**
+ * `Store.read` over an adapter's own way to load a scope at one moment. What
+ * a plan asks for is loaded with all it was shown before, so its answer is
+ * of the one moment of its last load.
+ */
+export const reading =
+  (load: (scope: RecordScope) => Effect.Effect<Snapshot, StorageError>) =>
+  <A, E = never>(
+    initial: RecordScope,
+    plan: Plan<A, E>,
+  ): Effect.Effect<A, E | StorageError> => {
+    const run = (scope: ReadScope): Effect.Effect<A, E | StorageError> => {
+      for (const [part, asked] of Object.entries(scope)) {
+        if (RECORDS.has(part) || (Array.isArray(asked) && asked.length === 0)) {
+          continue
+        }
+        return Effect.die(new Error(`A read may not load [${part}]`))
+      }
+      return Effect.flatMap(load(scope), (snapshot) => {
+        const planned = plan(snapshot)
+        if (planned._tag === 'Need') return run(widened(scope, planned.scope))
+        if (planned._tag === 'Fail') return Effect.fail(planned.error)
+        if (Object.values(planned.mutation).some((part) => part.length > 0)) {
+          throw new Error('A read may not write')
+        }
+        return Effect.succeed(planned.result)
+      })
+    }
+    return run(initial)
+  }
+
 /** The commands of one kind a worker has code for. */
 export type Lane<K extends Command['kind'] = Command['kind']> = {
   readonly kind: K
@@ -770,6 +813,16 @@ export class Store extends Context.Service<
       scope: ReadScope,
       plan: Plan<A, E>,
     ) => Effect.Effect<A, E | StaleClaim | StorageError>
+    /**
+     * Answers a plan that writes nothing, from records as they are stored at
+     * one moment. Nothing is guarded: it neither waits for a commit under way
+     * nor holds one up, and what it answers may have changed since. A plan
+     * that writes is a defect.
+     */
+    readonly read: <A, E = never>(
+      scope: RecordScope,
+      plan: Plan<A, E>,
+    ) => Effect.Effect<A, E | StorageError>
     /**
      * Takes due commands of the given lanes, in the order they were queued
      * across all of them: a lane of many waiting commands starves no other.
