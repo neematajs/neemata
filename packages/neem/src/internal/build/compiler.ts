@@ -797,6 +797,8 @@ function createExternalOption(
 const ENTRY_PREFIX = 'neem:entry:'
 const RESTART_BOUNDARY = '\0neem:worker'
 const WORKER_DEFINITION = 'neem:worker-definition'
+const ACCEPT_WORKER =
+  'if (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))'
 // Tried after Rolldown's own extensions, which leave these out.
 const ENTRY_EXTENSIONS = ['', '.mts', '.mjs', '.node']
 
@@ -873,8 +875,19 @@ function createEntryPlugin(
         [
           `import definition from '${WORKER_DEFINITION}'`,
           'export default definition',
-          'if (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))',
+          ACCEPT_WORKER,
         ].join('\n'),
+    },
+    // An entry that accepts its own updates keeps them from the boundary, so it
+    // hands its replacement over itself.
+    transform: {
+      order: 'post',
+      filter: { code: 'import.meta.hot' },
+      handler: (code, id) =>
+        // Appending leaves locations intact; without a map they would be lost.
+        id === definition?.id
+          ? { code: `${code}\n${ACCEPT_WORKER}\n`, map: null }
+          : null,
     },
     // Last, for the names other plugins leave.
     generateBundle: {
