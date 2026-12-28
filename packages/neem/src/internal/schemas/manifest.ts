@@ -134,10 +134,23 @@ const timeoutMsSchema = Schema.Number.check(
   Schema.isGreaterThan(0),
 )
 
+const nonNegativeIntSchema = Schema.Number.check(
+  Schema.isInt(),
+  Schema.isGreaterThanOrEqualTo(0),
+)
+
 const manifestLifecycleConfigSchema = Schema.Struct({
   stopTimeout: Schema.optional(timeoutMsSchema),
   startTimeout: Schema.optional(timeoutMsSchema),
   hookTimeout: Schema.optional(timeoutMsSchema),
+  recovery: Schema.optional(
+    Schema.Struct({
+      attempts: Schema.optional(nonNegativeIntSchema),
+      delay: Schema.optional(nonNegativeIntSchema),
+      maxDelay: Schema.optional(nonNegativeIntSchema),
+      stableAfter: Schema.optional(nonNegativeIntSchema),
+    }),
+  ),
 })
 
 const manifestRuntimeConfigSchema = Schema.Struct({

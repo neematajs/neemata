@@ -28,7 +28,7 @@ export function exitBudget(exitBy: number): number {
 
 export function resolveLifecycle(
   config: NeemLifecycleConfig | undefined,
-): Required<NeemLifecycleConfig> {
+): Required<Omit<NeemLifecycleConfig, 'recovery'>> {
   return {
     stopTimeout: config?.stopTimeout ?? DEFAULT_STOP_TIMEOUT_MS,
     startTimeout: config?.startTimeout ?? DEFAULT_START_TIMEOUT_MS,

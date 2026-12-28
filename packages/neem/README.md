@@ -204,7 +204,7 @@ transfer. Host-side `Worker.makePlatform` owns readiness buffering and the
 receive loop's response-handler fibers. A single-worker `RpcClient.Protocol`
 bridge connects it to RPC; a Node adapter supplies events and deadline-aware
 native cleanup. It intentionally has no transparent respawn: Neem's runtime
-supervisor owns restart policy, backoff, and exhaustion. Fatal exit reports use
+supervisor owns restart policy, backoff, and exhaustion (`lifecycle.recovery`). Fatal exit reports use
 a separate synchronous frame so they survive an immediate process exit.
 
 The receive scope is registered before native acquisition. Finalizers therefore

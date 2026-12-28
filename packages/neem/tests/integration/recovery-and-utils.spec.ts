@@ -22,23 +22,30 @@ import {
 const execFileAsync = promisify(execFile)
 
 describe('runtime recovery policy', () => {
-  it('uses dev and production defaults', () => {
-    expect(createRecoveryPolicy('development')).toEqual({
-      attempts: 0,
-      delayMs: 0,
-      factor: 1,
-      maxDelayMs: 0,
-    })
-    expect(createRecoveryPolicy('production')).toEqual({
-      attempts: 3,
-      delayMs: 1_000,
-      factor: 1,
-      maxDelayMs: 1_000,
-    })
+  it('waits about a minute in total by default before production gives up', () => {
+    const policy = createRecoveryPolicy('production')
+    const delays = Array.from({ length: policy.attempts }, (_, index) =>
+      getRecoveryDelay(policy, index + 1),
+    )
+    expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000])
+  })
+
+  it('applies the configured recovery in production only, below host options', () => {
+    const config = { attempts: 9, delay: 5, maxDelay: 50, stableAfter: 500 }
+    expect(createRecoveryPolicy('production', config, { attempts: 1 })).toEqual(
+      {
+        attempts: 1,
+        delayMs: 5,
+        factor: 2,
+        maxDelayMs: 50,
+        stableAfterMs: 500,
+      },
+    )
+    expect(createRecoveryPolicy('development', config).attempts).toBe(0)
   })
 
   it('normalizes invalid override values and caps exponential delay', () => {
-    const policy = createRecoveryPolicy('production', {
+    const policy = createRecoveryPolicy('production', undefined, {
       attempts: 2.8,
       delayMs: 50,
       factor: 3,
@@ -49,13 +56,13 @@ describe('runtime recovery policy', () => {
     expect(getRecoveryDelay(policy, 1)).toBe(50)
     expect(getRecoveryDelay(policy, 2)).toBe(120)
     expect(
-      createRecoveryPolicy('development', {
+      createRecoveryPolicy('development', undefined, {
         attempts: -1,
         delayMs: Number.NaN,
         factor: 0,
         maxDelayMs: Number.POSITIVE_INFINITY,
       }),
-    ).toEqual({ attempts: 0, delayMs: 0, factor: 1, maxDelayMs: 0 })
+    ).toMatchObject({ attempts: 0, delayMs: 0, factor: 1, maxDelayMs: 0 })
   })
 })
 

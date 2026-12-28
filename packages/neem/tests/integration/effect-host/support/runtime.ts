@@ -36,6 +36,7 @@ export function createSupervisor(options: {
   plan: readonly AppWorkerData[]
   stopTimeout?: number
   recoveryAttempts?: number
+  recoveryStableAfterMs?: number
   prepareRecovery?: () => Promise<void>
   onStateChange?: () => void
   // An Effect it returns stands in for the proxy reconciliation.
@@ -93,7 +94,11 @@ export function createSupervisor(options: {
     context: { hooks: options.hooks ?? createHostHooks(), registry },
     snapshot,
     runtimeName: 'app',
-    recovery: { attempts: options.recoveryAttempts ?? 0, delayMs: 0 },
+    recovery: {
+      attempts: options.recoveryAttempts ?? 0,
+      delayMs: 0,
+      stableAfterMs: options.recoveryStableAfterMs,
+    },
     prepareRecovery: options.prepareRecovery,
     onFailure: (error) => failures.push(error),
     onRecovered: () => recovered++,
