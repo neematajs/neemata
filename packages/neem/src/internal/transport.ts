@@ -79,6 +79,8 @@ export type SpawnedWorker<Rpcs extends Rpc.Any> = {
   readonly client: RpcClient.RpcClient<Rpcs, RpcClientError>
   /** Resolves with the exit code. */
   readonly exited: Deferred.Deferred<number>
+  /** Ends a worker that no longer answers, without asking it to stop. */
+  readonly terminate: () => void
 }
 
 /**
@@ -118,6 +120,7 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
     const installed = Deferred.makeUnsafe<void>()
     let transportError: Error | undefined
     let exitCode: number | undefined
+    let native: NodeWorker | undefined
     let earlyError: Error | undefined
     let stopBudget: number | undefined
     let listened = false
@@ -201,6 +204,7 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
               | undefined,
             env: options.env,
           })
+          native = worker
           options.registry.add(worker)
           // Fatal reports stay synchronous and outside response-handler fibers:
           // Node delivers them before exit, even when the worker exits at once.
@@ -345,7 +349,8 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
       }),
     )
 
-    return { client, exited }
+    const terminate = () => void native?.terminate().catch(() => 0)
+    return { client, exited, terminate }
   })
 
 function isFrame(

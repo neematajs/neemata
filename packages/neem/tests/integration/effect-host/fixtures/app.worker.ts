@@ -8,6 +8,8 @@ export type AppWorkerData = {
   createDelayMs?: number
   // Crashes once if this file exists, deleting it first.
   crashOnceFile?: string
+  // Fails to start for as long as this file exists.
+  failStartFile?: string
   // `hang` never settles; `block` never yields the thread again; `drain`
   // settles once the stop signal aborts, like a server with an open request.
   stop?: 'hang' | 'block' | 'throw' | 'drain'
@@ -73,6 +75,9 @@ export default defineRuntimeWorker<AppWorkerData, { app: true }>({
     return {
       start() {
         emit(data.id, 'start')
+        if (data.failStartFile && existsSync(data.failStartFile)) {
+          throw new Error(`start failed ${data.id}`)
+        }
         // Crash only after the test has observed readiness of every worker.
         // A short timer could instead crash during sibling startup on a busy runner.
         channel.onmessage = (event) => {

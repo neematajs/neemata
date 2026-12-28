@@ -53,6 +53,7 @@ export function resolveThreadTopology(options: {
 
   return plans.map((plan) => ({
     name: plan.name,
+    group: plan.group,
     artifact: workerArtifact,
     data: plan.data,
   }))
@@ -61,7 +62,7 @@ export function resolveThreadTopology(options: {
 function normalizePlannedWorkers(
   runtimeName: string,
   workers: unknown,
-): readonly { name: string; data: unknown }[] {
+): readonly { name: string; group?: string; data: unknown }[] {
   if (Array.isArray(workers)) {
     return workers.map((data, index) => {
       const name = `${runtimeName}:${index}`
@@ -78,7 +79,7 @@ function normalizePlannedWorkers(
   return Object.entries(workers).flatMap(([group, groupWorkers]) =>
     groupWorkers.map((data, index) => {
       const name = `${runtimeName}:${group}:${index}`
-      return { name, data: cloneWorkerData(runtimeName, name, data) }
+      return { name, group, data: cloneWorkerData(runtimeName, name, data) }
     }),
   )
 }

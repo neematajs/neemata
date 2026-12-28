@@ -52,6 +52,45 @@ export function getRecoveryDelay(
   return Math.min(delay, policy.maxDelayMs)
 }
 
+/** The restarts one runtime or worker may spend; see `NeemRecoveryConfig`. */
+export class RecoveryBudget {
+  private readonly policy: RecoveryPolicy
+  /** Monotonic milliseconds. */
+  private readonly now: () => number
+  private spent = 0
+  private readyAt = 0
+
+  constructor(policy: RecoveryPolicy, now: () => number) {
+    this.policy = policy
+    this.now = now
+  }
+
+  get exhausted(): boolean {
+    return this.spent >= this.policy.attempts
+  }
+
+  markReady(): void {
+    this.readyAt = this.now()
+  }
+
+  /**
+   * Counts a failure after readiness. One that keeps failing soon after it
+   * becomes ready spends one budget, or its crash loop would never end.
+   */
+  markFailed(): void {
+    if (this.now() - this.readyAt >= this.policy.stableAfterMs) this.spent = 0
+  }
+
+  /** Spends one attempt. */
+  spend(): { delayMs: number; label: string } {
+    this.spent++
+    return {
+      delayMs: getRecoveryDelay(this.policy, this.spent),
+      label: `${this.spent}/${this.policy.attempts}`,
+    }
+  }
+}
+
 function nonNegativeInteger(
   value: number | undefined,
   fallback: number,

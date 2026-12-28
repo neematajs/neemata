@@ -160,18 +160,26 @@ Manifest settings/artifacts remain the source of truth, with the documented
 - A worker start failure rejects initial boot, cleans up already-started
   workers, and exits the command unsuccessfully. Server readiness is not
   published. Each worker has 30,000 ms to become ready during startup.
-- After readiness, a host/worker failure restarts the whole affected runtime,
-  including its sibling workers. CLI dev restarts it once,
-  at once, for every failure of a ready runtime.
-  Production allows six, waiting 1 s, 2 s, 4 s and so on up to 30 s before
-  each; a runtime gets its attempts back once it stayed ready for a minute.
-  Exhaustion is fatal: the whole server stops with an error. `lifecycle.recovery`
-  (`attempts`, `delay`, `maxDelay`, `stableAfter`, in ms) tunes production and
-  is baked in at build time; `attempts: 0` disables recovery.
-  A failed worker's upstreams leave the proxy immediately, and the rest when
-  the runtime is cleaned up for restart; until recovery re-attaches them the
+- After readiness, production replaces a failed worker on its own when the
+  runtime declares no custom host: its siblings keep serving, and `/ready`
+  stays 200 while every planner group still has a ready worker. A runtime with
+  a custom host restarts as a whole, including its sibling workers, because
+  the host holds a port to each of them; so does every runtime in dev.
+- Production allows six restarts, waiting 1 s, 2 s, 4 s and so on up to 30 s
+  before each. A worker replaced on its own, or a runtime restarted as a
+  whole, gets its attempts back once it stayed ready for a minute. Exhaustion
+  is fatal: the whole server stops with an error. `lifecycle.recovery`
+  (`attempts`, `delay`, `maxDelay`, `stableAfter`, in ms) tunes this and is
+  baked in at build time; `attempts: 0` disables recovery. CLI dev restarts a
+  runtime once, at once, for every failure after it was ready.
+- A failed worker's upstreams leave the proxy immediately. Before a runtime
+  restarts as a whole, the rest leave too; until recovery re-attaches them the
   proxy answers that route with 503 and `Retry-After: 1`. Successful recovery
   updates proxy upstreams and restores readiness.
+- A worker whose event loop is blocked still accepts connections, so nothing
+  notices it by default. `lifecycle.livenessTimeout` (ms, production only)
+  makes Neem terminate and recover a worker that did not respond for that
+  long. Set it well above the longest synchronous work a worker does.
 - `SIGINT`/`SIGTERM` request shutdown in dev, start, and standalone wrappers.
   Stop reaches workers while startup is pending, including an asynchronous
   factory. Once a factory resolves, Neem calls the runtime's stop once even

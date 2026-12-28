@@ -1,11 +1,12 @@
 import type { MessagePort } from 'node:worker_threads'
 import { MessageChannel } from 'node:worker_threads'
 
-import type * as Fiber from 'effect/Fiber'
 import type { Logger } from 'pino'
 import * as Clock from 'effect/Clock'
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
+import * as Option from 'effect/Option'
 import { RpcClientError } from 'effect/rpc/RpcClientError'
 import * as Scope from 'effect/Scope'
 
@@ -38,8 +39,12 @@ import { callbackRunner } from './tasks.ts'
 import { spawnWorker } from './transport.ts'
 import { deserializeError } from './utils.ts'
 
+const MAX_PING_INTERVAL_MS = 5_000
+
 export type ThreadPlan = {
   name: string
+  /** The planner's group; workers of one group do the same job. */
+  group?: string
   artifact: NeemResolvedArtifact
   data?: unknown
 }
@@ -219,6 +224,11 @@ export class Thread {
         { upstreams: this.upstreams.length },
         'Neem worker ready',
       )
+      const { livenessTimeout } = snapshot.config.lifecycle ?? {}
+      // A breakpoint blocks a development worker for as long as it likes.
+      if (livenessTimeout && snapshot.mode === 'production') {
+        this.runBackground(this.watchLiveness(worker, livenessTimeout))
+      }
     }).pipe(
       Effect.tapError((error) =>
         Effect.suspend(() => {
@@ -285,6 +295,37 @@ export class Thread {
     }
     this.runBackground?.(this.failHook(error))
     this.options.onFailure(error, this)
+  }
+
+  // A worker whose event loop is blocked still accepts connections and reports
+  // nothing, so only a missing answer tells.
+  private watchLiveness(
+    worker: SpawnedWorker<ThreadRpcs>,
+    timeout: number,
+  ): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      while (this.state === 'ready') {
+        const ping = yield* Effect.forkChild(worker.client.ping())
+        // Waited for in two halves: when the host itself was suspended or
+        // blocked, its overdue timer fires before the answer that is already
+        // there is read, and must not count as the worker's silence.
+        let answer = yield* Effect.timeoutOption(Fiber.await(ping), timeout / 2)
+        if (Option.isNone(answer)) {
+          answer = yield* Effect.timeoutOption(Fiber.await(ping), timeout / 2)
+        }
+        if (Option.isNone(answer)) {
+          if (this.getState() !== 'ready') return
+          this.fail(
+            new Error(
+              `Worker [${this.name}] did not respond for ${timeout}ms and was terminated`,
+            ),
+          )
+          worker.terminate()
+          return
+        }
+        yield* Effect.sleep(Math.min(timeout / 2, MAX_PING_INTERVAL_MS))
+      }
+    })
   }
 
   private markReady(upstreams: readonly NeemRuntimeUpstream[]): void {

@@ -162,7 +162,10 @@ export default defineRuntimeHost<undefined>(({ name, logger, threads }) => ({
 
 Use a host for shared services and coordination. Neem creates a MessageChannel
 per worker, transfers one end as worker `ctx.port`, and later transfers the
-peer to the host runner as `thread.port`. The package owns the message protocol
+peer to the host runner as `thread.port`. The host keeps these ports for its
+whole life, so a crashed worker restarts the runtime as a whole, siblings and
+host included. Without a host, production replaces only that worker, and
+nothing reads what a worker posts to `ctx.port`. The package owns the message protocol
 and its listeners/resources. Neem closes ports during shutdown; manual close
 is not required. Host stop finishes before worker stop begins, so do not rely
 on host-port messaging during worker finalization.
@@ -177,7 +180,9 @@ host factory -> optional host start -> runtime ready. A worker must not wait
 for host configuration before resolving `start()`: the host does not exist yet.
 
 Shutdown calls host stop, then stops all workers concurrently, then shuts down
-the host runner. A host stop error does not skip worker cleanup.
+the host runner. A host stop error does not skip worker cleanup. A runtime
+without a host has shut its runner down right after planning, so a planner must
+not leave anything running.
 
 - Worker readiness has a fixed 30,000 ms timeout.
 - Worker stop is bounded by the shutdown's shared deadline,
