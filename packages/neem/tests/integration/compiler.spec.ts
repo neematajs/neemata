@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-import type { BuildOptions, OutputBundle, RolldownOptions } from 'rolldown'
+import type { BuildOptions, RolldownOptions } from 'rolldown'
 import { createFuture } from '@nmtjs/common'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 

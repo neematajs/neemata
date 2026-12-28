@@ -694,7 +694,7 @@ function createRolldownOptions(
       ...userOptions.experimental,
     },
     external: createExternalOption(
-      targets,
+      target,
       infra ? undefined : userOptions.external,
     ),
     plugins: [
@@ -769,7 +769,7 @@ function resolveCodeSplitting(
 }
 
 function createExternalOption(
-  targets: readonly BuildTarget[],
+  target: BuildTarget,
   userExternal: rolldown.BuildOptions['external'],
 ): rolldown.BuildOptions['external'] {
   return (id, importer, isResolved) => {
@@ -777,9 +777,7 @@ function createExternalOption(
     if (!userExternal) return false
     // An entry is what gets built, also when it is in a package whose imports
     // stay external.
-    if (importer && targets.some((target) => isEntry(target, id, importer))) {
-      return false
-    }
+    if (isEntry(target, id, importer)) return false
     if (typeof userExternal === 'function') {
       return userExternal(id, importer, isResolved)
     }
@@ -795,21 +793,15 @@ function createExternalOption(
 }
 
 const ENTRY_PREFIX = 'neem:entry:'
-const RESTART_BOUNDARY = '\0neem:worker'
-const WORKER_DEFINITION = 'neem:worker-definition'
-const ACCEPT_WORKER =
-  'if (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))'
 // Tried after Rolldown's own extensions, which leave these out.
 const ENTRY_EXTENSIONS = ['', '.mts', '.mjs', '.node']
 
 function isEntry(
   { artifact }: BuildTarget,
   id: string,
-  importer: string,
+  importer: string | undefined,
 ): boolean {
-  // The boundary module imports nothing but the entry.
-  if (importer === RESTART_BOUNDARY) return true
-  if (importer !== artifact.importer) return false
+  if (!importer || importer !== artifact.importer) return false
   const specifier = toEntrySpecifier(artifact.entry)
   return ENTRY_EXTENSIONS.some((extension) => id === specifier + extension)
 }
@@ -841,53 +833,23 @@ function createEntryPlugin(
 ): rolldown.RolldownPlugin {
   const byInput = new Map(targets.map((t) => [ENTRY_PREFIX + t.key, t]))
   const byModule = new Map<string, string>()
-  let definition: rolldown.PartialResolvedId | undefined
   return {
     name: 'neem:entry',
     resolveId: {
       order: 'pre',
-      filter: { id: /^neem:(?:entry:|worker-definition$)/ },
+      filter: { id: /^neem:entry:/ },
       async handler(id) {
-        if (id === WORKER_DEFINITION) return definition
-        const { key, kind, artifact } = byInput.get(id)!
+        const { key, artifact } = byInput.get(id)!
         const { entry, importer } = artifact
         const file = toEntrySpecifier(entry)
         for (const extension of ENTRY_EXTENSIONS) {
           const found = await this.resolve(file + extension, importer)
           if (!found) continue
-          const resolved = { ...found, external: false }
-          if (watch && kind === 'runtime-worker') {
-            definition = resolved
-            byModule.set(RESTART_BOUNDARY, key)
-            return { id: RESTART_BOUNDARY }
-          }
           byModule.set(found.id, key)
-          return resolved
+          return { ...found, external: false }
         }
         throw new Error(`Failed to resolve entry [${file}] from [${importer}]`)
       },
-    },
-    // The worker definition owns replacement: edits to it and to its
-    // dependencies bubble to this module before Neem starts a new instance.
-    load: {
-      filter: { id: /^\0neem:worker$/ },
-      handler: () =>
-        [
-          `import definition from '${WORKER_DEFINITION}'`,
-          'export default definition',
-          ACCEPT_WORKER,
-        ].join('\n'),
-    },
-    // An entry that accepts its own updates keeps them from the boundary, so it
-    // hands its replacement over itself.
-    transform: {
-      order: 'post',
-      filter: { code: 'import.meta.hot' },
-      handler: (code, id) =>
-        // Appending leaves locations intact; without a map they would be lost.
-        id === definition?.id
-          ? { code: `${code}\n${ACCEPT_WORKER}\n`, map: null }
-          : null,
     },
     // Last, for the names other plugins leave.
     generateBundle: {
@@ -900,6 +862,26 @@ function createEntryPlugin(
         }
       },
     },
+    // The worker definition owns replacement; edits to its dependencies bubble
+    // to this boundary before Neem starts a new runtime instance. Which module
+    // that is shows only once it is resolved, so no filter can name it.
+    ...(watch && targets[0]?.kind === 'runtime-worker'
+      ? {
+          transform: {
+            order: 'post',
+            handler: (code, id) =>
+              byModule.has(id)
+                ? {
+                    code: `${code}\nif (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))\n`,
+                    // Appending leaves existing locations intact. An omitted
+                    // map discards this module's mappings, misattributing
+                    // worker errors.
+                    map: null,
+                  }
+                : null,
+          },
+        }
+      : {}),
   }
 }
 
