@@ -833,11 +833,10 @@ describe('Neem compiler', () => {
       // whatever the pull names.
       devSpy.dev.mockImplementationOnce(async (...args) => {
         const engine = await dev(...(args as Parameters<typeof dev>))
-        engine.renderPatch = async (query) => ({
-          type: 'Patch',
-          code: `// ${query}\n`,
-          sourcemap: '{}',
-        })
+        engine.renderPatch = async (query) =>
+          query === 'reload'
+            ? { type: 'Reload', reason: query }
+            : { type: 'Patch', code: `// ${query}\n`, sourcemap: '{}' }
         return engine
       })
       const watcher = await watchGraph({
@@ -880,6 +879,14 @@ describe('Neem compiler', () => {
         await vi.waitFor(async () =>
           expect(await onDisk()).toEqual(withMaps([third])),
         )
+
+        // A pull answered with a reload is from a later run all the same.
+        await watcher.renderPatch({
+          runtimeName: 'api',
+          run: 4,
+          query: 'reload',
+        })
+        await vi.waitFor(async () => expect(await onDisk()).toEqual([]))
       } finally {
         await watcher.close()
       }
