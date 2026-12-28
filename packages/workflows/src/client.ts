@@ -1,6 +1,7 @@
 import * as Cause from 'effect/Cause'
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
+import * as Option from 'effect/Option'
 import * as Stream from 'effect/Stream'
 
 import type { Boundary } from './dsl/codec.ts'
@@ -469,6 +470,11 @@ const withoutPayloads = ({ run, nodes, children, attempts }: RunRecords) => ({
   attempts: attempts.map(({ input: _, output: __, ...attempt }) => attempt),
 })
 
+const childIds = (records: RunRecords) =>
+  records.children.flatMap(({ childRunId }) =>
+    childRunId === undefined ? [] : [childRunId],
+  )
+
 /**
  * A run's detail, with the runs it started and whatever `definitions` the
  * caller reads beside it. All are asked for before anything is ordered: a
@@ -477,17 +483,28 @@ const withoutPayloads = ({ run, nodes, children, attempts }: RunRecords) => ({
 function detailOf(
   draft: Draft,
   stored: RunRecords,
+  children = false,
   definitions: readonly string[] = [],
 ): RunDetail {
-  draft.require({
-    heads: stored.children.flatMap(({ childRunId }) =>
-      childRunId === undefined ? [] : [childRunId],
-    ),
-    definitions,
-  })
+  const ids = childIds(stored)
+  draft.require(
+    children ? { runs: ids, definitions } : { heads: ids, definitions },
+  )
+  let childDetails: Record<string, RunDetail> | undefined
+  if (children) {
+    const found = ids.flatMap((id) => {
+      const child = draft.records(id)
+      return child ? [child] : []
+    })
+    draft.require({ heads: found.flatMap(childIds) })
+    childDetails = Object.fromEntries(
+      found.map((child) => [child.run.id, detailOf(draft, child)]),
+    )
+  }
   const records = ordered(stored)
   return {
     ...withoutPayloads(records),
+    ...(childDetails === undefined ? {} : { childDetails }),
     // In the order of the children that started them.
     childRuns: records.children.flatMap(({ childRunId }) => {
       const child =
@@ -495,38 +512,6 @@ function detailOf(
       return child ? [summary(child)] : []
     }),
   }
-}
-
-/**
- * A detail with the details of the runs its run started, when asked for. All
- * of them, and the heads their own details name, are asked for at once,
- * before any is made: a plan that asks is planned again, once per ask.
- */
-function withChildren(
-  draft: Draft,
-  records: RunRecords,
-  detail: RunDetail,
-  children: boolean,
-): RunDetail {
-  if (!children) return detail
-  const ids = records.children.flatMap(({ childRunId }) =>
-    childRunId === undefined ? [] : [childRunId],
-  )
-  draft.require({ runs: ids })
-  const found = ids.flatMap((id) => {
-    const child = draft.records(id)
-    return child ? [child] : []
-  })
-  draft.require({
-    heads: found.flatMap(({ children: under }) =>
-      under.flatMap(({ childRunId }) =>
-        childRunId === undefined ? [] : [childRunId],
-      ),
-    ),
-  })
-  const childDetails: Record<string, RunDetail> = Object.create(null)
-  for (const child of found) childDetails[child.run.id] = detailOf(draft, child)
-  return { ...detail, childDetails }
 }
 
 /** A stored graph is trusted only when it still hashes to the key it is under. */
@@ -591,15 +576,11 @@ export const inspect = (
             ? undefined
             : revisionKey({ kind, name, revision })
         return {
-          detail: withChildren(
+          detail: detailOf(
             draft,
             records,
-            detailOf(
-              draft,
-              records,
-              [graph, manifest].filter((key) => key !== undefined),
-            ),
             children,
+            [graph, manifest].filter((key) => key !== undefined),
           ),
           definition: definitionOf(
             run,
@@ -658,24 +639,23 @@ export const getDefinition = (
     }),
   )
 
-/** A run record alone, as stored; `undefined` when no such run exists. */
-const head = (runId: string) =>
+/** Independent reads need no guard. A store may provide them directly. */
+const heads = (ids: readonly string[]) =>
   Effect.flatMap(Store, (store) =>
-    store.transact(
-      { heads: [runId] },
-      planning((draft) => draft.head(runId)),
-    ),
-  ).pipe(claimless)
+    store.heads
+      ? store.heads(ids)
+      : claimless(
+          store.transact(
+            { heads: ids },
+            planning((draft) => new Map(ids.map((id) => [id, draft.head(id)]))),
+          ),
+        ),
+  )
 
-const ACTIVE: readonly RunStatus[] = [
-  'queued',
-  'running',
-  'waiting',
-  'blocked',
-  'cancelling',
-]
+const head = (runId: string) =>
+  Effect.map(heads([runId]), (found) => found.get(runId))
 
-/** How many runs of a family one read takes while a retry looks it over. */
+/** How many runs of a family one read takes. */
 const FAMILY_PAGE = 100
 
 /**
@@ -695,37 +675,20 @@ export const retry = (
 ): Effect.Effect<StoredRun, RetryError | RunBusy | StorageError, Store> =>
   Effect.gen(function* () {
     const store = yield* Store
-    const run = yield* head(runId)
-    const refusal = unretryable(runId, run, options.expectedVersion)
+    const family = yield* claimless(
+      store.transact(
+        { families: [runId] },
+        planning((draft) => draft.family(runId)),
+      ),
+    )
+    const refusal = unretryable(runId, family?.root, options.expectedVersion)
     if (refusal) return yield* Effect.fail(refusal)
-    // What is found below is found for the run as it was read here: the
-    // commit refuses one that was retried, and failed again, since.
-    const expectedVersion = options.expectedVersion ?? run!.version
-
-    // Read without a guard, which is sound for a family whose root failed:
-    // nothing of it starts again but through this retry, so what is found
-    // settled here stays settled until the commit below.
-    const busy = (busyRunId: string) =>
-      Effect.fail(new RunBusy({ runId, busyRunId }))
-    const filter: RunFilter = { rootRunId: runId }
-    const active = yield* store.runs({
-      filter: { ...filter, status: ACTIVE },
-      limit: 1,
-    })
-    if (active.items.length > 0) return yield* busy(active.items[0]!.id)
-
-    let after: string | undefined
-    do {
-      const page = yield* store.runs({
-        filter,
-        limit: FAMILY_PAGE,
-        ...(after === undefined ? {} : { after }),
-      })
-      const [held] = yield* store.claimed(page.items.map(({ id }) => id))
-      if (held !== undefined) return yield* busy(held)
-      after = page.next
-    } while (after !== undefined)
-
+    // Only a retry can start new work under a failed root. Its version
+    // fences this decision even if a competing retry has already failed.
+    const expectedVersion = family!.root.version
+    const busyRunId = family!.activeRunId ?? family!.claimedRunId
+    if (busyRunId !== undefined)
+      return yield* Effect.fail(new RunBusy({ runId, busyRunId }))
     return yield* claimless(Engine.retry(runId, expectedVersion))
   })
 
@@ -846,22 +809,15 @@ export const list = (
   Store
 > =>
   Effect.gen(function* () {
-    const store = yield* Store
     const { items, next } = yield* listed(filter)
     const ids = items.map(({ id }) => id)
     // A page is one read and its records another: a run that went away in
     // between is left out.
-    const runs = yield* store
-      .transact(
-        { heads: ids },
-        planning((draft) =>
-          ids.flatMap((id) => {
-            const run = draft.head(id)
-            return run ? [run] : []
-          }),
-        ),
-      )
-      .pipe(claimless)
+    const found = yield* heads(ids)
+    const runs = ids.flatMap((id) => {
+      const run = found.get(id)
+      return run ? [run] : []
+    })
     return cursored(next, runs)
   })
 
@@ -879,7 +835,7 @@ export const getDetail = (
       planning((draft): RunDetail | undefined => {
         const records = draft.records(runId)
         if (!records) return undefined
-        return withChildren(draft, records, detailOf(draft, records), children)
+        return detailOf(draft, records, children)
       }),
     ),
   ).pipe(claimless)
@@ -978,7 +934,23 @@ export type WatchEvent =
 export const watch = (
   runId: string,
   options: WatchOptions = {},
-): Stream.Stream<WatchEvent, StorageError, Store> => {
+): Stream.Stream<WatchEvent, StorageError, Store> =>
+  Stream.map(observe(runId, options), (run): WatchEvent =>
+    run === undefined
+      ? { kind: 'change' }
+      : {
+          kind: 'run',
+          status: run.status,
+          ...(run.error === undefined ? {} : { error: run.error }),
+        },
+  )
+
+/** Keep the run that changed status. A hint alone carries no run. */
+function observe(
+  runId: string,
+  options: WatchOptions,
+  initial?: StoredRun,
+): Stream.Stream<StoredRun | undefined, StorageError, Store> {
   const { wake = false, debounceMs = 0, pollIntervalMs = 1_000 } = options
   // Reading without a pause would be a loop that never rests.
   if (!(pollIntervalMs > 0)) {
@@ -988,8 +960,9 @@ export const watch = (
   return Stream.unwrap(
     Effect.gen(function* () {
       const store = yield* Store
-      const found = yield* head(runId)
+      const found = initial ?? (yield* head(runId))
       if (!found) return Stream.empty
+      if (isTerminal(found.status)) return Stream.succeed(found)
 
       // Subscribed before the first status is read, so nothing committed
       // after that read goes unnoticed until the next poll.
@@ -1005,9 +978,10 @@ export const watch = (
       let ended = false
       let lastChangeAt = -Infinity
 
-      /** Waits for a reason to read again; true when it was a hint. */
+      /** Return any change seen during the debounce window immediately. */
       const waited = Effect.gen(function* () {
-        if (!(yield* hintWithin(pollIntervalMs))) return false
+        if (!(yield* hintWithin(pollIntervalMs)))
+          return { run: yield* read, woken: false }
         // Inside the window hints are collected, and the run is read as
         // often as outside it, at every hint and every poll interval: a new
         // status ends the wait at once, whether or not a hint told of it.
@@ -1015,31 +989,28 @@ export const watch = (
           const remaining =
             lastChangeAt + debounceMs - (yield* Clock.currentTimeMillis)
           if (remaining <= 0) break
-          if ((yield* read)?.status !== status) break
+          const run = yield* read
+          if (run?.status !== status) return { run, woken: true }
           yield* hintWithin(Math.min(remaining, pollIntervalMs))
         }
         lastChangeAt = yield* Clock.currentTimeMillis
-        return true
+        return { run: yield* read, woken: true }
       })
 
       const pull = Effect.gen(function* () {
         for (;;) {
           if (ended) return yield* Cause.done()
-          const woken = status === undefined ? false : yield* waited
-          const run = yield* read
+          const { run, woken } =
+            status === undefined
+              ? { run: yield* read, woken: false }
+              : yield* waited
           if (!run) return yield* Cause.done()
           if (run.status !== status) {
             status = run.status
             ended = isTerminal(status)
-            const { error } = run
-            const event: WatchEvent = {
-              kind: 'run',
-              status,
-              ...(error === undefined ? {} : { error }),
-            }
-            return [event] as const
+            return [run] as const
           }
-          if (wake && woken) return [{ kind: 'change' } as WatchEvent] as const
+          if (wake && woken) return [undefined] as const
         }
       })
       return Stream.fromPull(Effect.succeed(pull))
@@ -1078,8 +1049,13 @@ export const read = <D extends Declaration>(
   })
 
 /** The run once it has ended, as it is stored; `undefined` once it is gone. */
-const ended = (runId: string, options: WatchOptions) =>
-  Effect.andThen(Stream.runDrain(watch(runId, options)), head(runId))
+const ended = (runId: string, options: WatchOptions, initial?: StoredRun) =>
+  observe(runId, options, initial).pipe(
+    // A retry can reopen the run immediately after this observation.
+    Stream.filter((run) => run !== undefined && isTerminal(run.status)),
+    Stream.runHead,
+    Effect.map(Option.getOrUndefined),
+  )
 
 /** A run that ended, as the outcome of waiting for it. */
 function outcome<A>(
@@ -1140,7 +1116,7 @@ export const wait = <D extends Declaration>(
     if (!isRunOf(contract, found)) {
       return yield* Effect.fail(wrongRun(contract, found))
     }
-    const run = yield* ended(runId, options)
+    const run = yield* ended(runId, options, found)
     return yield* outcome(
       run,
       runId,

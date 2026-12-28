@@ -1,6 +1,7 @@
 import type {
   DurationString,
   RetryPolicy,
+  RunSummary,
   StoredChild,
   StoredNode,
   StoredRun,
@@ -31,7 +32,7 @@ export type RetryError =
 /** Why a run cannot be retried in place, from its record alone. */
 export function unretryable(
   runId: string,
-  run: StoredRun | undefined,
+  run: RunSummary | undefined,
   expectedVersion: number | undefined,
 ): Exclude<RetryError, RunConflict> | undefined {
   if (!run) return new RunNotFound({ runId })

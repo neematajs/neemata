@@ -2,10 +2,11 @@
 
 `@nmtjs/workflows/postgres` is a `Store` on Effect SQL. It depends on
 `SqlClient` alone, so `@effect/sql-pg` and `@effect/sql-pglite` share one code
-path. Exports: `layer`, `make`, `install`, `verify`, `migrateFrom7`,
+path. Exports: `layer`, `make`, `install`, `verify`, `PERFORMANCE_INDEXES`,
+`migrateFrom8`, `MIGRATION_FROM_8`, `MIGRATION_FROM_8_SQL`, `migrateFrom7`,
 `MIGRATION_FROM_7`, `MIGRATION_FROM_7_SQL`, `migrateFrom6`,
 `MIGRATION_FROM_6`, `MIGRATION_FROM_6_SQL`, `migrateFrom4`,
-`MIGRATION_FROM_4`, `MIGRATION_FROM_4_SQL`, `SCHEMA_VERSION` (8), `CHANNEL`
+`MIGRATION_FROM_4`, `MIGRATION_FROM_4_SQL`, `SCHEMA_VERSION` (9), `CHANNEL`
 and `Notifications`.
 
 ## Store layer
@@ -96,17 +97,17 @@ spelling of the same UUID names no run.
 
 ## Schema and migrations
 
-The schema is generation **8**. The application owns production migrations.
+The schema is generation **9**. The application owns production migrations.
 
 - `createSchema({ searchIndexes? })` from `@nmtjs/workflows/postgres/drizzle`
   returns the tables and enums as Drizzle objects; object names are fixed.
   `searchIndexes: true` adds GIN indexes for the `tags` / `input` list
   filters, at a cost on every run write. The optional `drizzle-orm` peer is
   `>=1.0.0-rc.4 <2.0.0`.
-- `Postgres.verify` dies unless the schema on `search_path` is generation 8
+- `Postgres.verify` dies unless the schema on `search_path` is generation 9
   with the columns and indexes the adapter needs. Run it at startup;
   building the layer verifies nothing.
-- `Postgres.install` creates generation 8 on an empty database; it is for
+- `Postgres.install` creates generation 9 on an empty database; it is for
   tests and local development, not production migrations.
 - Tables: `workflow_runs`, `workflow_nodes`, `workflow_node_children`,
   `workflow_attempts`, `workflow_keys`, `workflow_definitions`,
@@ -114,13 +115,18 @@ The schema is generation **8**. The application owns production migrations.
   `workflow_schema_version`. Unqualified: set `search_path` to place them in
   a schema.
 
-Generation 8 adds `workflow_runs.headers`; generation 7 added what dynamic
-workflows store: the node kinds `sleep`, `now` and `input`,
-`workflow_nodes.operation`, and the run status `blocked`. Both only add, so
-they take no time that grows with history. Stop the older workers, then run
-`Postgres.migrateFrom7` from 7, or `Postgres.migrateFrom6` from 6 (in
-process), or `MIGRATION_FROM_7_SQL` / `MIGRATION_FROM_6_SQL` in one
-transaction.
+Generation 9 adds schedule unique keys. Generation 8 added `workflow_runs.headers`,
+and generation 7 added the node kinds `sleep`, `now` and `input`,
+`workflow_nodes.operation` and the run status `blocked`. Stop older workers,
+then run `Postgres.migrateFrom8`, `Postgres.migrateFrom7` or `Postgres.migrateFrom6`
+for the installed generation, or use the corresponding `MIGRATION_FROM_*_SQL`
+script. The migrations build indexes over retained history, so allow time
+for those scans.
+
+On an existing generation 9 database, use `Postgres.PERFORMANCE_INDEXES`
+to add missing indexes for retention, maintenance and dead commands.
+`verify` accepts databases without them. For live builds, use
+`CREATE INDEX CONCURRENTLY` outside a transaction.
 
 Generations 1 to 4 belong to the Promise engine; its last release,
 `@nmtjs/workflows@0.18.0-alpha.4`, installs generation 4. No release
@@ -131,7 +137,7 @@ installed a generation 5. To upgrade:
 3. Stop every process of the old engine.
 4. Run `Postgres.migrateFrom4` (in process) or `MIGRATION_FROM_4_SQL` (a
    script) in one transaction, then start the new engine. It ends at
-   generation 8, the steps from 6 included.
+   generation 9, the steps from 6 included.
 
 The migration refuses unless the generation is 4, every run has ended and
 no command is queued; dead commands are deleted. It keeps history, identity

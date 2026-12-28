@@ -38,10 +38,12 @@ import type {
 } from '../store.ts'
 import type { DeadFields, Loaded } from './scripts.ts'
 import { StaleClaim, StorageError } from '../errors.ts'
+import { subscriptions } from '../hints.ts'
 import { isMap, isTerminal, STATUSES, storedError } from '../model.ts'
 import {
   foundRuns,
   malformed,
+  matches,
   opened,
   resultsKey,
   Store,
@@ -89,9 +91,6 @@ export type RedisOptions = {
  * with it: none of that engine's keys begins with a brace.
  */
 export const PREFIX = 'nmtjs:workflows:'
-
-const KIND = 'kind:'
-const TOPIC = 'topic:'
 
 // A commit that lost a race waits a moment that grows with every loss, and
 // differs from that of whoever it raced.
@@ -323,54 +322,6 @@ function records(fields: readonly string[]): RunRecords | undefined {
   )
 }
 
-/** JSON containment, as PostgreSQL's `@>`. */
-function contains(value: unknown, part: unknown): boolean {
-  if (Array.isArray(part)) {
-    return (
-      Array.isArray(value) &&
-      part.every((item) => value.some((held) => contains(held, item)))
-    )
-  }
-  if (part !== null && typeof part === 'object') {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      return false
-    }
-    const fields = value as Record<string, unknown>
-    return Object.entries(part).every(
-      ([key, item]) =>
-        Object.hasOwn(fields, key) && contains(fields[key], item),
-    )
-  }
-  return value === part
-}
-
-/**
- * Whether a filter selects a run. An index only narrows what is read: every
- * run it gives is judged here, by the whole filter.
- */
-function matches(
-  run: RunSummary & { readonly input?: unknown },
-  filter: RunFilter,
-) {
-  const { revision, parentRunId, tags, input } = filter
-  return (
-    (filter.kind === undefined || run.kind === filter.kind) &&
-    (filter.name === undefined || run.name === filter.name) &&
-    (revision === undefined || run.revision === (revision ?? undefined)) &&
-    (filter.status === undefined || filter.status.includes(run.status)) &&
-    (filter.activeBefore === undefined ||
-      run.activeSince < filter.activeBefore) &&
-    (filter.createdBefore === undefined ||
-      run.createdAt < filter.createdBefore) &&
-    (parentRunId === undefined ||
-      run.parentRunId === (parentRunId ?? undefined)) &&
-    (filter.rootRunId === undefined || run.rootRunId === filter.rootRunId) &&
-    (tags === undefined ||
-      Object.entries(tags).every(([key, value]) => run.tags[key] === value)) &&
-    (input === undefined || contains(run.input, input))
-  )
-}
-
 /**
  * The sets of indexes that each hold every run a filter selects: one for
  * each thing it names. The script reads the smallest.
@@ -437,14 +388,7 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
     (...args: readonly (string | number)[]) =>
       storage(redis.eval(script)(root, ...args))
 
-  // One latch per subscription, open while a hint waits to be taken, with
-  // the messages that are hints to it.
-  const listeners = new Map<Latch.Latch, readonly string[]>()
-  const hint = (message?: string) => {
-    for (const [latch, wanted] of listeners) {
-      if (message === undefined || wanted.includes(message)) latch.openUnsafe()
-    }
-  }
+  const { hint, hints, listen } = subscriptions()
 
   // One subscription serves every listener of the store: a driver may open a
   // connection for each.
@@ -547,11 +491,12 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
         ),
         childResults: new Map(
           results.map(([key], index): [string, ChildResults] => {
-            const [node, input, children] = resultFields[index]!
+            const [node, input, children, nodeCount] = resultFields[index]!
             return [
               key,
               {
                 node: node === null ? undefined : whole(node, input),
+                ...(nodeCount === undefined ? {} : { nodeCount }),
                 children: children.map((child) => JSON.parse(child)),
               },
             ]
@@ -874,31 +819,6 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
       held === null ? stale(renewed) : Effect.succeed(head(held[0], held[1])),
     )
 
-  /** Subscribes to messages; the effect it gives takes the next hint. */
-  const subscribed = (messages: readonly string[]) =>
-    Effect.map(
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const latch = Latch.makeUnsafe()
-          listeners.set(latch, messages)
-          return latch
-        }),
-        (latch) => Effect.sync(() => listeners.delete(latch)),
-      ),
-      (latch) =>
-        Effect.andThen(
-          latch.await,
-          Effect.sync(() => {
-            latch.closeUnsafe()
-          }),
-        ),
-    )
-
-  const hints = (kinds: readonly Command['kind'][]) =>
-    subscribed(kinds.map((kind) => `${KIND}${kind}`))
-
-  const listen = (topic: string) => subscribed([`${TOPIC}${topic}`])
-
   const load = (runId: string) =>
     Effect.map(read({ runs: [runId] }), ({ snapshot }) =>
       snapshot.runs.get(runId),
@@ -1066,6 +986,8 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
     hints,
     listen,
     load,
+    heads: (ids) =>
+      Effect.map(read({ heads: ids }), ({ snapshot }) => snapshot.heads),
     runs: listed,
     dead,
     claimed,

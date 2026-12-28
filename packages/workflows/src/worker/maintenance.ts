@@ -96,6 +96,13 @@ export const reapDeadCommands = Effect.fnUntraced(function* (
   return { reaped }
 })
 
+function candidates(
+  store: ReturnType<typeof Store.of>,
+  query: Parameters<NonNullable<typeof store.candidates>>[0],
+) {
+  return store.candidates ? store.candidates(query) : store.runs(query)
+}
+
 /**
  * One sweep over the runs being cancelled, each drained when nothing of it
  * is claimed: a cancellation waits for handlers to stop, and one whose
@@ -110,7 +117,7 @@ export const drainCancellations = Effect.fnUntraced(function* (
   let drained = 0
   let after: string | undefined
   do {
-    const page = yield* store.runs({
+    const page = yield* candidates(store, {
       filter: { status: ['cancelling'] },
       limit,
       ...(after === undefined ? {} : { after }),
@@ -144,7 +151,7 @@ export const timeoutRuns = Effect.fnUntraced(function* (
     const now = yield* Clock.currentTimeMillis
     let after: string | undefined
     do {
-      const page = yield* store.runs({
+      const page = yield* candidates(store, {
         filter: {
           kind: 'workflow',
           name: program.name,

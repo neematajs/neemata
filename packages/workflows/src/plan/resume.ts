@@ -68,7 +68,14 @@ export function planResume(
     const blocked = draft
       .nodes(runId)
       .filter(({ operation }) => operation?.blocked)
-    const named = blockers ?? blocked.map(({ name }) => name)
+    // A repeated name still reopens one attempt and clears one blocker.
+    const named = new Set(blockers ?? blocked.map(({ name }) => name))
+    draft.require({
+      heads: Array.from(named).flatMap((name) => {
+        const id = draft.child(runId, name, SELF)?.childRunId
+        return id === undefined ? [] : [id]
+      }),
+    })
     const reopening: {
       readonly node: StoredNode
       readonly child: StoredChild
@@ -105,6 +112,11 @@ export function planResume(
       reopening.push({ node, child, childRun })
     }
 
+    draft.require({
+      runs: reopening.flatMap(({ childRun }) =>
+        childRun.kind === 'task' ? [childRun.id] : [],
+      ),
+    })
     for (const { node, child, childRun } of reopening) {
       const { blocked: _, ...operation } = node.operation!
       draft.updateNode(cleared(node), { status: 'waiting', operation })

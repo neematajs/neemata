@@ -848,19 +848,19 @@ describe('a manual retry is refused', () => {
       const racing = (runId: string) =>
         Store.of({
           ...store,
-          claimed: (runIds) =>
-            Effect.gen(function* () {
-              const held = yield* store.claimed(runIds)
-              if (raced) return held
-              raced = true
-              yield* Effect.gen(function* () {
-                yield* Client.retry(runId)
-                yield* pass(served)
-                yield* work(served, failed('again'))
-                yield* pass(served)
-              }).pipe(Effect.orDie, Effect.provideService(Store, store))
-              return held
-            }),
+          transact: (scope, plan) =>
+            Effect.tap(store.transact(scope, plan), () =>
+              Effect.gen(function* () {
+                if (raced || !scope.families?.includes(runId)) return
+                raced = true
+                yield* Effect.gen(function* () {
+                  yield* Client.retry(runId)
+                  yield* pass(served)
+                  yield* work(served, failed('again'))
+                  yield* pass(served)
+                }).pipe(Effect.orDie, Effect.provideService(Store, store))
+              }),
+            ),
         })
 
       return provide(

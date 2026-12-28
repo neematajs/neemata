@@ -2038,7 +2038,9 @@ the one the adapter needs. Engine calls take part in the caller's
 transaction, as [shown above](#starting-a-run). This release's schema is
 generation 9: a database at 8 moves to it with `Postgres.migrateFrom8`, one
 at 7 with `Postgres.migrateFrom7`, and one at 6 with `Postgres.migrateFrom6`,
-which only add, once the older release's workers are stopped.
+once the older release's workers are stopped. These migrations build indexes
+over retained history. Existing generation 9 databases can add the optional
+`Postgres.PERFORMANCE_INDEXES` [independently](./src/postgres/README.md#schema).
 
 Options (`maxDeliveries`, `channel`, `answerTimeoutMs`), how commits are
 guarded, the tables and the migration:

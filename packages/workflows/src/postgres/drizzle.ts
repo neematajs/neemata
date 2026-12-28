@@ -17,10 +17,10 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core'
 
-import { ACTIVE, PENDING } from './records.ts'
+import { ACTIVE, CANCELLING, PENDING, TIMEOUT_CANDIDATE } from './records.ts'
 
 /**
- * Schema generation 6 as Drizzle objects, for applications that keep their
+ * Schema generation 9 as Drizzle objects, for applications that keep their
  * migrations with Drizzle. For the schema only: the adapter itself speaks
  * SQL through `SqlClient`. Object names are fixed.
  */
@@ -169,6 +169,12 @@ export function createSchema(options: CreateSchemaOptions = {}) {
         .on(t.status, t.updatedAt)
         .where(sql.raw('parent_run_id IS NULL')),
       index('workflow_runs_created_idx').on(t.createdAt, t.id),
+      index('workflow_runs_cancelling_idx')
+        .on(t.createdAt, t.id)
+        .where(sql.raw(CANCELLING)),
+      index('workflow_runs_timeout_idx')
+        .on(t.name, t.executionRevision, t.activeSince)
+        .where(sql.raw(TIMEOUT_CANDIDATE)),
       ...(searchIndexes
         ? [
             index('workflow_runs_input_gin_idx').using(
@@ -256,6 +262,9 @@ export function createSchema(options: CreateSchemaOptions = {}) {
       primaryKey({ columns: [t.runId, t.nodeName, t.childKey] }),
       index('workflow_node_children_node_idx').on(t.runId, t.nodeName),
       index('workflow_node_children_child_run_idx').on(t.childRunId),
+      index('workflow_children_current_attempt_idx')
+        .on(t.currentAttemptId)
+        .where(sql.raw('current_attempt_id IS NOT NULL')),
       // A node's children by ordinal: a map's waiting, under way, and all.
       index('workflow_children_pending_ordinal_idx')
         .on(t.runId, t.nodeName, t.ordinal, t.childKey)
@@ -347,6 +356,9 @@ export function createSchema(options: CreateSchemaOptions = {}) {
             'lease_token IS NOT NULL AND lease_expires_at IS NULL AND dead_at IS NULL',
           ),
         ),
+      index('workflow_commands_dead_dedupe_idx')
+        .on(t.dedupe)
+        .where(sql.raw('dead_at IS NOT NULL')),
       index('workflow_commands_dead_idx')
         .on(t.deadAt)
         .where(sql.raw('dead_at IS NOT NULL')),

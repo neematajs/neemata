@@ -16,6 +16,7 @@ export {
   MIGRATION_FROM_7_SQL,
   MIGRATION_FROM_8,
   MIGRATION_FROM_8_SQL,
+  PERFORMANCE_INDEXES,
   SCHEMA_VERSION,
   verify,
 } from './schema.ts'

@@ -1473,7 +1473,125 @@ function adapter(real: boolean) {
       }),
     )
 
+    const maintenanceFilters = (name: string, activeBefore: number) =>
+      [
+        { status: ['cancelling'] },
+        {
+          kind: 'workflow',
+          name,
+          revision: null,
+          activeBefore,
+          status: ['queued', 'running', 'waiting', 'blocked'],
+        },
+      ] as const
+
+    test(
+      'maintenance pages return matching ids and versions in list order',
+      Effect.gen(function* () {
+        const store = yield* Store
+        const runs = yield* store.transact({}, ({ id, now }) => {
+          const runs = (
+            [
+              'blocked',
+              'cancelling',
+              'waiting',
+              'cancelling',
+              'completed',
+            ] as const
+          ).map((status, i) =>
+            stored(id('run'), now, { status, version: i + 1 }),
+          )
+          return commit({ runs }, runs)
+        })
+        for (const filter of maintenanceFilters(
+          'flow',
+          runs[0]!.activeSince + 1,
+        )) {
+          const first = yield* store.candidates!({ filter, limit: 1 })
+          const second = yield* store.candidates!({
+            filter,
+            limit: 1,
+            after: first.next!,
+          })
+          const listed = yield* store.runs({ filter, limit: 10 })
+          expect(first.items).toHaveLength(1)
+          expect(second.items).toHaveLength(1)
+          expect(second.next).toBeUndefined()
+          expect([...first.items, ...second.items]).toEqual(
+            listed.items.map(({ id, version }) => ({ id, version })),
+          )
+        }
+      }),
+    )
+
     if (!real) return
+
+    test(
+      'independent client reads leave no run guard in the caller transaction',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const owner = yield* create
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const page = yield* Client.list()
+            expect(page.runs).toEqual([owner])
+            expect(yield* locks).toBe(0)
+          }),
+        )
+      }),
+    )
+
+    test(
+      'an enqueue and empty maintenance sweeps skip unrelated history',
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const store = yield* Store
+        const owner = yield* create
+        yield* sql.unsafe(
+          `INSERT INTO workflow_runs (id, root_run_id, name, kind, status, version, created_at, updated_at)
+           SELECT id, id, 'finished', 'workflow', 'completed', 1, now(), now()
+           FROM (SELECT md5(n::text)::uuid AS id FROM generate_series(1, 10000) AS n) AS history`,
+        )
+        yield* sql.unsafe(
+          `INSERT INTO workflow_commands (kind, run_id, name, payload, dedupe, run_at, dead_at)
+           SELECT 'continueRun', $1::uuid, 'other', '{}', 'other:' || n, now(),
+                  CASE WHEN n > 10000 THEN now() END
+           FROM generate_series(1, 20000) AS n`,
+          [owner.id],
+        )
+        yield* sql.unsafe('ANALYZE workflow_runs, workflow_commands')
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            // The predicates still need to work when the planner cannot see
+            // the parameter values. The backend may still count reads from
+            // setup, so take the difference within this transaction.
+            yield* sql.unsafe('SET LOCAL plan_cache_mode = force_generic_plan')
+            const visits = query<{ visited: number }>(
+              `SELECT sum(seq_tup_read + idx_tup_fetch)::int AS visited
+               FROM pg_stat_xact_user_tables
+               WHERE schemaname = current_schema()
+                 AND relname IN ('workflow_runs', 'workflow_commands')`,
+            ).pipe(Effect.map(([row]) => row!.visited))
+            const before = yield* visits
+            yield* store.transact({}, () =>
+              commit(
+                { enqueue: [{ command: continueRun(owner), dedupe: 'fresh' }] },
+                undefined,
+              ),
+            )
+            for (const filter of maintenanceFilters('finished', Date.now())) {
+              expect(
+                (yield* store.candidates!({ filter, limit: 100 })).items,
+              ).toEqual([])
+            }
+            const visited = (yield* visits) - before
+            // The enqueue checks its owner through the foreign key.
+            expect(visited).toBeGreaterThan(0)
+            expect(visited).toBeLessThan(100)
+          }),
+        )
+      }),
+    )
 
     test(
       'a claim reads the head of its lanes, not the queue',

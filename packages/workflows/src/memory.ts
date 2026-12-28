@@ -1,6 +1,5 @@
 import * as Clock from 'effect/Clock'
 import * as Effect from 'effect/Effect'
-import * as Latch from 'effect/Latch'
 import * as Layer from 'effect/Layer'
 
 import type {
@@ -37,11 +36,13 @@ import type {
   UnitRecords,
 } from './store.ts'
 import { StaleClaim } from './errors.ts'
+import { KIND, subscriptions, TOPIC } from './hints.ts'
 import { byCodePoint, isMap, STATUSES, storedError } from './model.ts'
 import {
   foundRuns,
   linking,
   malformed,
+  matches,
   opened,
   resultsKey,
   Store,
@@ -239,47 +240,6 @@ const SCHEDULES = 'schedules'
 const ended = (status: string) =>
   (STATUSES.terminal as readonly string[]).includes(status)
 
-/** JSON containment, as PostgreSQL's `@>`. */
-function contains(value: unknown, part: unknown): boolean {
-  if (Array.isArray(part)) {
-    return (
-      Array.isArray(value) &&
-      part.every((item) => value.some((held) => contains(held, item)))
-    )
-  }
-  if (part !== null && typeof part === 'object') {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-      return false
-    }
-    const fields = value as Record<string, unknown>
-    return Object.entries(part).every(
-      ([key, item]) =>
-        Object.hasOwn(fields, key) && contains(fields[key], item),
-    )
-  }
-  return value === part
-}
-
-function matches(run: StoredRun, filter: RunFilter) {
-  const { revision, parentRunId, tags, input } = filter
-  return (
-    (filter.kind === undefined || run.kind === filter.kind) &&
-    (filter.name === undefined || run.name === filter.name) &&
-    (revision === undefined || run.revision === (revision ?? undefined)) &&
-    (filter.status === undefined || filter.status.includes(run.status)) &&
-    (filter.activeBefore === undefined ||
-      run.activeSince < filter.activeBefore) &&
-    (filter.createdBefore === undefined ||
-      run.createdAt < filter.createdBefore) &&
-    (parentRunId === undefined ||
-      run.parentRunId === (parentRunId ?? undefined)) &&
-    (filter.rootRunId === undefined || run.rootRunId === filter.rootRunId) &&
-    (tags === undefined ||
-      Object.entries(tags).every(([key, value]) => run.tags[key] === value)) &&
-    (input === undefined || contains(run.input, input))
-  )
-}
-
 type Paging = { readonly limit: number; readonly after?: string }
 
 /** How a list places its items: the cursor of one, and what follows a cursor. */
@@ -416,9 +376,9 @@ function childResults(
   nodeName: string,
 ): ChildResults {
   const node = owner?.nodes.get(nodeName)
-  const children = node
-    ? Array.from(owner!.siblings.get(nodeName)?.all.values() ?? [])
-    : []
+  if (!owner || !node)
+    return { node, children: [], nodeCount: owner?.nodes.size ?? 0 }
+  const children = Array.from(owner.siblings.get(nodeName)?.all.values() ?? [])
   return { node, children: children.sort(byOrdinal) }
 }
 
@@ -455,9 +415,7 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
   // with the key finds waiting, without looking through the queue.
   const unclaimed = new Map<string, Set<QueuedCommand>>()
   let dead: QueuedCommand[] = []
-  // One latch per subscription, open while a hint waits to be taken.
-  const listeners = new Map<Latch.Latch, readonly Command['kind'][]>()
-  const topics = new Map<Latch.Latch, string>()
+  const { hint, hints, listen } = subscriptions()
   let nextId = 1
 
   const id = (prefix: string) => `${prefix}-${nextId++}`
@@ -497,12 +455,6 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
   }
   const revision = (guard: string) => revisions.get(guard) ?? 0
   const touch = (guard: string) => revisions.set(guard, revision(guard) + 1)
-  const hint = (kind: Command['kind']) => {
-    for (const [latch, kinds] of listeners) {
-      if (kinds.includes(kind)) latch.openUnsafe()
-    }
-  }
-
   /** The runs with a command under a claim whose lease has not ended. */
   const claimedRuns = (now: Timestamp) => {
     const held = new Set<string>()
@@ -739,14 +691,14 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
       owned.delete(runId)
       touch(runGuard(runId))
     }
-    for (const [key, runId] of keys) {
-      if (removed.has(runId)) {
-        keys.delete(key)
-        touch(keyGuard(key))
-      }
-    }
     const left = ({ command }: QueuedCommand) => !removed.has(command.runId)
     if (removed.size > 0) {
+      for (const [key, runId] of keys) {
+        if (removed.has(runId)) {
+          keys.delete(key)
+          touch(keyGuard(key))
+        }
+      }
       for (const queued of queue.values()) if (!left(queued)) take(queued)
       dead = dead.filter(left)
     }
@@ -824,7 +776,7 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
         // The wake that waits must not come later than the one asked for.
         if (availableAt < waiting.availableAt) {
           put({ ...waiting, availableAt })
-          if (availableAt <= now) hint(waiting.command.kind)
+          if (availableAt <= now) hint(KIND + waiting.command.kind)
         }
         continue
       }
@@ -836,11 +788,9 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
         deliveries: 0,
         createdAt: now,
       })
-      if (availableAt <= now) hint(command.kind)
+      if (availableAt <= now) hint(KIND + command.kind)
     }
-    for (const [latch, topic] of topics) {
-      if (mutation.notify?.includes(topic)) latch.openUnsafe()
-    }
+    for (const topic of mutation.notify ?? []) hint(TOPIC + topic)
     return undefined
   }
 
@@ -943,7 +893,7 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
               error: storedError(error),
             },
       )
-      if (delayMs <= 0) hint(released.command.kind)
+      if (delayMs <= 0) hint(KIND + released.command.kind)
       return Effect.void
     })
 
@@ -958,41 +908,6 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
       })
       return Effect.succeed(owned.get(renewed.command.runId)?.run)
     })
-
-  /** Waits for a latch to open and closes it: the hint is taken. */
-  const taking = (latch: Latch.Latch) =>
-    Effect.andThen(
-      latch.await,
-      Effect.sync(() => {
-        latch.closeUnsafe()
-      }),
-    )
-
-  const hints = (kinds: readonly Command['kind'][]) =>
-    Effect.map(
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const latch = Latch.makeUnsafe()
-          listeners.set(latch, kinds)
-          return latch
-        }),
-        (latch) => Effect.sync(() => listeners.delete(latch)),
-      ),
-      taking,
-    )
-
-  const listen = (topic: string) =>
-    Effect.map(
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const latch = Latch.makeUnsafe()
-          topics.set(latch, topic)
-          return latch
-        }),
-        (latch) => Effect.sync(() => topics.delete(latch)),
-      ),
-      taking,
-    )
 
   const load_ = (runId: string) =>
     Effect.sync(() => {

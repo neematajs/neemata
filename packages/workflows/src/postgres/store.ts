@@ -40,7 +40,8 @@ import type {
   UnitRecords,
 } from '../store.ts'
 import { StaleClaim, StorageError } from '../errors.ts'
-import { MAPS, STATUSES, storedError } from '../model.ts'
+import { KIND, subscriptions, TOPIC } from '../hints.ts'
+import { isTerminal, MAPS, STATUSES, storedError } from '../model.ts'
 import {
   foundRuns,
   linking,
@@ -56,6 +57,7 @@ import { Notifications } from './notifications.ts'
 import {
   ACTIVE,
   attempts,
+  CANCELLING,
   children,
   millis,
   nodes,
@@ -63,6 +65,7 @@ import {
   runs,
   schedules,
   summaries,
+  TIMEOUT_CANDIDATE,
 } from './records.ts'
 
 /** Nodes as a map's is opened: its input stays in the database. */
@@ -130,8 +133,6 @@ function invalid({ maxDeliveries, channel, answerTimeoutMs }: PostgresOptions) {
  * notified.
  */
 export const CHANNEL = 'workflow_hints'
-const KIND = 'kind:'
-const TOPIC = 'topic:'
 // A payload the server would refuse must not fail the commit that hints it:
 // a longer topic is not hinted, which a hint may always be.
 const MAX_TOPIC = 2_000
@@ -586,14 +587,18 @@ function load({ held, units, open, linked, results }: LoadShape) {
       results
         ? `(
       SELECT coalesce(jsonb_agg(jsonb_build_array(
-        (SELECT ${nodes.row} FROM workflow_nodes
-         WHERE run_id = (node->>0)::uuid AND name = node->>1),
+        CASE WHEN target.run_id IS NOT NULL THEN ${nodes.row} END,
         (SELECT coalesce(jsonb_agg(${children.row}
             ORDER BY ordinal, child_key), '[]'::jsonb)
          FROM workflow_node_children
-         WHERE run_id = (node->>0)::uuid AND node_name = node->>1)
+         WHERE run_id = (node->>0)::uuid AND node_name = node->>1),
+        CASE WHEN target.run_id IS NULL THEN
+          (SELECT count(*) FROM workflow_nodes WHERE run_id = (node->>0)::uuid)
+        END
       ) ORDER BY place), '[]'::jsonb)
       FROM jsonb_array_elements(${$('results')}::jsonb) WITH ORDINALITY AS wanted(node, place)
+      LEFT JOIN workflow_nodes AS target
+        ON target.run_id = (node->>0)::uuid AND target.name = node->>1
     )`
         : `'[]'::jsonb`
     },
@@ -682,6 +687,7 @@ type Loaded = {
   readonly results: readonly (readonly [
     node: unknown[] | null,
     children: readonly unknown[][],
+    nodeCount: number | null,
   ])[]
   readonly keys: readonly (readonly [key: string, runId: string])[]
   readonly definitions: readonly (readonly [key: string, value: unknown])[]
@@ -858,9 +864,22 @@ function commit(shape: CommitShape) {
     -- whether it is queued or skipped: the dead ones with its key go.
     DELETE FROM workflow_commands
     WHERE dead_at IS NOT NULL
-      AND dedupe IN (
+      AND dedupe = ANY(ARRAY(
         SELECT x->>'dedupe' FROM jsonb_array_elements(${wanted}::jsonb) AS x
-      )
+      ))
+  ), targets AS MATERIALIZED (
+    -- Resolve each key once, for both the insert and the update. Joining
+    -- the update directly to a correlated lookup can hash the whole queue.
+    SELECT x, position,
+      coalesce(${instant(`(x->>'availableAt')`)}, ${now}) AS run_at,
+      (SELECT id FROM (
+        SELECT id, seq FROM workflow_commands
+        WHERE dedupe = x->>'dedupe' AND ${NEVER_CLAIMED}
+        UNION ALL
+        SELECT id, seq FROM workflow_commands
+        WHERE dedupe = x->>'dedupe' AND ${GIVEN_BACK}
+      ) AS unclaimed ORDER BY seq LIMIT 1) AS waiting_id
+    FROM jsonb_array_elements(${wanted}::jsonb) WITH ORDINALITY AS wanted(x, position)
   ), enqueued AS (
     INSERT INTO workflow_commands (
       kind, run_id, name, revision, payload, dedupe, run_at, created_at
@@ -872,18 +891,10 @@ function commit(shape: CommitShape) {
       x->'command'->>'revision',
       x->'command',
       x->>'dedupe',
-      coalesce(${instant(`(x->>'availableAt')`)}, ${now}),
+      run_at,
       ${now}
-    FROM jsonb_array_elements(${wanted}::jsonb) WITH ORDINALITY AS wanted(x, position)
-    -- Skipped while an unclaimed command with the key waits: one never
-    -- claimed, or one given back. A claimed one is found by neither.
-    WHERE NOT EXISTS (
-      SELECT FROM workflow_commands AS waiting
-      WHERE waiting.dedupe = x->>'dedupe' AND ${NEVER_CLAIMED}
-    ) AND NOT EXISTS (
-      SELECT FROM workflow_commands AS waiting
-      WHERE waiting.dedupe = x->>'dedupe' AND ${GIVEN_BACK}
-    )
+    FROM targets
+    WHERE waiting_id IS NULL
     ORDER BY position
     -- Two commits that share no guard see neither's command above. The
     -- unique index over commands never claimed lets one of them through, and
@@ -898,25 +909,14 @@ function commit(shape: CommitShape) {
     -- The command that waits, the first queued of them, is due no later
     -- than the one it kept from being added would have been.
     UPDATE workflow_commands AS waiting
-    SET run_at = wanted.run_at
-    FROM (
-      SELECT x->>'dedupe' AS dedupe,
-             coalesce(${instant(`(x->>'availableAt')`)}, ${now}) AS run_at
-      FROM jsonb_array_elements(${wanted}::jsonb) AS x
-    ) AS wanted
-    WHERE waiting.id = (
-        -- One arm for each index that finds a command by its key.
-        SELECT id FROM (
-          SELECT id, seq FROM workflow_commands
-          WHERE dedupe = wanted.dedupe AND ${NEVER_CLAIMED}
-          UNION ALL
-          SELECT id, seq FROM workflow_commands
-          WHERE dedupe = wanted.dedupe AND ${GIVEN_BACK}
-        ) AS unclaimed
-        ORDER BY seq
-        LIMIT 1
-      )
-      AND waiting.run_at > wanted.run_at
+    SET run_at = targets.run_at
+    FROM targets
+    WHERE waiting.id = targets.waiting_id
+      -- Bound the update by primary key even for a generic plan.
+      AND waiting.id = ANY(ARRAY(
+        SELECT waiting_id FROM targets WHERE waiting_id IS NOT NULL
+      ))
+      AND waiting.run_at > targets.run_at
       -- Judged again as it is, when a claimer took it while this waited.
       AND waiting.dead_at IS NULL
       AND (waiting.lease_token IS NULL OR waiting.lease_expires_at IS NULL)
@@ -1342,14 +1342,7 @@ export const make = Effect.fnUntraced(function* (
       },
     })
   }
-  // One latch per subscription, open while a hint waits to be taken, with
-  // the payloads that are hints to it.
-  const listeners = new Map<Latch.Latch, readonly string[]>()
-  const hint = (payload?: string) => {
-    for (const [latch, wanted] of listeners) {
-      if (payload === undefined || wanted.includes(payload)) latch.openUnsafe()
-    }
-  }
+  const { hint, hints, listen } = subscriptions()
 
   const listening = yield* Effect.serviceOption(Notifications)
   if (Option.isSome(listening)) {
@@ -1532,11 +1525,12 @@ export const make = Effect.fnUntraced(function* (
     )
     const nodeResults = new Map(
       results.map((read, index): [string, ChildResults] => {
-        const [node, rows] = loaded.results[index]!
+        const [node, rows, nodeCount] = loaded.results[index]!
         return [
           resultsKey(read),
           {
             node: node === null ? undefined : nodes.decode(node),
+            ...(nodeCount === null ? {} : { nodeCount }),
             children: rows.map((row) => children.decode(row)),
           },
         ]
@@ -1729,8 +1723,9 @@ export const make = Effect.fnUntraced(function* (
     if (fresh.length > 0) yield* ask(LOCK, [json(fresh), json([])])
 
     const writes = Object.values(mutation).some((part) => part.length > 0)
-    // A plan that writes nothing only read the families, at one moment.
-    if (roots.length > 0 && writes) {
+    // No acknowledgement or hold either. There is no commit SQL to run.
+    if (!writes) return
+    if (roots.length > 0) {
       yield* ask(HOLD_ROOTS, [json(roots)])
       yield* ask(HOLD_MEMBERS, [json(roots)])
       const counted = yield* ask<{
@@ -1811,8 +1806,9 @@ export const make = Effect.fnUntraced(function* (
 
     yield* stale(acks, result.acked)
     yield* stale(holds, result.held)
+    const savedRuns = new Set(result.runs)
     for (const { id } of written) {
-      if (result.runs.includes(id)) continue
+      if (savedRuns.has(id)) continue
       // It exists, and the statement writes only over what was loaded.
       check(runGuard(id))
       throw new Error(`Run [${id}] was not written`)
@@ -1936,14 +1932,16 @@ export const make = Effect.fnUntraced(function* (
   }
 
   const claim = <K extends Command['kind']>(request: ClaimOptions<K>) =>
-    storage(
-      ask<Claim<Extract<Command, { kind: K }>>>(CLAIM, [
-        json(request.lanes),
-        request.limit,
-        request.leaseMs,
-        maxDeliveries,
-      ]),
-    )
+    request.limit <= 0 || !request.lanes.some(({ routes }) => routes.length > 0)
+      ? Effect.succeed([])
+      : storage(
+          ask<Claim<Extract<Command, { kind: K }>>>(CLAIM, [
+            json(request.lanes),
+            request.limit,
+            request.leaseMs,
+            maxDeliveries,
+          ]),
+        )
 
   const held = <A>(
     { id }: Claim,
@@ -1991,31 +1989,6 @@ export const make = Effect.fnUntraced(function* (
       ),
     )
 
-  /** Subscribes to payloads; the effect it gives takes the next hint. */
-  const subscribed = (payloads: readonly string[]) =>
-    Effect.map(
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const latch = Latch.makeUnsafe()
-          listeners.set(latch, payloads)
-          return latch
-        }),
-        (latch) => Effect.sync(() => listeners.delete(latch)),
-      ),
-      (latch) =>
-        Effect.andThen(
-          latch.await,
-          Effect.sync(() => {
-            latch.closeUnsafe()
-          }),
-        ),
-    )
-
-  const hints = (kinds: readonly Command['kind'][]) =>
-    subscribed(kinds.map((kind) => `${KIND}${kind}`))
-
-  const listen = (topic: string) => subscribed([`${TOPIC}${topic}`])
-
   const load = (runId: string) =>
     storage(
       Effect.map(read({ runs: [runId] }), (snapshot) =>
@@ -2023,7 +1996,24 @@ export const make = Effect.fnUntraced(function* (
       ),
     )
 
-  const listed = (query: {
+  const heads = (ids: readonly string[]) =>
+    storage(
+      Effect.map(
+        ask<{ item: readonly unknown[] }>(
+          `SELECT ${runs.row} AS item FROM workflow_runs WHERE id = ${uuids('$1')}`,
+          [json(ids.filter((id) => UUID.test(id)))],
+        ),
+        (rows) =>
+          new Map(
+            rows.map(({ item }) => {
+              const run = runs.decode(item)
+              return [run.id, run]
+            }),
+          ),
+      ),
+    )
+
+  const listing = (query: {
     readonly filter?: RunFilter
     readonly limit: number
     readonly after?: string
@@ -2031,13 +2021,23 @@ export const make = Effect.fnUntraced(function* (
     const { add, after, bind, id, params, sql: where } = conditions()
     const { filter = {}, limit } = query
     const { revision, parentRunId, status, tags, input } = filter
-    if (filter.kind !== undefined) add(`kind::text = ${bind(filter.kind)}`)
+    // A generic plan cannot infer a partial index predicate from parameters.
+    if (
+      filter.kind === 'workflow' &&
+      filter.activeBefore !== undefined &&
+      status?.every((s) => s !== 'cancelling' && !isTerminal(s))
+    ) {
+      add(TIMEOUT_CANDIDATE)
+    } else if (filter.kind !== undefined)
+      add(`kind::text = ${bind(filter.kind)}`)
     if (filter.name !== undefined) add(`name = ${bind(filter.name)}`)
     if (revision === null) add('execution_revision IS NULL')
     else if (revision !== undefined) {
       add(`execution_revision = ${bind(revision)}`)
     }
-    if (status !== undefined) add(`status::text = ${texts(bind(json(status)))}`)
+    if (status?.length === 1 && status[0] === 'cancelling') add(CANCELLING)
+    else if (status !== undefined)
+      add(`status::text = ${texts(bind(json(status)))}`)
     if (filter.activeBefore !== undefined) {
       add(`active_since < ${instant(bind(filter.activeBefore))}`)
     }
@@ -2051,6 +2051,29 @@ export const make = Effect.fnUntraced(function* (
     if (input !== undefined) add(`input @> ${bind(json(input))}::jsonb`)
     // Newest first, so the next page is what sorts before its last run.
     after('created_at, id', '<', 'uuid', query.after)
+    const selection = `FROM workflow_runs
+      WHERE ${where()}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${bind(Math.max(0, limit) + 1)}`
+    return { selection, bind, params, limit }
+  }
+
+  const candidates = (query: Parameters<typeof listing>[0]) => {
+    const { selection, params, limit } = listing(query)
+    return storage(
+      Effect.map(
+        ask<{ item: [string, number]; place: string }>(
+          `SELECT jsonb_build_array(id, version) AS item,
+          ${micros('created_at')} || ':' || id AS place ${selection}`,
+          params,
+        ),
+        (rows) => page(rows, limit, ([id, version]) => ({ id, version })),
+      ),
+    )
+  }
+
+  const listed = (query: Parameters<typeof listing>[0]) => {
+    const { selection, bind, params, limit } = listing(query)
 
     return storage(
       Effect.map(
@@ -2065,19 +2088,16 @@ export const make = Effect.fnUntraced(function* (
         }>(
           `SELECT jsonb_build_array(
             ${summaries.row},
-            (SELECT count(*) FROM workflow_nodes WHERE run_id = run.id),
-            -- How far its nodes are: the one status a list is asked to count.
-            (SELECT count(*) FROM workflow_nodes
-             WHERE run_id = run.id AND status::text = ${bind(STATUSES.completed)}),
+            progress.total, progress.completed,
             (SELECT jsonb_build_array(node_name, child_key)
              FROM workflow_node_children WHERE child_run_id = run.id LIMIT 1)
           ) AS item, ${micros('created_at')} || ':' || id AS place
-          FROM (
-            SELECT * FROM workflow_runs
-            WHERE ${where()}
-            ORDER BY created_at DESC, id DESC
-            LIMIT ${bind(Math.max(0, limit) + 1)}
-          ) AS run
+          FROM (SELECT * ${selection}) AS run
+          CROSS JOIN LATERAL (
+            SELECT count(*) AS total,
+              count(*) FILTER (WHERE status::text = ${bind(STATUSES.completed)}) AS completed
+            FROM workflow_nodes WHERE run_id = run.id
+          ) AS progress
           ORDER BY created_at DESC, id DESC`,
           params,
         ),
@@ -2212,6 +2232,8 @@ export const make = Effect.fnUntraced(function* (
     hints,
     listen,
     load,
+    heads,
+    candidates,
     runs: listed,
     dead,
     claimed,

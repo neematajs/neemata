@@ -98,6 +98,10 @@ of families,
 schedules exist. A name guards absence as well as presence, which a row lock
 cannot.
 
+Independent client head reads, including the reads made while watching a
+run, use a single statement without taking these guards. They participate
+in the caller's transaction. A plan that writes still locks before reading.
+
 A unit is read by its keys alone, in the statement that loads the rest: its
 node by `(run_id, name)`, its child by `(run_id, node_name, child_key)` and
 its attempt by id, each a primary key, with the attempt found only when its
@@ -116,9 +120,9 @@ is read no further: neither its attempt nor its run. A window is counted in
 children of any other node are read all, and a map the scope does not name
 has none read. Then the current attempt of each child read, by id. A node's
 results are the node whole and all its children by ordinal, which
-`workflow_children_ordinal_idx` holds in order. Both are guarded and held as
-a run loaded
-whole is: the run's guard is taken alone, and its row and its parent's are
+`workflow_children_ordinal_idx` holds in order. When the named node is absent,
+the results read counts the run's nodes for the ordinal of an early input.
+Both reads are guarded and held as a run loaded whole is: the run's guard is taken alone, and its row and its parent's are
 key-shared.
 
 A run opened is shown, too, the run of each child read that has not ended,
@@ -159,7 +163,7 @@ and a prepared statement's plan takes each list it is given for a hundred
 rows, so each list is read by the keys of its table. Before it is sent, what the
 mutation writes of what runs own is checked against what was read: a run
 loaded whole or created, or else what a unit, an open read or a results
-read found, what an open read found absent, and attempts with an id of this
+read found, what an open or counted results read found absent, and attempts with an id of this
 transaction under a child it may write. A guard held is not a record seen,
 and a window of a map's children is not all of them. A run is written over
 only where its record was read: any other is created, and refused when it
@@ -233,6 +237,15 @@ for tests and local development. `verify` dies unless the schema on
 statements need. `@nmtjs/workflows/postgres/drizzle` has the same schema
 as Drizzle objects, for applications that keep their migrations with Drizzle.
 
+Fresh installations and migrations from older generations include four
+additional indexes. They cover attempt references during deletion, cancelling
+runs, workflow timeout candidates and dead commands by deduplication key.
+An existing generation 9 database can add any missing indexes using the
+statements in `Postgres.PERFORMANCE_INDEXES`. Check the installed indexes
+first. Each build scans the table and can block writes. On a live database,
+use `CREATE INDEX CONCURRENTLY` outside a transaction for each missing index.
+These indexes are optional for `verify` and do not change the schema version.
+
 A node's children are indexed by `(run_id, node_name, ordinal, child_key)`
 three times over: all of them (`workflow_children_ordinal_idx`), those
 waiting (`workflow_children_pending_ordinal_idx`, `WHERE status = 'pending'`)
@@ -298,8 +311,8 @@ one, so a lane costs a claim what it has in flight.
 
 Generation 9 adds the `unique_key`, `unique_scope` and `unique_behavior`
 columns of `workflow_schedules`: the unique key a schedule's runs hold, which
-a reconcile builds from the declaration. It only adds, so it takes no time
-that grows with the history. A schedule generation 8 stored reads as one
+a reconcile builds from the declaration. Building the additional indexes takes time
+proportional to the retained data. A schedule generation 8 stored reads as one
 without a key until the first coordinator of the new release reconciles it.
 `MIGRATION_FROM_8` is the migration, one statement per entry, to run in one
 transaction; `MIGRATION_FROM_8_SQL` is the same as a script, and
@@ -309,8 +322,7 @@ code knows no generation 9.
 ## Migrating from generation 7
 
 Generation 8 adds the `headers` column of `workflow_runs`, which runs are
-started with, and generation 9 what is said above. It only adds, so it takes
-no time that grows with the history, and a run generation 7 stored reads as
+started with, and generation 9 what is said above. A run generation 7 stored reads as
 one started without headers. `MIGRATION_FROM_7` takes a database from 7 to 9,
 one statement per entry, to run in one transaction; `MIGRATION_FROM_7_SQL` is
 the same as a script, and `migrateFrom7` runs it. Stop the workers of the
@@ -321,8 +333,7 @@ older release first: their code knows no generation 9.
 Generation 7 adds what durable workflows store: the node kinds `sleep`, `now`
 and `input`, the `operation` column of `workflow_nodes`, and the run status
 `blocked`; generations 8 and 9 add what is said above. `MIGRATION_FROM_6`
-takes a database from 6 to 9 and only adds, so it takes no time that grows with the
-history, and what generation 6 stored reads as it did. It is one statement per
+takes a database from 6 to 9. What generation 6 stored reads as it did. It is one statement per
 entry, to run in one transaction; `MIGRATION_FROM_6_SQL` is the same as a
 script, and `migrateFrom6` runs it. Stop the workers of the older release
 first: their code knows no generation 9.

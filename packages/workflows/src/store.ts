@@ -155,6 +155,12 @@ export type OpenRecords = {
 export type ChildResults = {
   /** The node, its input included; `undefined` when absent. */
   readonly node: StoredNode | undefined
+  /**
+   * When absent, how many nodes the run already owns. A sender can append
+   * that exact node under the run guard without reading previous inputs.
+   * Stores omitting this count fall back to opening the run.
+   */
+  readonly nodeCount?: number
   /** Every child of the node, by ordinal. No attempt is read. */
   readonly children: readonly StoredChild[]
 }
@@ -420,6 +426,17 @@ export type Mutation = {
   readonly notify?: readonly string[]
 }
 
+/** Only the exact missing node counted alongside its run may be appended. */
+export function appendOrdinal(
+  snapshot: Snapshot,
+  runId: string,
+  nodeName: string,
+) {
+  if (!snapshot.heads.get(runId)) return undefined
+  const read = snapshot.childResults.get(resultsKey({ runId, nodeName }))
+  return read?.node === undefined ? read?.nodeCount : undefined
+}
+
 /**
  * The runs whose record a read of the snapshot found: of the runs a mutation
  * writes, the ones it writes over. Any other it creates, guarded or not.
@@ -445,8 +462,8 @@ export function foundRuns(snapshot: Snapshot): Set<string> {
  * writes what it read, and what it read is absent:
  *
  * - a node it read whole, or one it read without its input preserving that
- *   input, and never its input then; a node no open read of the run found,
- *   which it creates;
+ *   input, and never its input then; a node an open or counted results read proved
+ *   absent, which it creates;
  * - a child it read; any child of a node whose children it read all, or of
  *   a node it creates. Never one of a node that is absent and that it does
  *   not create: an adapter finds what a run owns by its nodes;
@@ -579,10 +596,11 @@ class Coverage {
     )
   }
 
-  /** A node an open read of its run did not find: it is absent. */
+  /** Absence under a run guard authorizes creation only at the name read. */
   creatable(runId: string, name: string) {
     return (
-      this.#snapshot.open.get(runId) !== undefined &&
+      (this.#snapshot.open.get(runId) !== undefined ||
+        appendOrdinal(this.#snapshot, runId, name) !== undefined) &&
       this.node(runId, name) === undefined
     )
   }
@@ -689,6 +707,56 @@ export type ReleaseOptions = {
   readonly delayMs?: number
 }
 
+/** JSON containment, as PostgreSQL's `@>`. */
+function contains(value: unknown, part: unknown, top = true): boolean {
+  if (Array.isArray(part)) {
+    return (
+      Array.isArray(value) &&
+      part.every((item) => value.some((held) => contains(held, item, false)))
+    )
+  }
+  if (part !== null && typeof part === 'object') {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return false
+    }
+    const fields = value as Record<string, unknown>
+    return Object.entries(part).every(
+      ([key, item]) =>
+        Object.hasOwn(fields, key) && contains(fields[key], item, false),
+    )
+  }
+  // Only a top-level array contains a bare scalar among its elements.
+  if (top && Array.isArray(value)) return value.includes(part)
+  return value === part
+}
+
+/**
+ * Whether a filter selects a run. An index only narrows what is read: every
+ * run it gives is judged here, by the whole filter.
+ */
+export function matches(
+  run: RunSummary & { readonly input?: unknown },
+  filter: RunFilter,
+) {
+  const { revision, parentRunId, tags, input } = filter
+  return (
+    (filter.kind === undefined || run.kind === filter.kind) &&
+    (filter.name === undefined || run.name === filter.name) &&
+    (revision === undefined || run.revision === (revision ?? undefined)) &&
+    (filter.status === undefined || filter.status.includes(run.status)) &&
+    (filter.activeBefore === undefined ||
+      run.activeSince < filter.activeBefore) &&
+    (filter.createdBefore === undefined ||
+      run.createdAt < filter.createdBefore) &&
+    (parentRunId === undefined ||
+      run.parentRunId === (parentRunId ?? undefined)) &&
+    (filter.rootRunId === undefined || run.rootRunId === filter.rootRunId) &&
+    (tags === undefined ||
+      Object.entries(tags).every(([key, value]) => run.tags[key] === value)) &&
+    (input === undefined || contains(run.input, input))
+  )
+}
+
 export type RunFilter = {
   readonly kind?: RunKind
   readonly name?: string
@@ -708,7 +776,7 @@ export type RunFilter = {
   /**
    * JSON containment, as PostgreSQL's `@>`: an object contains its subset of
    * fields, an array contains its subset of items in any order, a scalar its
-   * equal.
+   * equal. A top-level array also contains a bare scalar among its items.
    */
   readonly input?: unknown
 }
@@ -816,6 +884,14 @@ export class Store extends Context.Service<
     readonly load: (
       runId: string,
     ) => Effect.Effect<RunRecords | undefined, StorageError>
+    /** Independent head reads. Callers fall back to a guarded plan. */
+    readonly heads?: (
+      ids: readonly string[],
+    ) => Effect.Effect<Snapshot['heads'], StorageError>
+    /** Same page as `runs`, without the summaries, node counts or origins. */
+    readonly candidates?: (
+      query: Paging & { readonly filter: RunFilter },
+    ) => Effect.Effect<Page<Pick<StoredRun, 'id' | 'version'>>, StorageError>
     /**
      * The runs a filter selects, newest first: by `createdAt`, later created
      * first among equals. A read of its own moment, guarded by nothing: what

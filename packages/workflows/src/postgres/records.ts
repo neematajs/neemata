@@ -47,11 +47,12 @@ const isColumn = (
 
 const at = (path: readonly string[]) => `'{${path.join(',')}}'`
 
-/**
- * Where a child stands, as the predicates of the indexes that order a map's
- * children: a statement that reads by them names them so, word for word, for
- * the planner to see that the index serves it.
- */
+// Share the partial index predicates with the queries that use them.
+// Excluding ended and cancelling runs avoids referencing the enum label
+// 'blocked' in the same transaction that adds it during migration.
+export const TIMEOUT_CANDIDATE = `kind = 'workflow' AND status NOT IN ('cancelling', 'cancelled', 'failed', 'completed')`
+export const CANCELLING = `status = 'cancelling'`
+
 export const PENDING = `status = '${STATUSES.pending}'`
 export const ACTIVE = `status IN (${STATUSES.active
   .map((status) => `'${status}'`)

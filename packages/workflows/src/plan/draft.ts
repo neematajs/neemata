@@ -25,6 +25,7 @@ import type {
   UnitRecords,
 } from '../store.ts'
 import { isTerminal, STATUSES } from '../model.ts'
+import { appendOrdinal } from '../store.ts'
 
 /** Thrown inside a plan that needs more loaded; `planning` turns it into `Need`. */
 class NeedMore {
@@ -350,13 +351,21 @@ export class Draft {
    * fan-out one by one is planned again for each; one that asks first, once.
    */
   require(
-    scope: Pick<ReadScope, 'runs' | 'heads' | 'definitions' | 'schedules'>,
+    scope: Pick<
+      ReadScope,
+      'runs' | 'heads' | 'definitions' | 'schedules' | 'childResults'
+    >,
   ) {
     const loaded = this.#snapshot
     const runs = (scope.runs ?? []).filter((id) => !this.#whole(id))
     const heads = (scope.heads ?? []).filter(
       (id) =>
         !this.#runs.has(id) && !this.#whole(id) && !this.#seen.heads.has(id),
+    )
+    const childResults = (scope.childResults ?? []).filter(
+      ({ runId, nodeName }) =>
+        !this.#whole(runId) &&
+        !loaded.childResults.has(nodeKey(runId, nodeName)),
     )
     const definitions = (scope.definitions ?? []).filter(
       (key) => !loaded.definitions.has(key),
@@ -367,10 +376,11 @@ export class Draft {
     if (
       runs.length > 0 ||
       heads.length > 0 ||
+      childResults.length > 0 ||
       definitions.length > 0 ||
       schedules.length > 0
     ) {
-      throw new NeedMore({ runs, heads, definitions, schedules })
+      throw new NeedMore({ runs, heads, childResults, definitions, schedules })
     }
   }
 
@@ -560,17 +570,22 @@ export class Draft {
     return this.#putRun(this.#next(run, patch))
   }
 
-  /**
-   * Adds a node to a run loaded whole or created, or to one opened that has
-   * no node of the name: an open read saw every node of its run.
-   */
+  /** The ordinal for one append to the snapshot, before any nodes are created. */
+  nextOrdinal(runId: string, name: string) {
+    return (
+      appendOrdinal(this.#snapshot, runId, name) ?? this.nodes(runId).length
+    )
+  }
+
+  /** Partial reads must have established that this exact node is absent. */
   createNode(fields: Created<StoredNode, never>) {
     const { runId, name } = fields
     const key = nodeKey(runId, name)
-    if (
-      !this.#whole(runId) &&
-      !(this.#listed.has(runId) && !this.#nodes.has(key))
-    ) {
+    const absent =
+      !this.#nodes.has(key) &&
+      (this.#listed.has(runId) ||
+        appendOrdinal(this.#snapshot, runId, name) !== undefined)
+    if (!this.#whole(runId) && !absent) {
       throw new Error(
         `Created node [${name}] in run [${runId}] not loaded whole`,
       )

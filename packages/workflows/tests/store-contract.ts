@@ -1523,9 +1523,30 @@ export function storeContract<R>(
           )
           expect(read).toStrictEqual([
             { node, children: ofEach },
-            { node: undefined, children: [] },
+            { node: undefined, children: [], nodeCount: 5 },
           ])
         }),
+    )
+
+    it.effect('a counted absence permits creating only that node', () =>
+      Effect.gen(function* () {
+        const { store } = yield* harness.make()
+        const { run, done } = yield* opening(store)
+        const scope = {
+          heads: [run.id],
+          childResults: [{ runId: run.id, nodeName: 'fresh' }],
+        }
+        const append = (name: string) =>
+          store.transact(scope, () =>
+            commit({ nodes: [{ ...done, name }] }, undefined),
+          )
+        expect(died(yield* Effect.exit(append('another')))).toBe(true)
+        yield* append('fresh')
+        expect((yield* store.load(run.id))?.nodes).toContainEqual({
+          ...done,
+          name: 'fresh',
+        })
+      }),
     )
 
     /**
@@ -3118,7 +3139,7 @@ export function storeContract<R>(
       const other = yield* create(store, {
         name: 'contract.other',
         status: 'failed',
-        input: [1, 2],
+        input: [1, 2, null, [3]],
       })
       return { parent, child, other }
     })
@@ -3223,6 +3244,12 @@ export function storeContract<R>(
         expect(yield* selected({ input: { customer: { id: 7 } } })).toEqual([p])
         expect(yield* selected({ input: { items: [2] } })).toEqual([p])
         expect(yield* selected({ input: [2, 1] })).toEqual([o])
+        expect(yield* selected({ input: 2 })).toEqual([o])
+        expect(yield* selected({ input: null })).toEqual([o])
+        expect(yield* selected({ input: 3 })).toEqual([])
+        expect(yield* selected({ input: [3] })).toEqual([])
+        expect(yield* selected({ input: [[3]] })).toEqual([o])
+        expect(yield* selected({ input: { items: 2 } })).toEqual([])
         expect(yield* selected({ input: { customer: { id: 8 } } })).toEqual([])
 
         expect(

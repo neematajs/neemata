@@ -3,7 +3,7 @@ import * as SqlClient from 'effect/sql/SqlClient'
 
 import { STATUSES } from '../model.ts'
 import { idempotencyKey, uniqueKey } from '../plan/keys.ts'
-import { ACTIVE, PENDING } from './records.ts'
+import { ACTIVE, CANCELLING, PENDING, TIMEOUT_CANDIDATE } from './records.ts'
 
 /**
  * The schema generation this adapter reads and writes. Generations 1 to 4
@@ -34,6 +34,21 @@ const CHILD_INDEXES = [
     WHERE ${ACTIVE}`,
   `CREATE INDEX workflow_children_ordinal_idx
     ON workflow_node_children (run_id, node_name, ordinal, child_key)`,
+]
+
+/**
+ * Additional indexes for generation 9. Existing databases can install
+ * them independently, without stopping older workers or changing version.
+ */
+export const PERFORMANCE_INDEXES: readonly string[] = [
+  `CREATE INDEX workflow_children_current_attempt_idx
+    ON workflow_node_children (current_attempt_id) WHERE current_attempt_id IS NOT NULL`,
+  `CREATE INDEX workflow_runs_cancelling_idx
+    ON workflow_runs (created_at, id) WHERE ${CANCELLING}`,
+  `CREATE INDEX workflow_runs_timeout_idx
+    ON workflow_runs (name, execution_revision, active_since) WHERE ${TIMEOUT_CANDIDATE}`,
+  `CREATE INDEX workflow_commands_dead_dedupe_idx
+    ON workflow_commands (dedupe) WHERE dead_at IS NOT NULL`,
 ]
 
 /**
@@ -254,6 +269,7 @@ export const INSTALL: readonly string[] = [
   // The schedules a scheduler finds due.
   `CREATE INDEX workflow_schedules_due_idx ON workflow_schedules (next_run_at)
     WHERE enabled`,
+  ...PERFORMANCE_INDEXES,
 ]
 
 /** Generation 4 to 6, up to where identity keys are carried over. */
@@ -525,18 +541,20 @@ const VERSIONED = `UPDATE workflow_schema_version SET version = ${SCHEMA_VERSION
 
 /**
  * Generation 8 to 9, in place, one statement per entry; run them in one
- * transaction. It adds and never rewrites, so it takes no time that grows
- * with the history.
+ * transaction. Building the indexes scans retained history.
  */
-export const MIGRATION_FROM_8: readonly string[] = [...TO_9, VERSIONED]
+export const MIGRATION_FROM_8: readonly string[] = [
+  ...TO_9,
+  ...PERFORMANCE_INDEXES,
+  VERSIONED,
+]
 
 /** The migration from 8 as one script. */
 export const MIGRATION_FROM_8_SQL = `BEGIN;\n\n${MIGRATION_FROM_8.join(';\n\n')};\n\nCOMMIT;\n`
 
 /**
  * Generation 7 to 9, in place, one statement per entry; run them in one
- * transaction. It adds and never rewrites, so it takes no time that grows
- * with the history.
+ * transaction. Building the indexes scans retained history.
  */
 export const MIGRATION_FROM_7: readonly string[] = [
   ...TO_8,
@@ -548,8 +566,7 @@ export const MIGRATION_FROM_7_SQL = `BEGIN;\n\n${MIGRATION_FROM_7.join(';\n\n')}
 
 /**
  * Generation 6 to 9, in place, one statement per entry; run them in one
- * transaction. It adds and never rewrites, so it takes no time that grows
- * with the history.
+ * transaction. Building the indexes scans retained history.
  */
 export const MIGRATION_FROM_6: readonly string[] = [
   ...TO_7,

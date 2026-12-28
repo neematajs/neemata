@@ -31,7 +31,7 @@ RPC/HTTP APIs and dependency wiring.
   hooks), schedules, revisions, Redis/Valkey, inspector, Neem integration
   and upgrading from 0.19 and from the Promise engine.
 - [PostgreSQL](references/postgres.md) - the Effect SQL store, hints,
-  transactions, schema generation 8, Drizzle and the migrations from 7, 6
-  and 4.
+  transactions, schema generation 9, Drizzle and the migrations from
+  generations 8, 7, 6 and 4.
 - [PubSub](references/pubsub.md) - typed Effect channels, delivery semantics,
   errors and retrying, in-memory and Redis/Valkey brokers.
