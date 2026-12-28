@@ -11,7 +11,8 @@ export function enableCompileCache(directory?: string): string | undefined {
   // Not every supported runtime has it.
   if (!('enableCompileCache' in module)) return undefined
   const { ENABLED, ALREADY_ENABLED } = module.constants.compileCacheStatus
-  const result = module.enableCompileCache({ directory })
+  // Node before 24.12 throws on the object form.
+  const result = module.enableCompileCache(directory)
   if (result.status !== ENABLED && result.status !== ALREADY_ENABLED) {
     return undefined
   }
