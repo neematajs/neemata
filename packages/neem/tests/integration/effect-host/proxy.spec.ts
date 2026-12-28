@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Host } from '../../../src/host.ts'
 import { createHostHooks } from '../../../src/internal/hooks.ts'
 import { Deadline } from '../../../src/internal/lifetime.ts'
+import { createRuntimeSnapshot } from '../../../src/internal/manifest/snapshot.ts'
 import { ProxyController } from '../../../src/internal/proxy.ts'
 import { createTempDir } from '../../support/temp.ts'
 import { createSupervisor, listenToWorkers } from './support/runtime.ts'
@@ -265,4 +266,45 @@ it('stays ready and announces the new upstreams while one of two workers is repl
     workers.close()
     await Effect.runPromise(host.stop(Deadline.after(5_000)))
   }
+})
+
+it('keeps ownership and the original failure until the missing runtime reloads', async () => {
+  const { snapshot: base } = createSupervisor({ plan: [] })
+  const other = structuredClone(base.manifest.runtimes.app!)
+  other.name = 'other'
+  for (const artifact of [other.host!, other.planner, other.worker!])
+    artifact.owner = { type: 'runtime', name: 'other' }
+  base.manifest.runtimes.other = other
+  base.manifest.config.runtimes.other = {}
+  const snapshot = createRuntimeSnapshot(base)
+  const hooks = createHostHooks()
+  const host = new Host({ snapshot, hooks })
+  const readyAtReload: boolean[] = []
+  hooks.hook('runtime:reload', () => {
+    readyAtReload.push(host.getHealth().ready)
+  })
+  try {
+    await Effect.runPromise(host.start())
+    const remove = hooks.hook('runtime:start', ({ name }) => {
+      if (name === 'app') throw new Error('broken app')
+    })
+    await Effect.runPromise(host.reloadRuntime('app', snapshot))
+    await expect(Effect.runPromise(host.start())).rejects.toThrow(
+      'Reload or stop',
+    )
+    await Effect.runPromise(host.reloadRuntime('other', snapshot))
+    expect(host.getHealth()).toMatchObject({
+      state: 'failed',
+      ready: false,
+      lastError: { message: 'broken app' },
+    })
+    expect(native.published.at(-1)).toBe(false)
+    remove()
+    await Effect.runPromise(host.reloadRuntime('app', snapshot))
+    expect(host.getHealth().ready).toBe(true)
+    expect(readyAtReload).toEqual([false, true])
+  } finally {
+    await Effect.runPromise(host.stop(Deadline.after(5000)))
+  }
+  expect(native.stopped).toBe(1)
 })

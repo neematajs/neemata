@@ -57,6 +57,7 @@ type Subsystems = {
   readonly lifetime: Lifetime
   proxy?: ProxyController
   readonly runtimes: Map<string, RuntimeSupervisor>
+  readonly reloadFailures: Map<string, Error>
   runBackground?: (effect: Effect.Effect<void>) => Fiber.Fiber<void>
 }
 
@@ -108,12 +109,16 @@ export class Host {
   }
 
   getHealth(): NeemRuntimeServerHealth {
+    const snapshot = this.getSnapshot()
     const runtimes = this.runtimeList().map((runtime) => runtime.getHealth())
     const proxy = this.subsystems?.proxy?.getHealth() ?? disabledProxyHealth
     return {
-      ...this.getSnapshot(),
+      ...snapshot,
       ready:
         this.state === 'running' &&
+        snapshot.runtimeNames.every((name) =>
+          this.subsystems?.runtimes.has(name),
+        ) &&
         runtimes.every((runtime) => runtime.ready) &&
         proxy.ready,
       runtimes,
@@ -130,6 +135,14 @@ export class Host {
     return this.operation(
       Effect.suspend(() => {
         if (this.state === 'running') return Effect.void
+        // A failed partial reload can leave other runtimes and the listener live.
+        if (this.subsystems) {
+          return Effect.fail(
+            new Error(
+              'Neem server still owns running subsystems. Reload or stop it before starting again.',
+            ),
+          )
+        }
         this.markState('starting')
         this.logger.info('Neem server starting')
         this.logger.trace(
@@ -201,6 +214,7 @@ export class Host {
             yield* next.start()
           }
           yield* this.syncProxy()
+          subsystems.reloadFailures.delete(runtimeName)
           this.markSettled()
           yield* callHook(
             this.hookCall(this.snapshot.logger),
@@ -225,6 +239,7 @@ export class Host {
         yield* reload.pipe(
           Effect.catch((error) =>
             Effect.gen({ self: this }, function* () {
+              subsystems?.reloadFailures.set(runtimeName, error)
               if (next && subsystems?.runtimes.get(runtimeName) === next) {
                 subsystems.runtimes.delete(runtimeName)
               }
@@ -410,6 +425,7 @@ export class Host {
       const subsystems: Subsystems = {
         lifetime: Lifetime.make(lifecycleOf(this.snapshot).stopTimeout),
         runtimes: new Map(),
+        reloadFailures: new Map(),
       }
       this.subsystems = subsystems
       const { lifetime } = subsystems
@@ -580,6 +596,8 @@ export class Host {
   // Ends a successful operation. A runtime that failed while it ran keeps the
   // server failed rather than being overwritten by the operation's success.
   private markSettled(): void {
+    const reloadError = this.subsystems?.reloadFailures.values().next().value
+    if (reloadError) return this.markState('failed', reloadError)
     const failed = this.failOnWorkerError()
       ? this.runtimeList().find((runtime) => runtime.getState() === 'failed')
       : undefined

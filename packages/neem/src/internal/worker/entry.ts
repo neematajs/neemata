@@ -75,6 +75,7 @@ const load = Effect.gen(function* () {
     const pull = createPatchPuller(
       data.outDir,
       data.runtimeName,
+      data.run,
       DEFAULT_REQUEST_TIMEOUT_MS,
     )
     patchGlobal.__neem_pull_patch__ = async (query) => {

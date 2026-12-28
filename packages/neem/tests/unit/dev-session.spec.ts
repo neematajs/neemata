@@ -5,6 +5,7 @@ import type { WorkerUpdate } from '../../src/internal/build/updates.ts'
 import type { HostControllerOptions } from '../../src/internal/host/controller.ts'
 import type { RuntimePatchResult } from '../../src/internal/runtime.ts'
 import type { WorkerServiceClientOptions } from '../../src/internal/services/client.ts'
+import type { ConfigSignalWatchOptions } from '../../src/internal/services/config-signal.ts'
 import type {
   WatcherEvent,
   WatcherManifestIdentity,
@@ -18,9 +19,20 @@ type Request = { type: string; runtimeName?: string; clientId?: string }
 const state = vi.hoisted(() => ({
   watchers: [] as FakeWatcher[],
   controllers: [] as FakeController[],
-  signals: [] as { close: ReturnType<typeof vi.fn> }[],
+  signals: [] as FakeSignal[],
+  // The config source on disk; undefined while it fails to build.
+  config: 'v1' as string | undefined,
+  // Declarations the signal watchers created from now on read.
+  declarations: [] as string[],
+  // Runs while a watcher starts, after it loaded the config.
+  onWatcherStart: undefined as (() => void) | undefined,
+  // Whether the next watchers fail to start.
+  watcherFails: false,
   // Whether the next ensure-worker-output request finds a build.
   outputBuilds: true,
+  // Set to time out the next ensure-worker-output requests; collects what
+  // reports their late results.
+  lateResults: undefined as (() => void)[] | undefined,
   // Whether the next controllers fail to start.
   startFails: false,
 }))
@@ -30,6 +42,11 @@ type FakeWatcher = {
   requests: Request[]
   stop: ReturnType<typeof vi.fn>
   emit: (event: WatcherEvent) => void
+}
+
+type FakeSignal = {
+  close: ReturnType<typeof vi.fn>
+  onInvalidated: () => unknown
 }
 
 type FakeController = {
@@ -63,14 +80,21 @@ vi.mock('../../src/internal/services/client.ts', () => ({
     async request(
       type: string,
       params: Omit<Request, 'type'>,
+      options?: { onLateResult?: () => void },
     ): Promise<WatcherStartResult | WatcherManifestIdentity | undefined> {
       this.requests.push({ type, ...params })
       switch (type) {
         case 'start':
+          state.onWatcherStart?.()
+          if (state.watcherFails) throw new Error('config failed to load')
           // The real watcher announces its first build before it answers.
           this.emit({ type: 'ready', ...manifest })
           return { manifestFile: manifest.manifestFile, configSignalFiles: [] }
         case 'ensure-worker-output':
+          if (state.lateResults) {
+            state.lateResults.push(() => options?.onLateResult?.())
+            throw new Error('request timed out')
+          }
           if (!state.outputBuilds) throw new Error('source has build errors')
           return manifest
       }
@@ -120,13 +144,37 @@ vi.mock('../../src/internal/manifest/manifest.ts', () => ({
   readManifest: async () => ({ config: {} }),
 }))
 
-vi.mock('../../src/internal/services/config-signal.ts', () => ({
-  watchConfigSignal: async () => {
-    const signal = { close: vi.fn(async () => {}) }
-    state.signals.push(signal)
-    return signal
-  },
-}))
+vi.mock(
+  '../../src/internal/services/config-signal.ts',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('../../src/internal/services/config-signal.ts')
+    >()),
+    watchConfigSignal: async ({
+      onInvalidated,
+    }: Pick<ConfigSignalWatchOptions, 'onInvalidated'>) => {
+      // A signal watcher reads the config once, then again on every event.
+      let read = state.config
+      const declarations = state.declarations
+      const signal = {
+        close: vi.fn(async () => {}),
+        contents: () =>
+          read === undefined
+            ? undefined
+            : new Map([
+                ['/app/neem.config.ts', read],
+                ...declarations.map((id) => [id, 'declaration'] as const),
+              ]),
+        onInvalidated: () => {
+          read = state.config
+          return onInvalidated()
+        },
+      }
+      state.signals.push(signal)
+      return signal
+    },
+  }),
+)
 
 vi.mock('../../src/internal/logger.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/internal/logger.ts')>()),
@@ -139,7 +187,12 @@ afterEach(() => {
   state.controllers.length = 0
   state.signals.length = 0
   state.outputBuilds = true
+  state.lateResults = undefined
   state.startFails = false
+  state.config = 'v1'
+  state.declarations = []
+  state.onWatcherStart = undefined
+  state.watcherFails = false
 })
 
 describe('DevFreshness', () => {
@@ -283,6 +336,127 @@ describe('DevSession', () => {
   })
 })
 
+describe('DevSession output refreshes that outlive their request', () => {
+  it('runs the deferred restart once the output lands', async () => {
+    const { session, probe } = await startSession()
+    const [controller] = state.controllers
+    const late = await deferReload(probe)
+    expect(controller!.reloadRuntime).not.toHaveBeenCalled()
+
+    late()
+
+    await vi.waitFor(() =>
+      expect(controller!.reloadRuntime).toHaveBeenCalledOnce(),
+    )
+    await expectOpen(session)
+    expect(controller!.reloadRuntime).toHaveBeenCalledOnce()
+  })
+
+  it('leaves out a restart that a newer build already ran', async () => {
+    const { session, probe } = await startSession()
+    const [controller] = state.controllers
+    const late = await deferReload(probe)
+
+    state.watchers[0]!.emit(workerPatch())
+    await vi.waitFor(() =>
+      expect(controller!.reloadRuntime).toHaveBeenCalledOnce(),
+    )
+    late()
+
+    await expectOpen(session)
+    expect(controller!.reloadRuntime).toHaveBeenCalledOnce()
+  })
+
+  // Rejects a patch and times out the refresh its restart asks for. Returns
+  // what delivers the refresh's result.
+  async function deferReload(probe: { emit: ReturnType<typeof vi.fn> }) {
+    const late: (() => void)[] = (state.lateResults = [])
+    state.controllers[0]!.applyPatch.mockResolvedValueOnce({
+      outcome: 'rejected',
+      reason: 'no patch boundary',
+    })
+    state.watchers[0]!.emit(workerPatch())
+    await vi.waitFor(() =>
+      expect(probe.emit).toHaveBeenCalledWith('runtime:restart-deferred', {
+        runtimeName: 'api',
+      }),
+    )
+    state.lateResults = undefined
+    expect(late).toHaveLength(1)
+    return late[0]!
+  }
+})
+
+describe('DevSession config edits', () => {
+  it('replaces the watcher once more for an edit made while it was replaced', async () => {
+    const { session, probe } = await startSession()
+
+    state.onWatcherStart = () => {
+      state.onWatcherStart = undefined
+      state.config = 'v3'
+    }
+    editConfig('v2')
+
+    await waitForThread(probe, 'api:2')
+    await expectOpen(session)
+    expect(state.watchers).toHaveLength(3)
+  })
+
+  it('replaces the watcher only once when the config stays as it was loaded', async () => {
+    const { session, probe } = await startSession()
+
+    editConfig('v2')
+
+    await waitForThread(probe, 'api:1')
+    await expectOpen(session)
+    expect(state.watchers).toHaveLength(2)
+  })
+
+  it('settles after one more replacement when the config adds a runtime', async () => {
+    const { session, probe } = await startSession()
+
+    state.declarations = ['/app/jobs.runtime.ts']
+    editConfig('v2')
+
+    await waitForThread(probe, 'api:2')
+    await expectOpen(session)
+    expect(state.watchers).toHaveLength(3)
+  })
+
+  it('replaces a crashed watcher once more for an edit made meanwhile', async () => {
+    const { session, probe } = await startSession()
+
+    state.onWatcherStart = () => {
+      state.onWatcherStart = undefined
+      state.config = 'v2'
+    }
+    state.watchers[0]!.options.onFailure?.(new Error('watcher crashed'))
+
+    await waitForThread(probe, 'api:2')
+    await expectOpen(session)
+    expect(state.watchers).toHaveLength(3)
+  })
+
+  it('retries a failed replacement for a fix saved while it was failing', async () => {
+    const { session, probe } = await startSession()
+
+    state.watcherFails = true
+    state.onWatcherStart = () => {
+      state.onWatcherStart = undefined
+      state.config = 'fixed'
+      // Only this start had loaded the broken config.
+      queueMicrotask(() => {
+        state.watcherFails = false
+      })
+    }
+    editConfig(undefined)
+
+    await waitForThread(probe, 'api:1')
+    await expectOpen(session)
+    expect(state.watchers).toHaveLength(3)
+  })
+})
+
 describe('DevSession deferred host restarts', () => {
   it('runs a deferred host restart once a runtime reload refreshed its output', async () => {
     const { session, probe } = await startSession()
@@ -366,6 +540,11 @@ describe('DevSession deferred host restarts', () => {
     await session.stop().catch(() => undefined)
   })
 })
+
+function editConfig(config: string | undefined) {
+  state.config = config
+  state.signals.at(-1)!.onInvalidated()
+}
 
 async function startSession() {
   const probe = { emit: vi.fn() }

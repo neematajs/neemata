@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { isBuiltin } from 'node:module'
 import {
   basename,
@@ -26,7 +26,7 @@ import type {
   NeemResolvedArtifact,
   NeemRolldownPlugin,
 } from '../../shared/types.ts'
-import type { RenderedPatch } from '../patch-channel.ts'
+import type { PatchPull, RenderedPatch } from '../patch-channel.ts'
 import type {
   BuildGraph,
   BuildGroup,
@@ -93,7 +93,7 @@ export type TargetWatcher = {
 }
 
 type PatchController = {
-  renderPatch: (query: string) => Promise<RenderedPatch>
+  renderPatch: (pull: PatchPull) => Promise<RenderedPatch>
   ensureOutput: () => Promise<void>
 }
 
@@ -103,7 +103,7 @@ type WatchHandlers = {
 }
 
 export type GraphWatcher = {
-  renderPatch: (runtimeName: string, query: string) => Promise<RenderedPatch>
+  renderPatch: (pull: PatchPull) => Promise<RenderedPatch>
   ensureWorkerOutput: (runtimeName: string) => Promise<void>
   ready: Promise<CompiledGraph>
   snapshot: () => CompiledGraph
@@ -219,7 +219,8 @@ export async function watchGraph(
 
   return {
     ready,
-    async renderPatch(runtimeName, query) {
+    async renderPatch(pull) {
+      const { runtimeName } = pull
       const controller = controllers.get(runtimeName)
       if (!controller) {
         return {
@@ -227,7 +228,7 @@ export async function watchGraph(
           reason: `Runtime [${runtimeName}] has no development worker`,
         }
       }
-      return controller.renderPatch(query)
+      return controller.renderPatch(pull)
     },
     async ensureWorkerOutput(runtimeName) {
       await controllers.get(runtimeName)?.ensureOutput()
@@ -490,7 +491,9 @@ async function watchWorkerTarget(
   let updatesApplied = Promise.resolve()
   // A failed asset write fails the next update, which needs those assets.
   let assetFailure: Error | undefined
-  const patchFiles = new Map<string, Promise<void>>()
+  // Every patch file on disk, with the runtime run that pulled it.
+  const patchFiles = new Map<string, { run: number; written: Promise<void> }>()
+  let latestRun = 0
 
   await mkdir(target.outDir, { recursive: true })
   const { output, ...input } = createRolldownOptions(target, metadata)
@@ -616,18 +619,25 @@ async function watchWorkerTarget(
   }
 
   // Threads of one runtime usually send the same query, so a patch is named
-  // by its content and written once; a second writer would truncate the file
-  // under a thread importing it.
-  async function renderPatch(query: string): Promise<RenderedPatch> {
+  // by its run and content and written once; a second writer would truncate the
+  // file under a thread importing it.
+  async function renderPatch({
+    run,
+    query,
+  }: PatchPull): Promise<RenderedPatch> {
+    if (run > latestRun) {
+      latestRun = run
+      retirePatches()
+    }
     const response = await engine.renderPatch(query)
     if (response.type === 'Reload') return response
     const { code, sourcemap } = response
-    const name = `__neem_patch_${createHash('sha256')
+    const name = `__neem_patch_${run}_${createHash('sha256')
       .update(code)
       .update(sourcemap ?? '')
       .digest('hex')
       .slice(0, 16)}.js`
-    let written = patchFiles.get(name)
+    let written = patchFiles.get(name)?.written
     if (!written) {
       // The map is prepared for a patch file in outDir. Without a map,
       // `code` is either unmapped or ends with an inline one.
@@ -643,11 +653,29 @@ async function watchWorkerTarget(
             : code,
         )
       })()
-      patchFiles.set(name, written)
+      patchFiles.set(name, { run, written })
       written.catch(() => patchFiles.delete(name))
     }
     await written
     return { type: 'Patch', file: resolve(target.outDir, name) }
+  }
+
+  // A pull from a later run proves that every thread of the earlier ones has
+  // exited: nothing imports their patches or maps an error through them now.
+  // Files of the current run stay, since its threads may do both at any time;
+  // `maxPatches` bounds them. A file that cannot be removed is left to the next
+  // watcher start, which cleans the output directory.
+  function retirePatches(): void {
+    const removals = [...patchFiles]
+      .filter(([, { run }]) => run < latestRun)
+      .map(async ([name, { written }]) => {
+        patchFiles.delete(name)
+        await written.catch(() => {})
+        const file = resolve(target.outDir, name)
+        await rm(file, { force: true })
+        await rm(`${file}.map`, { force: true })
+      })
+    void Promise.allSettled(removals)
   }
 
   async function applyOutput(
