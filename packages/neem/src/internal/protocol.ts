@@ -66,6 +66,8 @@ export const ThreadRpcs = RpcGroup.make(
     payload: { update: workerUpdateSchema },
     success: patchResult,
   }),
+  // Answered from the worker's event loop, so no reply means it is blocked.
+  Rpc.make('ping'),
   Rpc.make('stop', { payload: ExitBudget }),
 )
 export type ThreadRpcs = RpcGroup.Rpcs<typeof ThreadRpcs>

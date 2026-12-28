@@ -124,16 +124,19 @@ describe('Neem production manifest corruption diagnostics', () => {
   it.each([
     [
       'host',
+      // A fixture whose runtime declares a host.
+      'sigterm-exactly-once',
       /runtimes[\s\S]*api[\s\S]*host[\s\S]*file[\s\S]*Invalid input|SchemaError: Missing key[\s\S]*runtimes[\s\S]*api[\s\S]*host[\s\S]*file/i,
     ],
     [
       'planner',
+      undefined,
       /runtimes[\s\S]*api[\s\S]*planner[\s\S]*file[\s\S]*Invalid input|SchemaError: Missing key[\s\S]*runtimes[\s\S]*api[\s\S]*planner[\s\S]*file/i,
     ],
   ] as const)(
     'fails production start when the %s artifact file field is missing',
-    async (artifact, diagnostic) => {
-      const fixture = await buildFixture()
+    async (artifact, config, diagnostic) => {
+      const fixture = await buildFixture({ config })
       await updateManifest(fixture.outDir, (manifest) => {
         const runtime = manifest.runtimes?.api
         if (!runtime?.[artifact]) {

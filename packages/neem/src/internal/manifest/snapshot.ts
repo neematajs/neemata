@@ -72,7 +72,8 @@ function resolveManifestArtifacts(
   for (const runtime of Object.values(manifest.runtimes)) {
     if (runtime.worker)
       artifacts.push(resolveManifestArtifact(outDir, runtime.worker))
-    artifacts.push(resolveManifestArtifact(outDir, runtime.host))
+    if (runtime.host)
+      artifacts.push(resolveManifestArtifact(outDir, runtime.host))
     artifacts.push(resolveManifestArtifact(outDir, runtime.planner))
   }
 

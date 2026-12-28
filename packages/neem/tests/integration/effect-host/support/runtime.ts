@@ -36,7 +36,10 @@ const artifact = (id: string, file: string): ManifestArtifact => ({
  * entries from source against the fixtures, with no build in between.
  */
 export function createSupervisor(options: {
-  plan: readonly AppWorkerData[]
+  plan: readonly AppWorkerData[] | Record<string, readonly AppWorkerData[]>
+  // `false` declares no runtime host, like most applications.
+  host?: false
+  livenessTimeout?: number
   stopTimeout?: number
   recoveryAttempts?: number
   recoveryStableAfterMs?: number
@@ -71,6 +74,7 @@ export function createSupervisor(options: {
         stopTimeout: options.stopTimeout ?? 5_000,
         hookTimeout: options.hookTimeout,
         recovery: options.recovery,
+        livenessTimeout: options.livenessTimeout,
       },
       runtimes: { app: {} },
     },
@@ -78,7 +82,10 @@ export function createSupervisor(options: {
       app: {
         name: 'app',
         worker: artifact('worker', '../fixtures/app.worker.ts'),
-        host: artifact('host', '../fixtures/host.ts'),
+        host:
+          options.host === false
+            ? undefined
+            : artifact('host', '../fixtures/host.ts'),
         planner: artifact('planner', '../fixtures/planner.ts'),
       },
     },

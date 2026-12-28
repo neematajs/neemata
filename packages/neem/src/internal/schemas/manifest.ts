@@ -143,6 +143,7 @@ const manifestLifecycleConfigSchema = Schema.Struct({
   stopTimeout: Schema.optional(timeoutMsSchema),
   startTimeout: Schema.optional(timeoutMsSchema),
   hookTimeout: Schema.optional(timeoutMsSchema),
+  livenessTimeout: Schema.optional(timeoutMsSchema),
   recovery: Schema.optional(
     Schema.Struct({
       attempts: Schema.optional(nonNegativeIntSchema),
@@ -190,7 +191,7 @@ const manifestRuntimeSchema = Schema.Struct({
   name: stringSchema,
   env: Schema.optional(manifestEnvSchema),
   worker: Schema.optional(manifestWorkerArtifactSchema),
-  host: manifestHostArtifactSchema,
+  host: Schema.optional(manifestHostArtifactSchema),
   planner: manifestPlannerArtifactSchema,
 })
 

@@ -93,7 +93,8 @@ export type Manifest = {
       name: string
       env?: NeemEnv
       worker?: ManifestArtifact
-      host: ManifestArtifact
+      // Absent when the runtime declares no host of its own.
+      host?: ManifestArtifact
       planner: ManifestArtifact
     }
   >
@@ -134,7 +135,9 @@ export function createManifest(compiled: CompiledGraph): Manifest {
     const worker = runtime.worker
       ? toManifestArtifact(outDir, runtime.worker.artifact)
       : undefined
-    const host = toManifestArtifact(outDir, runtime.host.artifact)
+    const host = runtime.host
+      ? toManifestArtifact(outDir, runtime.host.artifact)
+      : undefined
     const planner = toManifestArtifact(outDir, runtime.planner.artifact)
     manifest.runtimes[name] = { name, env, worker, host, planner }
   }
@@ -255,10 +258,16 @@ export async function assertManifestFilesExist(
         file: runtime.worker.file,
       })
     }
-    files.push(
-      { label: `${runtimeName}.host.file`, file: runtime.host.file },
-      { label: `${runtimeName}.planner.file`, file: runtime.planner.file },
-    )
+    if (runtime.host) {
+      files.push({
+        label: `${runtimeName}.host.file`,
+        file: runtime.host.file,
+      })
+    }
+    files.push({
+      label: `${runtimeName}.planner.file`,
+      file: runtime.planner.file,
+    })
   }
 
   for (const { label, file } of files) {
