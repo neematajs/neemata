@@ -1,17 +1,33 @@
-import { isAbsolute } from 'node:path'
-
 import * as rolldown from 'rolldown'
 
 import type {
   NeemArtifactEntry,
   NeemRolldownOptions,
 } from '../../shared/types.ts'
-import { toFilePath } from '../utils.ts'
+import type { BuildGraph } from './graph.ts'
+import { normalizeError, toFilePath } from '../utils.ts'
 
 // Entries used to resolve with these extensions. They stay a fallback for when
-// Rolldown finds no file with its own, so an extensionless entry backed by, say, a
-// `.mts` file still builds.
+// Rolldown finds no file with its own, so an extensionless entry backed by,
+// say, a `.mts` file still builds.
 const FALLBACK_EXTENSIONS = ['.ts', '.mts', '.js', '.mjs', '.json', '.node']
+
+/**
+ * Replaces every entry of the graph with the file it names. Apart from the
+ * builds, so an entry that names none fails before the output of an earlier
+ * build is cleaned.
+ */
+export async function resolveGraphEntries(
+  graph: BuildGraph,
+): Promise<BuildGraph> {
+  await Promise.all(
+    graph.targets.map(async ({ artifact }) => {
+      const { entry, importer, rolldown } = artifact
+      artifact.entry = await resolveEntry(entry, importer, rolldown)
+    }),
+  )
+  return graph
+}
 
 /**
  * The file an entry names, resolved by Rolldown as an import of `importer`
@@ -32,24 +48,30 @@ export async function resolveEntry(
   }
 
   const { resolve, tsconfig } = options
-  const file =
-    (await resolveImport(entry, importer, { resolve, tsconfig })) ??
-    (resolve?.extensions
-      ? undefined
-      : await resolveImport(entry, importer, {
-          resolve: { ...resolve, extensions: FALLBACK_EXTENSIONS },
-          tsconfig,
-        }))
-  if (file && isAbsolute(file)) return file
-  throw new Error(`Failed to resolve entry [${entry}] from [${importer}]`)
+  try {
+    return await resolveImport(entry, importer, { resolve, tsconfig })
+  } catch (error) {
+    if (!resolve?.extensions) {
+      const file = await resolveImport(entry, importer, {
+        resolve: { ...resolve, extensions: FALLBACK_EXTENSIONS },
+        tsconfig,
+      }).catch(() => undefined)
+      if (file) return file
+    }
+    throw new Error(
+      `Failed to resolve entry [${entry}] from [${importer}]: ${normalizeError(error).message}`,
+      { cause: error },
+    )
+  }
 }
 
-// Rolldown resolves only within a build, so this is one of an empty module.
+// Rolldown resolves only within a build, so this is one in which every module
+// is empty.
 async function resolveImport(
   specifier: string,
   importer: string | undefined,
   options: rolldown.InputOptions,
-): Promise<string | undefined> {
+): Promise<string> {
   const input = '\0neem:resolve'
   let file: string | undefined
   const bundle = await rolldown.rolldown({
@@ -58,11 +80,14 @@ async function resolveImport(
     platform: 'node',
     plugins: {
       name: 'neem:resolve',
-      async buildStart() {
-        file = (await this.resolve(specifier, importer))?.id
+      buildStart() {
+        this.emitFile({ type: 'chunk', id: specifier, importer })
       },
       resolveId: (id) => (id === input ? id : null),
-      load: (id) => (id === input ? '' : null),
+      load(id) {
+        if (id !== input) file = id
+        return ''
+      },
     },
   })
   try {
@@ -70,5 +95,6 @@ async function resolveImport(
   } finally {
     await bundle.close()
   }
+  if (!file) throw new Error('The build ignores it')
   return file
 }

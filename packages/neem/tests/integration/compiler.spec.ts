@@ -28,6 +28,7 @@ import {
 } from '../../src/internal/build/compiler.ts'
 import { createBuildGraph } from '../../src/internal/build/graph.ts'
 import { DEFAULT_PROD_MINIFY } from '../../src/internal/build/infra.ts'
+import { resolveGraphEntries } from '../../src/internal/build/resolver.ts'
 import { raceWithTimeout } from '../../src/internal/utils.ts'
 import { defineRuntime } from '../../src/public/config.ts'
 import { createTempDir } from '../support/temp.ts'
@@ -163,26 +164,6 @@ describe('Neem compiler', () => {
     }
   })
 
-  it('builds a package entry that its own externals and plugins leave out', async () => {
-    const target = await createTarget()
-    const pkg = resolve(target.artifact.importer!, '../node_modules/demo')
-    await mkdir(pkg, { recursive: true })
-    await writeFile(resolve(pkg, 'index.js'), "export default 'demo entry'\n")
-    target.artifact.entry = 'demo'
-    target.artifact.rolldown = {
-      external: ['demo'],
-      plugins: {
-        name: 'test:externalize',
-        resolveId: (id) => (id === 'demo' ? { id, external: true } : null),
-      },
-    }
-
-    const [compiled] = await compileTargets([target])
-
-    const { default: built } = await import(compiled!.artifact.file)
-    expect(built).toBe('demo entry')
-  })
-
   it('builds each runtime entry with the resolve options of its own artifact', async () => {
     const root = await createTempDir('neem-compiler-')
     const pkg = resolve(root, 'node_modules/demo')
@@ -201,25 +182,27 @@ describe('Neem compiler', () => {
       entry: 'demo',
       build: { rolldown: { resolve: { conditionNames: [name] } } },
     })
-    const graph = createBuildGraph({
-      configFile: resolve(root, 'neem.config.ts'),
-      outDir: resolve(root, 'dist'),
-      config: {
-        runtimes: {
-          api: {
-            name: 'api',
-            file: resolve(root, 'neem.runtime.ts'),
-            directory: root,
-            planner: 'demo',
-            declaration: defineRuntime({
+    const graph = await resolveGraphEntries(
+      createBuildGraph({
+        configFile: resolve(root, 'neem.config.ts'),
+        outDir: resolve(root, 'dist'),
+        config: {
+          runtimes: {
+            api: {
               name: 'api',
-              worker: conditions('worker'),
-              host: conditions('host'),
-            }),
+              file: resolve(root, 'neem.runtime.ts'),
+              directory: root,
+              planner: 'demo',
+              declaration: defineRuntime({
+                name: 'api',
+                worker: conditions('worker'),
+                host: conditions('host'),
+              }),
+            },
           },
         },
-      },
-    })
+      }),
+    )
 
     const [runtime] = (await compileGraph(graph)).runtimes
     const built = async (file: string) => (await import(file)).default
@@ -254,7 +237,7 @@ describe('Neem compiler', () => {
   it('compiles infra targets with one multi-entry rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = createCompilerGraph(root)
+    const graph = await createCompilerGraph(root)
     const compiled = await compileGraph(graph)
 
     expect(rolldownMock.build).toHaveBeenCalledTimes(4)
@@ -311,7 +294,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTargets([target])
+    watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watchOptions.output).toMatchObject({ minify: false })
 
@@ -370,7 +353,7 @@ describe('Neem compiler', () => {
       const target = { ...(await createTarget()), kind }
       rolldownMock.watch.mockReturnValue(createWatcher())
 
-      await watchTargets([target])
+      watchTargets([target])
 
       const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
       // The dev host imports these in-process; a changed build needs a new path.
@@ -386,7 +369,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTargets([target])
+    watchTargets([target])
 
     const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watched.output).toMatchObject({
@@ -399,7 +382,7 @@ describe('Neem compiler', () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTargets([target])
+    watchTargets([target])
 
     const watched = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(watched.output).toMatchObject({
@@ -412,7 +395,7 @@ describe('Neem compiler', () => {
     const watcher = createWatcher()
     rolldownMock.watch.mockReturnValue(watcher)
 
-    const targetWatcher = await watchTargets([target])
+    const targetWatcher = watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     await buildWatched(watchOptions)
 
@@ -427,11 +410,38 @@ describe('Neem compiler', () => {
     expect(initialResult.close).toHaveBeenCalledTimes(1)
   })
 
+  it('reports a failed first watch build once', async () => {
+    const watcher = createWatcher()
+    rolldownMock.watch.mockReturnValue(watcher)
+    const onError = vi.fn()
+    const { ready } = watchTargets([await createTarget()], { onError })
+    const failure = new Error('broken source')
+
+    // Rolldown ends a failed build too.
+    watcher.emit('event', { code: 'ERROR', error: failure })
+    watcher.emit('event', { code: 'END' })
+
+    await expect(ready).rejects.toBe(failure)
+    expect(onError.mock.calls).toEqual([[failure]])
+  })
+
+  it('fails a watch build whose entry was not written', async () => {
+    const watcher = createWatcher()
+    rolldownMock.watch.mockReturnValue(watcher)
+    const onError = vi.fn()
+    const { ready } = watchTargets([await createTarget()], { onError })
+
+    watcher.emit('event', { code: 'END' })
+
+    await expect(ready).rejects.toThrow('emitted no entry')
+    expect(onError).toHaveBeenCalledTimes(1)
+  })
+
   it('does not set a default watcher build delay', async () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
 
-    await watchTargets([target])
+    watchTargets([target])
 
     const options = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
     expect(options.watch).toMatchObject({
@@ -451,7 +461,7 @@ describe('Neem compiler', () => {
         calls.push(`${name}:${command}:${mode}:${sourcemap}`),
     })
     // The planner shares the host's build, so both targets carry the plugins.
-    const graph = createPluginGraph(root, [
+    const graph = await createPluginGraph(root, [
       plugin('shared'),
       Promise.resolve([plugin('nested'), false]),
     ])
@@ -475,7 +485,7 @@ describe('Neem compiler', () => {
 
     calls.length = 0
     rolldownMock.watch.mockImplementation(() => createWatcher())
-    await watchGraph(createPluginGraph(root, [plugin('watched')]))
+    await watchGraph(await createPluginGraph(root, [plugin('watched')]))
     expect(calls).toEqual(['watched:dev:development:true'])
   })
 
@@ -487,14 +497,14 @@ describe('Neem compiler', () => {
       name: 'record',
       configureNeemBuild: (context) => contexts.push(context),
     }
-    let graph = createPluginGraph(root, [plugin])
+    let graph = await createPluginGraph(root, [plugin])
     rolldownMock.watch.mockImplementation(() => createWatcher())
 
     // Frameworks keep their production defaults in a regular build.
     await compileGraph(graph, 'build')
-    graph = createPluginGraph(root, [plugin], { sourcemap: 'hidden' })
+    graph = await createPluginGraph(root, [plugin], { sourcemap: 'hidden' })
     await compileGraph(graph, 'preview')
-    graph = createPluginGraph(root, [plugin], { sourcemap: false })
+    graph = await createPluginGraph(root, [plugin], { sourcemap: false })
     await watchGraph(graph)
     expect(
       contexts.map(({ command, sourcemap }) => [command, sourcemap]),
@@ -508,7 +518,7 @@ describe('Neem compiler', () => {
   it('uses root watch config for build delay and debounce', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = createCompilerGraph(
+    const graph = await createCompilerGraph(
       root,
       {
         watch: { buildDelay: 125, debounceDelay: 25 },
@@ -550,7 +560,7 @@ describe('Neem compiler', () => {
     rolldownMock.watch.mockImplementation(() => createWatcher())
 
     await watchGraph(
-      createCompilerGraph(root, { watch: { pollInterval: 25 } }, false),
+      await createCompilerGraph(root, { watch: { pollInterval: 25 } }, false),
     )
     for (const [options] of rolldownMock.watch.mock.calls) {
       const watcher = fileWatcherOptions(options as BuildOptions)
@@ -560,7 +570,7 @@ describe('Neem compiler', () => {
 
     rolldownMock.watch.mockClear()
     await watchGraph(
-      createCompilerGraph(
+      await createCompilerGraph(
         root,
         { watch: { usePolling: true, pollInterval: 25 } },
         false,
@@ -586,7 +596,7 @@ describe('Neem compiler', () => {
       )
       const depFile = resolve(storePkgDir, 'index.js')
       const linkCopy = resolve(root, 'dep-hardlink.js')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await mkdir(storePkgDir, { recursive: true })
       // Seed nlink >= 2 before watcher startup to mirror a pnpm store file:
       // on Linux, Rolldown installs a direct file-level inotify watch on
@@ -604,7 +614,7 @@ describe('Neem compiler', () => {
         "import { dep } from 'dep'\nimport { value } from './value.ts'\nexport default `${dep}:${value}`\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root)
+      const graph = await createCompilerGraph(root)
       const workerGraph = {
         ...graph,
         runtimes: [],
@@ -659,13 +669,13 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       const valueFile = resolve(root, 'api/value.ts')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await writeFile(
         resolve(root, 'api/worker.ts'),
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root, {
+      const graph = await createCompilerGraph(root, {
         watch: { usePolling: true, pollInterval: 25 },
       })
       const workerGraph = {
@@ -704,13 +714,13 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       const valueFile = resolve(root, 'api/value.ts')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await writeFile(
         resolve(root, 'api/worker.ts'),
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root)
+      const graph = await createCompilerGraph(root)
       // DevEngine is real here; only the worker group is watched.
       const workerGraph = {
         ...graph,
@@ -757,13 +767,13 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       const valueFile = resolve(root, 'api/value.ts')
-      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeRuntimeFiles(root)
       await writeFile(
         resolve(root, 'api/worker.ts'),
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = createCompilerGraph(root)
+      const graph = await createCompilerGraph(root)
       const workerGraph = {
         ...graph,
         runtimes: [],
@@ -834,7 +844,7 @@ describe('Neem compiler', () => {
   it('watches infra targets with one watcher and reports one rebuild for all infra metadata', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = createCompilerGraph(root, undefined, false)
+    const graph = await createCompilerGraph(root, undefined, false)
     const watchers: Array<EventEmitter & { close: () => Promise<void> }> = []
     rolldownMock.watch.mockImplementation(() => {
       const watcher = createWatcher()
@@ -904,8 +914,7 @@ async function createTarget(): Promise<BuildTarget> {
     artifact: {
       id: 'worker',
       kind: 'worker',
-      entry: './worker.ts',
-      importer: resolve(root, 'neem.runtime.ts'),
+      entry: resolve(root, 'worker.ts'),
     },
     owner: { type: 'runtime', name: 'api' },
     outDir: resolve(root, 'dist'),
@@ -919,32 +928,34 @@ async function writeRuntimeFiles(root: string): Promise<void> {
   }
 }
 
-function createCompilerGraph(
+async function createCompilerGraph(
   root: string,
-  build?: ReturnType<typeof createBuildGraph>['config']['build'],
+  build?: NeemBuildConfig,
   worker = true,
 ) {
-  return createBuildGraph({
-    configFile: resolve(root, 'neem.config.ts'),
-    outDir: resolve(root, 'dist'),
-    config: {
-      build,
-      runtimes: {
-        api: {
-          name: 'api',
-          file: resolve(root, 'api/neem.runtime.ts'),
-          directory: resolve(root, 'api'),
-          planner: './planner.ts',
-          declaration: defineRuntime({
+  return resolveGraphEntries(
+    createBuildGraph({
+      configFile: resolve(root, 'neem.config.ts'),
+      outDir: resolve(root, 'dist'),
+      config: {
+        build,
+        runtimes: {
+          api: {
             name: 'api',
-            worker: worker ? { entry: './worker.ts' } : undefined,
-            host: { entry: './host.ts' },
+            file: resolve(root, 'api/neem.runtime.ts'),
+            directory: resolve(root, 'api'),
             planner: './planner.ts',
-          }),
+            declaration: defineRuntime({
+              name: 'api',
+              worker: worker ? { entry: './worker.ts' } : undefined,
+              host: { entry: './host.ts' },
+              planner: './planner.ts',
+            }),
+          },
         },
       },
-    },
-  })
+    }),
+  )
 }
 
 function fileWatcherOptions(options: BuildOptions) {
@@ -953,31 +964,33 @@ function fileWatcherOptions(options: BuildOptions) {
   return watch.watcher
 }
 
-function createPluginGraph(
+async function createPluginGraph(
   root: string,
   plugins: NonNullable<RolldownOptions['plugins']>,
   build?: NeemBuildConfig,
 ) {
-  return createBuildGraph({
-    configFile: resolve(root, 'neem.config.ts'),
-    outDir: resolve(root, 'dist'),
-    config: {
-      build,
-      runtimes: {
-        api: {
-          name: 'api',
-          file: resolve(root, 'api/neem.runtime.ts'),
-          directory: resolve(root, 'api'),
-          planner: './planner.ts',
-          declaration: defineRuntime({
+  return resolveGraphEntries(
+    createBuildGraph({
+      configFile: resolve(root, 'neem.config.ts'),
+      outDir: resolve(root, 'dist'),
+      config: {
+        build,
+        runtimes: {
+          api: {
             name: 'api',
-            host: { entry: './host.ts', build: { rolldown: { plugins } } },
+            file: resolve(root, 'api/neem.runtime.ts'),
+            directory: resolve(root, 'api'),
             planner: './planner.ts',
-          }),
+            declaration: defineRuntime({
+              name: 'api',
+              host: { entry: './host.ts', build: { rolldown: { plugins } } },
+              planner: './planner.ts',
+            }),
+          },
         },
       },
-    },
-  })
+    }),
+  )
 }
 
 function createWatcher(): EventEmitter & { close: () => Promise<void> } {

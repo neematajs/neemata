@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import type { NeemRolldownOptions } from '../../src/shared/types.ts'
 import { resolveEntry } from '../../src/internal/build/resolver.ts'
 import { createTempDir } from '../support/temp.ts'
 
@@ -92,6 +93,28 @@ describe('resolveEntry', () => {
     )
   })
 
+  it('leaves the plugins and externals of the build out of it', async () => {
+    const root = await createProject({
+      [`${pkg}/package.json`]: { exports: './index.js' },
+      [`${pkg}/index.js`]: null,
+    })
+    const options: NeemRolldownOptions = {
+      external: ['@demo/worker'],
+      plugins: {
+        name: 'test:externalize',
+        resolveId: (id) => ({ id, external: true }),
+      },
+    }
+
+    expect(
+      await resolveEntry(
+        '@demo/worker',
+        resolve(root, 'neem.runtime.ts'),
+        options,
+      ),
+    ).toBe(resolve(root, pkg, 'index.js'))
+  })
+
   it('falls back to the extensions Rolldown leaves out, unless the build sets its own', async () => {
     const root = await createProject({
       'tsconfig.json': {
@@ -115,13 +138,23 @@ describe('resolveEntry', () => {
     )
   })
 
-  it('refuses an entry the build ignores', async () => {
-    const root = await createProject({ 'neem.runtime.ts': null })
+  it('says why an entry names no file', async () => {
+    const root = await createProject({
+      [`${pkg}/package.json`]: { exports: './index.js' },
+      [`${pkg}/index.js`]: null,
+    })
+    const importer = resolve(root, 'neem.runtime.ts')
 
+    await expect(resolveEntry('@demo/worker/sub', importer)).rejects.toThrow(
+      'is not defined by "exports"',
+    )
     await expect(
-      resolveEntry('@demo/worker', resolve(root, 'neem.runtime.ts'), {
+      resolveEntry('@demo/worker', importer, { tsconfig: './missing.json' }),
+    ).rejects.toThrow('Tsconfig not found')
+    await expect(
+      resolveEntry('@demo/worker', importer, {
         resolve: { alias: { '@demo/worker': false } },
       }),
-    ).rejects.toThrow('Failed to resolve entry [@demo/worker]')
+    ).rejects.toThrow('The build ignores it')
   })
 })

@@ -35,7 +35,7 @@ import type {
   RuntimeBuildNode,
 } from './graph.ts'
 import type { WorkerUpdate } from './updates.ts'
-import { normalizeError } from '../utils.ts'
+import { normalizeError, toFilePath } from '../utils.ts'
 import {
   createUnmappedDependenciesPlugin,
   NEEM_PACKAGE_DIR,
@@ -46,12 +46,10 @@ import {
   isSourceInfraGroup,
   tryMaterializePrebuiltInfra,
 } from './infra.ts'
-import { resolveEntry } from './resolver.ts'
 
 type BuildState = {
   watch: boolean
-  /** By target key: the entry's source file, and the file it was written to. */
-  entries: Map<string, string>
+  /** The file each entry was written to, by target key. */
   files: Map<string, string>
 }
 
@@ -121,24 +119,10 @@ async function compileBuildGroup({
   return prebuilt ?? compileTargets(targets)
 }
 
-async function createBuildState(
-  targets: readonly BuildTarget[],
-  watch: boolean,
-): Promise<BuildState> {
-  const entries = await Promise.all(
-    targets.map(async ({ key, artifact }) => {
-      const { entry, importer, rolldown } = artifact
-      const file = await resolveEntry(entry, importer, rolldown)
-      return [key, file] as const
-    }),
-  )
-  return { watch, entries: new Map(entries), files: new Map() }
-}
-
 export async function compileTargets(
   targets: readonly BuildTarget[],
 ): Promise<readonly CompiledTarget[]> {
-  const state = await createBuildState(targets, false)
+  const state: BuildState = { watch: false, files: new Map() }
   await rolldown.build(createRolldownOptions(targets, state))
   return resolveTargets(targets, state)
 }
@@ -251,12 +235,12 @@ async function watchBuildGroup(
  * Watches one build. The first build resolves `ready`; each later bundle is a
  * rebuild.
  */
-export async function watchTargets(
+export function watchTargets(
   targets: readonly BuildTarget[],
   handlers: WatchHandlers = {},
   watchConfig?: NeemBuildWatchConfig,
-): Promise<BuildGroupWatcher> {
-  const state = await createBuildState(targets, true)
+): BuildGroupWatcher {
+  const state: BuildState = { watch: true, files: new Map() }
   const watcher = rolldown.watch({
     ...createRolldownOptions(targets, state),
     watch: createWatchOptions(watchConfig),
@@ -276,7 +260,7 @@ export async function watchTargets(
     onWatchBuildFinished()
   }
 
-  watcher.on('event', async (event) => {
+  const onEvent = async (event: rolldown.RolldownWatcherEvent) => {
     const code = event?.code
     if (code === 'START') return
     if (code === 'BUNDLE_START') {
@@ -314,7 +298,14 @@ export async function watchTargets(
       await handlers.onError?.(event.error)
       if ('result' in event) await event.result?.close?.()
     }
-  })
+  }
+  // Rolldown only prints what a listener throws.
+  watcher.on('event', (event) =>
+    settle(onEvent(event), (error) => {
+      ready.reject(error)
+      return handlers.onError?.(error)
+    }),
+  )
 
   return {
     ready: ready.promise,
@@ -404,7 +395,7 @@ async function watchWorkerTarget(
   },
   watchConfig?: NeemBuildWatchConfig,
 ): Promise<BuildGroupWatcher & { patches: PatchController }> {
-  const state = await createBuildState([target], true)
+  const state: BuildState = { watch: true, files: new Map() }
   const ready = createFuture<readonly CompiledTarget[]>()
   void ready.promise.catch(() => {})
   let initial = true
@@ -427,7 +418,7 @@ async function watchWorkerTarget(
     {
       name: 'neem:runtime-restart-boundary',
       transform: {
-        filter: { id: state.entries.get(target.key)! },
+        filter: { id: toFilePath(target.artifact.entry) },
         handler(code) {
           // The worker definition owns replacement; edits to its dependencies
           // bubble to this boundary before Neem starts a new runtime instance.
@@ -721,12 +712,12 @@ function createRolldownOptions(
   return {
     input: infra
       ? Object.fromEntries(
-          targets.map(({ key, kind }) => [
+          targets.map(({ artifact, kind }) => [
             INFRA_NAMES[kind]!,
-            state.entries.get(key)!,
+            toFilePath(artifact.entry),
           ]),
         )
-      : state.entries.get(target.key),
+      : toFilePath(target.artifact.entry),
     platform: 'node',
     ...userOptions,
     experimental: {
@@ -745,7 +736,7 @@ function createRolldownOptions(
         output,
         infra ? { ownPackage: NEEM_PACKAGE_DIR } : undefined,
       ),
-      createEntryFilesPlugin(state),
+      createEntryFilesPlugin(targets, state),
     ],
     output,
   }
@@ -835,19 +826,20 @@ const INFRA_NAMES: Partial<Record<BuildTarget['kind'], string>> = {
 }
 
 /** Records the file each entry was written to. */
-function createEntryFilesPlugin({
-  entries,
-  files,
-}: BuildState): rolldown.RolldownPlugin {
+function createEntryFilesPlugin(
+  targets: readonly BuildTarget[],
+  { files }: BuildState,
+): rolldown.RolldownPlugin {
   return {
     name: 'neem:entry-files',
     // Once written, so under the name any other plugin left it.
     writeBundle(_options, bundle) {
       for (const chunk of Object.values(bundle)) {
         if (chunk.type !== 'chunk' || !chunk.isEntry) continue
-        for (const [key, entry] of entries) {
-          if (chunk.facadeModuleId === entry) files.set(key, chunk.fileName)
-        }
+        const target = targets.find(
+          ({ artifact }) => chunk.facadeModuleId === toFilePath(artifact.entry),
+        )
+        if (target) files.set(target.key, chunk.fileName)
       }
     },
   }
