@@ -37,7 +37,7 @@ import type {
   RuntimeBuildNode,
 } from './graph.ts'
 import type { WorkerUpdate } from './updates.ts'
-import { normalizeError, toFilePath } from '../utils.ts'
+import { normalizeError } from '../utils.ts'
 import {
   createUnmappedDependenciesPlugin,
   NEEM_PACKAGE_DIR,
@@ -290,6 +290,8 @@ export function watchTargets(
 
     if (code === 'ERROR') {
       finishBuild()
+      // An END follows, with no output to resolve.
+      initialWatchBuild = false
       ready.reject(event.error)
       await handlers.onError?.(event.error)
       if ('result' in event) await event.result?.close?.()
@@ -770,16 +772,14 @@ function createExternalOption(
   targets: readonly BuildTarget[],
   userExternal: rolldown.BuildOptions['external'],
 ): rolldown.BuildOptions['external'] {
-  const entryImporters = new Set<string | undefined>([
-    RESTART_BOUNDARY,
-    ...targets.map(({ artifact }) => artifact.importer),
-  ])
   return (id, importer, isResolved) => {
     if (isBuiltin(id)) return true
     if (!userExternal) return false
     // An entry is what gets built, also when it is in a package whose imports
-    // stay external. Only the entry plugin resolves from these importers.
-    if (importer && entryImporters.has(importer)) return false
+    // stay external.
+    if (importer && targets.some((target) => isEntry(target, id, importer))) {
+      return false
+    }
     if (typeof userExternal === 'function') {
       return userExternal(id, importer, isResolved)
     }
@@ -796,8 +796,21 @@ function createExternalOption(
 
 const ENTRY_PREFIX = 'neem:entry:'
 const RESTART_BOUNDARY = '\0neem:worker'
+const WORKER_DEFINITION = 'neem:worker-definition'
 // Tried after Rolldown's own extensions, which leave these out.
 const ENTRY_EXTENSIONS = ['', '.mts', '.mjs', '.node']
+
+function isEntry(
+  { artifact }: BuildTarget,
+  id: string,
+  importer: string,
+): boolean {
+  // The boundary module imports nothing but the entry.
+  if (importer === RESTART_BOUNDARY) return true
+  if (importer !== artifact.importer) return false
+  const specifier = toEntrySpecifier(artifact.entry)
+  return ENTRY_EXTENSIONS.some((extension) => id === specifier + extension)
+}
 
 function toEntrySpecifier(entry: NeemArtifactEntry): string {
   if (typeof entry === 'string') return entry
@@ -826,25 +839,28 @@ function createEntryPlugin(
 ): rolldown.RolldownPlugin {
   const byInput = new Map(targets.map((t) => [ENTRY_PREFIX + t.key, t]))
   const byModule = new Map<string, string>()
-  let worker: string | undefined
+  let definition: rolldown.PartialResolvedId | undefined
   return {
     name: 'neem:entry',
     resolveId: {
       order: 'pre',
-      filter: { id: /^(?:neem:entry:|\0neem:worker$)/ },
+      filter: { id: /^neem:(?:entry:|worker-definition$)/ },
       async handler(id) {
-        if (id === RESTART_BOUNDARY) return id
+        if (id === WORKER_DEFINITION) return definition
         const { key, kind, artifact } = byInput.get(id)!
         const { entry, importer } = artifact
         const file = toEntrySpecifier(entry)
         for (const extension of ENTRY_EXTENSIONS) {
           const found = await this.resolve(file + extension, importer)
           if (!found) continue
-          const boundary = watch && kind === 'runtime-worker'
-          if (boundary) worker = found.id
-          const module = boundary ? RESTART_BOUNDARY : found.id
-          byModule.set(module, key)
-          return { id: module, external: false }
+          const resolved = { ...found, external: false }
+          if (watch && kind === 'runtime-worker') {
+            definition = resolved
+            byModule.set(RESTART_BOUNDARY, key)
+            return { id: RESTART_BOUNDARY }
+          }
+          byModule.set(found.id, key)
+          return resolved
         }
         throw new Error(`Failed to resolve entry [${file}] from [${importer}]`)
       },
@@ -854,7 +870,11 @@ function createEntryPlugin(
     load: {
       filter: { id: /^\0neem:worker$/ },
       handler: () =>
-        `import definition from ${JSON.stringify(worker)}\nexport default definition\nif (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))\n`,
+        [
+          `import definition from '${WORKER_DEFINITION}'`,
+          'export default definition',
+          'if (import.meta.hot) import.meta.hot.accept(m => globalThis.__neem_accept_worker__?.(m.default))',
+        ].join('\n'),
     },
     // Last, for the names other plugins leave.
     generateBundle: {

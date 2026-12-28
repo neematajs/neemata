@@ -109,6 +109,8 @@ describe('Neem compiler', () => {
     const matcher = vi.fn((id: string) => id === 'pg')
     target.artifact.rolldown = { external: matcher }
     await compileTargets([target])
+    // The build itself asks about the resolved entry.
+    matcher.mockClear()
 
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
     expect(isExternal(options.external, 'node:fs')).toBe(true)
@@ -207,15 +209,12 @@ describe('Neem compiler', () => {
     )
   })
 
-  it('reports the file an artifact was written to, minified by default', async () => {
+  it('minifies an artifact by default', async () => {
     const target = await createTarget()
 
-    const [compiled] = await compileTargets([target])
+    await compileTargets([target])
     const options = rolldownMock.build.mock.calls[0]?.[0] as BuildOptions
 
-    expect(await readFile(compiled!.artifact.file, 'utf8')).toContain(
-      'export {',
-    )
     expect(options.treeshake).toBeUndefined()
     expect(options.output).toMatchObject({ minify: DEFAULT_PROD_MINIFY })
   })
@@ -327,7 +326,7 @@ describe('Neem compiler', () => {
 
     const targetWatcher = watchTargets([target])
     const watchOptions = rolldownMock.watch.mock.calls[0]?.[0] as BuildOptions
-    await emitEntries(watchOptions)
+    await buildWatched(watchOptions)
 
     const initialResult = { close: vi.fn(async () => {}) }
     watcher.emit('event', { code: 'BUNDLE_END', result: initialResult })
@@ -744,6 +743,7 @@ describe('Neem compiler', () => {
 
   it('watches infra targets with one watcher and reports one rebuild for all infra metadata', async () => {
     const root = await createTempDir('neem-compiler-')
+    await writeRuntimeFiles(root)
     const graph = createCompilerGraph(root, undefined, false)
     const watchers: Array<EventEmitter & { close: () => Promise<void> }> = []
     rolldownMock.watch.mockImplementation(() => {
@@ -761,7 +761,7 @@ describe('Neem compiler', () => {
     const infraWatcher = watchers[infraWatcherIndex]
     if (!infraWatcher) throw new Error('Expected infra watcher')
     for (const [index, watcher] of watchers.entries()) {
-      await emitEntries(
+      await buildWatched(
         rolldownMock.watch.mock.calls[index]?.[0] as BuildOptions,
       )
       watcher.emit('event', { code: 'BUNDLE_END', result: { close: vi.fn() } })
@@ -898,27 +898,10 @@ function createWatcher(): EventEmitter & { close: () => Promise<void> } {
   return watcher
 }
 
-// Runs the entry plugin's hooks as a Rolldown build of these options does.
-async function emitEntries(options: BuildOptions): Promise<void> {
-  const plugin = normalizePluginOptions(options.plugins).find(
-    (plugin) => isRecord(plugin) && plugin.name === 'neem:entry',
-  ) as {
-    resolveId: { handler: (id: string) => Promise<{ id: string }> }
-    generateBundle: { handler: (output: unknown, bundle: OutputBundle) => void }
-  }
-  const context = { resolve: async (id: string) => ({ id }) }
-  const bundle: Record<string, unknown> = {}
-  for (const [name, id] of Object.entries(options.input ?? {})) {
-    const resolved = await plugin.resolveId.handler.call(context, id)
-    const fileName = `${name}.js`
-    bundle[fileName] = {
-      type: 'chunk',
-      fileName,
-      isEntry: true,
-      facadeModuleId: resolved.id,
-    }
-  }
-  plugin.generateBundle.handler({}, bundle as OutputBundle)
+// Builds what a replaced watcher was given, as its first bundle.
+async function buildWatched(options: BuildOptions): Promise<void> {
+  const { build } = await vi.importActual<typeof import('rolldown')>('rolldown')
+  await build({ ...options, watch: undefined })
 }
 
 // How Rolldown applies an `external` option to an unresolved id.

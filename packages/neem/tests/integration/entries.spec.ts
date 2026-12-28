@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -11,7 +11,7 @@ import type {
 import {
   compileGraph,
   compileTargets,
-  watchTargets,
+  watchGraph,
 } from '../../src/internal/build/compiler.ts'
 import { createBuildGraph } from '../../src/internal/build/graph.ts'
 import { defineRuntime } from '../../src/public/config.ts'
@@ -35,13 +35,13 @@ async function createProject(files: Files): Promise<string> {
   return root
 }
 
-function createTarget(
+function createGraph(
   root: string,
   entry: NeemEntryInput,
   rolldown?: NeemRolldownOptions,
   importer = 'neem.runtime.ts',
 ) {
-  const graph = createBuildGraph({
+  return createBuildGraph({
     configFile: resolve(root, 'neem.config.ts'),
     outDir: resolve(root, 'dist'),
     config: {
@@ -59,7 +59,6 @@ function createTarget(
       },
     },
   })
-  return graph.runtimes[0]!.worker!
 }
 
 async function builtFile(file: string | undefined): Promise<string> {
@@ -67,9 +66,30 @@ async function builtFile(file: string | undefined): Promise<string> {
   return module.default
 }
 
-async function build(...args: Parameters<typeof createTarget>) {
-  const [compiled] = await compileTargets([createTarget(...args)])
+async function build(...args: Parameters<typeof createGraph>) {
+  const worker = createGraph(...args).runtimes[0]!.worker!
+  const [compiled] = await compileTargets([worker])
   return builtFile(compiled?.artifact.file)
+}
+
+// All code of the worker that `neem dev` starts from. It runs only with the
+// patch client, so it is read instead of imported.
+async function devCode(...args: Parameters<typeof createGraph>) {
+  const graph = createGraph(...args)
+  const { outDir } = graph.runtimes[0]!.worker!
+  // Not what an earlier build in the test left there.
+  await rm(outDir, { recursive: true, force: true })
+  const watcher = await watchGraph({
+    ...graph,
+    runtimes: [],
+    buildGroups: graph.buildGroups.filter(
+      ({ targets }) => targets[0]?.kind === 'runtime-worker',
+    ),
+  })
+  await watcher.close()
+  const files = (await readdir(outDir)).filter((file) => file.endsWith('.js'))
+  const code = files.map((file) => readFile(resolve(outDir, file), 'utf8'))
+  return (await Promise.all(code)).join('\n')
 }
 
 const pkg = 'node_modules/@demo/worker'
@@ -160,16 +180,49 @@ describe('build entries', () => {
       [`${pkg}/package.json`]: { type: 'module', exports: './index.js' },
       [`${pkg}/index.js`]: null,
     })
-    const rolldown = { external: [/@demo\/worker/] }
-
-    expect(await build(root, '@demo/worker', rolldown)).toBe(`${pkg}/index.js`)
-    const watcher = watchTargets([createTarget(root, '@demo/worker', rolldown)])
-    try {
-      const [compiled] = await watcher.ready
-      expect(await builtFile(compiled?.artifact.file)).toBe(`${pkg}/index.js`)
-    } finally {
-      await watcher.close()
+    // By specifier, and by resolved path.
+    for (const external of [/^@demo\/worker/, /node_modules/]) {
+      const args = [root, '@demo/worker', { external }] as const
+      expect(await build(...args)).toBe(`${pkg}/index.js`)
+      expect(await devCode(...args)).toContain(`"${pkg}/index.js"`)
     }
+  })
+
+  it('keeps the externals of a declaring file that the entry imports', async () => {
+    const root = await createProject({
+      [`${pkg}/package.json`]: { type: 'module', exports: './index.js' },
+      [`${pkg}/index.js`]: null,
+    })
+    await writeFile(
+      resolve(root, 'worker.ts'),
+      "export { shared as default } from './neem.runtime.ts'\n",
+    )
+    await writeFile(
+      resolve(root, 'neem.runtime.ts'),
+      "export { default as shared } from '@demo/worker'\n",
+    )
+    const { worker } = createGraph(root, './worker.ts', {
+      external: ['@demo/worker'],
+    }).runtimes[0]!
+
+    const [compiled] = await compileTargets([worker!])
+    expect(await readFile(compiled!.artifact.file, 'utf8')).toContain(
+      'from "@demo/worker"',
+    )
+  })
+
+  it('builds and develops an entry that a plugin provides', async () => {
+    const root = await createProject({})
+    const plugin = {
+      name: 'test:virtual',
+      resolveId: (id: string) => (id === 'virtual:worker' ? 'provided' : null),
+      load: (id: string) =>
+        id === 'provided' ? "export default 'virtual'" : null,
+    }
+
+    const args = [root, 'virtual:worker', { plugins: plugin }] as const
+    expect(await build(...args)).toBe('virtual')
+    expect(await devCode(...args)).toContain('= "virtual"')
   })
 
   it('resolves a package planner with the host build options', async () => {
