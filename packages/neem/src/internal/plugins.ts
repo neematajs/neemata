@@ -44,12 +44,17 @@ export const acquirePlugins = (
         ),
       ),
     )
+    const { hookTimeout } = lifecycleOf(snapshot)
     for (const plugin of snapshot.manifest.plugins ?? []) {
       if (!plugin.entry) continue
-      const factory = yield* attempt(() =>
-        importDefault<PluginFactory>(
-          resolve(snapshot.outDir, plugin.entry!.file),
+      const factory = yield* withHookTimeout(
+        `${plugin.name}:import`,
+        attempt(() =>
+          importDefault<PluginFactory>(
+            resolve(snapshot.outDir, plugin.entry!.file),
+          ),
         ),
+        hookTimeout,
       )
       if (typeof factory !== 'function')
         return yield* Effect.fail(
@@ -63,9 +68,11 @@ export const acquirePlugins = (
       const scope = yield* boundedScope(
         lifetime,
         `Plugin [${plugin.name}]`,
-        lifecycleOf(snapshot).hookTimeout,
+        hookTimeout,
       )
-      const pluginHooks = yield* Effect.acquireRelease(
+      // Keep the acquisition in the owned scope. A late promise still installs
+      // its finalizer on the closed scope and immediately disposes its result.
+      const acquire = Effect.acquireRelease(
         invoke(() =>
           factory({
             name: plugin.name,
@@ -81,11 +88,16 @@ export const acquirePlugins = (
             withHookTimeout(
               `${plugin.name}:dispose`,
               invoke(() => callbacks.dispose?.({ mode: snapshot.mode })),
-              lifecycleOf(snapshot).hookTimeout,
+              hookTimeout,
             ),
             lifetime.deadline(),
           ),
       ).pipe(Scope.provide(scope))
+      const pluginHooks = yield* withHookTimeout(
+        `${plugin.name}:factory`,
+        acquire,
+        hookTimeout,
+      )
       yield* Effect.acquireRelease(
         Effect.sync(() => hooks.addHooks(pluginHooks)),
         (remove) => Effect.sync(remove),

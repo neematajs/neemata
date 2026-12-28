@@ -73,6 +73,25 @@ it('delivers buffered RPC and transferred ports after a delayed ready handshake'
   }
 })
 
+it('reports a nonzero exit during graceful shutdown without a fatal frame', async () => {
+  const { client, lifetime } = await worker({ mode: 'bad-stop' })
+  await Effect.runPromise(client.ping())
+  const errors = await Effect.runPromise(lifetime.close(Deadline.after(2000)))
+  expect(errors.map((error) => error.message)).toEqual([
+    'Test worker exited with code [7] during shutdown',
+  ])
+})
+
+it('does not report the exit of a worker the host terminated itself', async () => {
+  const { client, lifetime, terminate } = await worker()
+  await Effect.runPromise(client.ping())
+  // Closed before the thread is gone, as a blocked worker's replacement does.
+  terminate()
+  expect(
+    await Effect.runPromise(lifetime.close(Deadline.after(2_000))),
+  ).toEqual([])
+})
+
 it('delivers a stop queued before readiness instead of interrupting its receive loop first', async () => {
   const { lifetime, registry, failures, exited } = await worker({ delay: 250 })
   expect(

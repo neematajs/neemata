@@ -515,7 +515,7 @@ export type NeemLifecycleConfig = {
   /** How long a worker may take to become ready (default `30000`). */
   startTimeout?: number
   /**
-   * How long one host hook dispatch (every callback of one hook) may take
+   * How long each plugin import, factory call or host hook dispatch may take
    * (default `5000`). A start or ready hook that runs out fails its start;
    * a stop or fail hook that runs out is reported and the lifecycle goes on.
    */
