@@ -74,8 +74,9 @@ export class RecoveryBudget {
   }
 
   /**
-   * Counts a failure after readiness. One that keeps failing soon after it
-   * becomes ready spends one budget, or its crash loop would never end.
+   * Restores the attempts on a failure after a stable time. Whoever keeps
+   * failing soon after it becomes ready goes on spending the same ones, or its
+   * crash loop would never end.
    */
   markFailed(): void {
     if (this.now() - this.readyAt >= this.policy.stableAfterMs) this.spent = 0

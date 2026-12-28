@@ -543,6 +543,7 @@ export class RuntimeSupervisor {
           { err: lastError },
           `Replacing Neem worker ${slot.plan.name} after failure (${label})`,
         )
+        yield* slot.thread.failureHandled()
         yield* this.release(
           slot.lifetime,
           `Worker [${slot.plan.name}] did not stop cleanly before its replacement`,
@@ -648,8 +649,8 @@ export class RuntimeSupervisor {
     )
   }
 
-  // Workers of one planner group are interchangeable, so a group serves as
-  // long as one of them does.
+  // Readiness takes workers of one planner group as interchangeable: the group
+  // serves as long as one of them does.
   private groupsServe(): boolean {
     const slots = this.current?.slots ?? []
     const serving = new Set(

@@ -159,12 +159,16 @@ describe('Neem recovery health and proxy behavior', () => {
     const origin = `http://127.0.0.1:${port}`
     const crashed = await (await fetch(`${origin}/crash`)).text()
     const statuses = new Set<number>()
+    // Each worker answers with its name, so this ends once the proxy routes to
+    // the replacement.
     await waitFor(
       async () => {
-        for (const path of ['/', '/ready']) {
-          statuses.add((await fetch(`${origin}${path}`)).status)
-        }
-        return (await starts()).length === 3
+        const ready = await fetch(`${origin}/ready`)
+        const response = await fetch(origin)
+        statuses.add(ready.status).add(response.status)
+        return (
+          (await response.text()) === crashed && (await starts()).length === 3
+        )
       },
       30_000,
       () => formatSpawnedOutput(neem),
