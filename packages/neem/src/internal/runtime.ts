@@ -582,6 +582,7 @@ export class RuntimeSupervisor {
         )
         return
       }
+      yield* slot.thread.failureHandled()
       yield* this.failHook(lastError)
       this.giveUp(
         lastError,
