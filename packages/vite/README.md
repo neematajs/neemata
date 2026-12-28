@@ -26,6 +26,10 @@ export default createViteRuntime({
   Regular builds keep Vite's default of no maps unless Neem's
   `build.sourcemap` is set.
 
+With Vite 8.4.2 through 8.4.6, setting `sourcemap` only on a Rolldown
+output can leave TypeScript sources out of the map. For a single output,
+set `build.sourcemap` in the app's Vite config instead.
+
 The dev/prod split is done at bundle time: the plugin resolves the
 `neem-vite:impl` virtual module to `neem/dev.ts` when the worker is built by
 Rolldown's DevEngine (`neem dev`, detected through its `devMode` input option)

@@ -15,7 +15,8 @@ import { neemViteArtifactPlugin } from '../../src/plugin.ts'
 
 // Real Vite builds through the artifact plugin's hooks, without the Neem CLI:
 // `preview.spec.ts` covers how the CLI reaches the plugin, this covers where
-// app config shapes and Neem's setting meet.
+// app config shapes and Neem's setting meet. Vite 8.4.2–8.4.6 emitted maps
+// with no TypeScript sources for output-only settings, hence the 8.4.1 dev pin.
 type ArtifactHooks = {
   configureNeemBuild(context: NeemBuildContext): void
   writeBundle(
@@ -48,10 +49,28 @@ const cases: readonly {
     preview: 'none',
   },
   {
+    name: 'client rolldown output',
+    config: {
+      environments: {
+        client: {
+          build: { rolldownOptions: { output: { sourcemap: 'hidden' } } },
+        },
+      },
+    },
+    build: 'hidden',
+    preview: 'hidden',
+  },
+  {
     name: 'rolldown output',
     config: { build: { rolldownOptions: { output: { sourcemap: 'hidden' } } } },
     build: 'hidden',
     preview: 'hidden',
+  },
+  {
+    name: 'legacy rollup output array with maps',
+    config: { build: { rollupOptions: { output: [{ sourcemap: true }] } } },
+    build: 'linked',
+    preview: 'linked',
   },
   {
     name: 'legacy rollup output array',
@@ -86,6 +105,26 @@ it("follows Neem's explicit setting where the app sets none", async () => {
   const root = await createApp('neem setting', {})
   expect(await buildMaps(root, 'preview', false)).toBe('none')
   expect(await buildMaps(root, 'build', 'hidden')).toBe('hidden')
+}, 60_000)
+
+it('maps the original TypeScript only for the output requesting it', async () => {
+  const root = await createApp('mixed outputs', {
+    build: {
+      rolldownOptions: {
+        output: [
+          { entryFileNames: 'assets/mapped.js', sourcemap: true },
+          { entryFileNames: 'assets/plain.js' },
+        ],
+      },
+    },
+  })
+  const { assets, maps } = await build(root, 'build', undefined)
+  expect(await readdir(assets)).toContain('plain.js')
+  expect(maps).toEqual(['mapped.js.map'])
+  const map = JSON.parse(
+    await readFile(resolve(assets, 'mapped.js.map'), 'utf8'),
+  )
+  expect(map.sources).toContainEqual(expect.stringMatching(/src\/main\.ts$/))
 }, 60_000)
 
 async function createApp(name: string, config: object): Promise<string> {
