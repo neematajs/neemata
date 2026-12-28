@@ -3,6 +3,7 @@ import {
   link,
   mkdir,
   readFile,
+  realpath,
   rm,
   symlink,
   unlink,
@@ -906,7 +907,8 @@ describe('Neem compiler', () => {
 })
 
 async function createTarget(): Promise<BuildTarget> {
-  const root = await createTempDir('neem-compiler-')
+  // An entry is a real path once resolved; macOS links its temp directory.
+  const root = await realpath(await createTempDir('neem-compiler-'))
   await writeFile(resolve(root, 'worker.ts'), 'export default {}\n')
   return {
     key: 'runtime:api:worker',

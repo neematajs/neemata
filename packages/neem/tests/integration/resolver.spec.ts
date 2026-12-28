@@ -1,4 +1,4 @@
-import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -34,12 +34,34 @@ describe('resolveEntry', () => {
   })
 
   it('takes a file URL and refuses any other', async () => {
-    const file = resolve('/app/my worker.ts')
+    const root = await createProject({ 'my worker.ts': null })
+    const file = resolve(root, 'my worker.ts')
 
-    expect(await resolveEntry(pathToFileURL(file), undefined)).toBe(file)
+    expect(
+      await resolveEntry(pathToFileURL(file), resolve(root, 'neem.runtime.ts')),
+    ).toBe(file)
     await expect(
-      resolveEntry(new URL('https://example.com/worker.ts'), undefined),
+      resolveEntry(
+        new URL('https://example.com/worker.ts'),
+        resolve(root, 'neem.runtime.ts'),
+      ),
     ).rejects.toThrow('only file: URLs are supported')
+  })
+
+  it('names a symlinked entry by its real path, as Rolldown does', async () => {
+    const root = await createProject({ 'real/worker.ts': null })
+    await symlink(
+      resolve(root, 'real'),
+      resolve(root, 'linked'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const linked = resolve(root, 'linked/worker.ts')
+
+    for (const entry of [linked, pathToFileURL(linked)]) {
+      expect(await resolveEntry(entry, resolve(root, 'neem.runtime.ts'))).toBe(
+        resolve(root, 'real/worker.ts'),
+      )
+    }
   })
 
   it('resolves as an import of the file that declares the entry', async () => {

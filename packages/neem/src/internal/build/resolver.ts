@@ -23,6 +23,8 @@ export async function resolveGraphEntries(
   await Promise.all(
     graph.targets.map(async ({ artifact }) => {
       const { entry, importer, rolldown } = artifact
+      // Neem's own entries are files already.
+      if (!importer) return
       artifact.entry = await resolveEntry(entry, importer, rolldown)
     }),
   )
@@ -37,29 +39,30 @@ export async function resolveGraphEntries(
  */
 export async function resolveEntry(
   entry: NeemArtifactEntry,
-  importer: string | undefined,
+  importer: string,
   options: Pick<NeemRolldownOptions, 'resolve' | 'tsconfig'> = {},
 ): Promise<string> {
-  if (entry instanceof URL) {
-    if (entry.protocol === 'file:') return toFilePath(entry)
+  if (entry instanceof URL && entry.protocol !== 'file:') {
     throw new Error(
       `Unsupported Neem artifact URL [${entry.href}]: only file: URLs are supported`,
     )
   }
 
+  // A URL too, as Rolldown knows a module by its real path.
+  const specifier = entry instanceof URL ? toFilePath(entry) : entry
   const { resolve, tsconfig } = options
   try {
-    return await resolveImport(entry, importer, { resolve, tsconfig })
+    return await resolveImport(specifier, importer, { resolve, tsconfig })
   } catch (error) {
     if (!resolve?.extensions) {
-      const file = await resolveImport(entry, importer, {
+      const file = await resolveImport(specifier, importer, {
         resolve: { ...resolve, extensions: FALLBACK_EXTENSIONS },
         tsconfig,
       }).catch(() => undefined)
       if (file) return file
     }
     throw new Error(
-      `Failed to resolve entry [${entry}] from [${importer}]: ${normalizeError(error).message}`,
+      `Failed to resolve entry [${specifier}] from [${importer}]: ${normalizeError(error).message}`,
       { cause: error },
     )
   }
@@ -69,7 +72,7 @@ export async function resolveEntry(
 // is empty.
 async function resolveImport(
   specifier: string,
-  importer: string | undefined,
+  importer: string,
   options: rolldown.InputOptions,
 ): Promise<string> {
   const input = '\0neem:resolve'
