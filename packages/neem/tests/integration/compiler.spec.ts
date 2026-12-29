@@ -169,7 +169,7 @@ describe('Neem compiler', () => {
   it('fails only once no other bundle still writes', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = await createCompilerGraph(root)
+    const graph = createCompilerGraph(root)
     const writing = createFuture<void>()
     let written = 0
     const build = rolldownMock.build.getMockImplementation()!
@@ -213,7 +213,7 @@ describe('Neem compiler', () => {
       entry: 'demo',
       build: { rolldown: { resolve: { conditionNames: [name] } } },
     })
-    const graph = await resolveGraphEntries(
+    const graph = resolveGraphEntries(
       createBuildGraph({
         configFile: resolve(root, 'neem.config.ts'),
         outDir: resolve(root, 'dist'),
@@ -268,7 +268,7 @@ describe('Neem compiler', () => {
   it('compiles infra targets with one multi-entry rolldown build', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = await createCompilerGraph(root)
+    const graph = createCompilerGraph(root)
     const compiled = await compileGraph(graph)
 
     expect(rolldownMock.build).toHaveBeenCalledTimes(4)
@@ -601,7 +601,7 @@ describe('Neem compiler', () => {
   it('uses root watch config for build delay and debounce', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = await createCompilerGraph(
+    const graph = createCompilerGraph(
       root,
       {
         watch: { buildDelay: 125, debounceDelay: 25 },
@@ -643,7 +643,7 @@ describe('Neem compiler', () => {
     rolldownMock.watch.mockImplementation(() => createWatcher())
 
     await watchGraph(
-      await createCompilerGraph(root, { watch: { pollInterval: 25 } }, false),
+      createCompilerGraph(root, { watch: { pollInterval: 25 } }, false),
     )
     for (const [options] of rolldownMock.watch.mock.calls) {
       const watcher = fileWatcherOptions(options as BuildOptions)
@@ -653,7 +653,7 @@ describe('Neem compiler', () => {
 
     rolldownMock.watch.mockClear()
     await watchGraph(
-      await createCompilerGraph(
+      createCompilerGraph(
         root,
         { watch: { usePolling: true, pollInterval: 25 } },
         false,
@@ -697,7 +697,7 @@ describe('Neem compiler', () => {
         "import { dep } from 'dep'\nimport { value } from './value.ts'\nexport default `${dep}:${value}`\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = await createCompilerGraph(root)
+      const graph = createCompilerGraph(root)
       const workerGraph = {
         ...graph,
         runtimes: [],
@@ -758,7 +758,7 @@ describe('Neem compiler', () => {
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = await createCompilerGraph(root, {
+      const graph = createCompilerGraph(root, {
         watch: { usePolling: true, pollInterval: 25 },
       })
       const workerGraph = {
@@ -803,7 +803,7 @@ describe('Neem compiler', () => {
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = await createCompilerGraph(root)
+      const graph = createCompilerGraph(root)
       // DevEngine is real here; only the worker group is watched.
       const workerGraph = {
         ...graph,
@@ -856,7 +856,7 @@ describe('Neem compiler', () => {
         "export { value as default } from './value.ts'\n",
       )
       await writeFile(valueFile, "export const value = 'v1'\n")
-      const graph = await createCompilerGraph(root)
+      const graph = createCompilerGraph(root)
       const workerGraph = {
         ...graph,
         runtimes: [],
@@ -929,7 +929,7 @@ describe('Neem compiler', () => {
     async () => {
       const root = await createTempDir('neem-compiler-')
       await writeRuntimeFiles(root)
-      const graph = await createCompilerGraph(root)
+      const graph = createCompilerGraph(root)
       const worker = graph.targets.find(
         (target) => target.kind === 'runtime-worker',
       )!
@@ -1004,7 +1004,7 @@ describe('Neem compiler', () => {
   it('watches infra targets with one watcher and reports one rebuild for all infra metadata', async () => {
     const root = await createTempDir('neem-compiler-')
     await writeRuntimeFiles(root)
-    const graph = await createCompilerGraph(root, undefined, false)
+    const graph = createCompilerGraph(root, undefined, false)
     const watchers: Array<EventEmitter & { close: () => Promise<void> }> = []
     rolldownMock.watch.mockImplementation(() => {
       const watcher = createWatcher()
@@ -1089,7 +1089,7 @@ async function writeRuntimeFiles(root: string): Promise<void> {
   }
 }
 
-async function createCompilerGraph(
+function createCompilerGraph(
   root: string,
   build?: NeemBuildConfig,
   worker = true,

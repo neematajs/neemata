@@ -1,5 +1,5 @@
 import { cp, rm, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -7,6 +7,7 @@ import type { SpawnedNeem } from './support/e2e.ts'
 import { createTempDir } from '../support/temp.ts'
 import {
   createNeemFixture,
+  dropEntryExtensions,
   readRuntimeEvents,
   runNeem,
   spawnNode,
@@ -43,6 +44,28 @@ describe('Neem production portability', () => {
     },
     60_000,
   )
+
+  it('builds and starts a runtime whose entries leave out their extensions', async () => {
+    const { copiedOutDir, fixture } = await buildCopiedFixture({
+      config: 'runtime-restart',
+      prepare: dropEntryExtensions,
+    })
+    const node = spawnNode([resolve(copiedOutDir, 'start.js')], {
+      env: { NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile },
+    })
+    await waitFor(
+      async () => {
+        const events = await readRuntimeEvents(fixture.eventsFile)
+        return (
+          events.filter((event) => event.event === 'worker-instance-start')
+            .length === 2
+        )
+      },
+      30_000,
+      () => formatSpawnedOutput(node),
+    )
+    await node.stop()
+  }, 60_000)
 
   it('starts a copied production build after original source fixtures are removed', async () => {
     const { copiedOutDir, fixture } = await buildCopiedFixture({
@@ -158,11 +181,15 @@ describe('Neem production portability', () => {
   }, 60_000)
 })
 
-async function buildCopiedFixture(options: { config: string }): Promise<{
+async function buildCopiedFixture(options: {
+  config: string
+  prepare?: (caseDir: string) => Promise<void>
+}): Promise<{
   copiedOutDir: string
   fixture: Awaited<ReturnType<typeof createNeemFixture>>
 }> {
   const fixture = await createNeemFixture({ config: options.config })
+  await options.prepare?.(dirname(fixture.configFile))
   const portableRoot = await createTempDir(
     'portable-',
     resolve(import.meta.dirname, '.tmp'),

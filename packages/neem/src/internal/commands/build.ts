@@ -65,7 +65,7 @@ export async function buildNeem(
     configFile,
     config,
   )
-  const graph = await resolveGraphEntries(
+  const graph = resolveGraphEntries(
     createBuildGraph({
       configFile,
       outDir,

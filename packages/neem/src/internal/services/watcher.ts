@@ -128,7 +128,7 @@ export class WatcherService {
       this.options.configFile,
       config,
     )
-    const graph = await resolveGraphEntries(
+    const graph = resolveGraphEntries(
       createBuildGraph({
         configFile: this.options.configFile,
         outDir: this.options.outDir,
