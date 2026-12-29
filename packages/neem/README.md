@@ -287,7 +287,7 @@ Effect Schema validates manifests, runtime upstreams, and RPC envelopes. Normal
 RPC failures use Effect's error codec; opaque application values retain structured
 clone support (including Maps, BigInts, and typed arrays). Diagnostics therefore
 use Effect's schema errors instead of Zod's. The compiler writes manifest
-schema version 6. Output of an earlier version must be rebuilt before starting
+schema version 7. Output of an earlier version must be rebuilt before starting
 it with this version: version 5 bundles worker entries that expect a stop
 budget where the host now sends a deadline, and version 4 is from the previous
 host.
