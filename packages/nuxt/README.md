@@ -17,6 +17,21 @@ export default createNuxtRuntime({
 For path-routed proxies pass `base` (applied as Nuxt's `app.baseURL`) matching
 the route, e.g. `base: '/admin/'`.
 
+## Routing requests to other runtimes
+
+Skip `nitro.devProxy` for services that Neem already routes. Neem can serve
+Nuxt and your API on the same origin and route both HTTP and WebSocket
+requests to the appropriate runtime.
+
+For example, keep Nuxt as the default runtime above and set
+`proxy: { routing: { type: 'path' } }` on a backend runtime named `api`.
+In the browser, call `fetch('/api/users')`. Neem strips the `/api` prefix
+and forwards `/users` to the backend without going through Nuxt. Choose a
+different prefix if Nuxt needs to serve its own `/api` routes.
+
+Use `nitro.devProxy` if you need Nuxt to forward requests during development
+to a service outside Neem.
+
 ## Nuxt versions
 
 Nuxt is an optional peer so installing the preset does not install a second
