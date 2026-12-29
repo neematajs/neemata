@@ -19,11 +19,13 @@ describe('runtime thread topology', () => {
     ).toEqual([
       {
         name: 'api:0',
+        role: '[null,null]',
         artifact: artifact('worker', 'api', '/out/api-worker.js'),
         data: { label: 'one' },
       },
       {
         name: 'api:1',
+        role: '[null,null]',
         artifact: artifact('worker', 'api', '/out/api-worker.js'),
         data: { label: 'two' },
       },
@@ -44,15 +46,36 @@ describe('runtime thread topology', () => {
     ).toEqual([
       {
         name: 'api:read:0',
+        role: '["read",null]',
         artifact: artifact('worker', 'api', '/out/api-worker.js'),
         data: { pool: 'read' },
       },
       {
         name: 'api:write:0',
+        role: '["write",null]',
         artifact: artifact('worker', 'api', '/out/api-worker.js'),
         data: { pool: 'write' },
       },
     ])
+  })
+
+  it('takes a role for each worker, and none for a group without', () => {
+    const resolve = (roles: Record<string, string[]>) =>
+      resolveThreadTopology({
+        snapshot: createSnapshot(),
+        runtimeName: 'api',
+        plan: { workers: { jobs: [1, 2, 3], http: [4, 5] }, roles },
+      }).map(({ role }) => role)
+
+    const [mail, pay, otherPay, http, otherHttp] = resolve({
+      jobs: ['mail', 'pay', 'pay'],
+    })
+    expect(pay).toBe(otherPay)
+    expect(http).toBe(otherHttp)
+    expect(new Set([mail, pay, http]).size).toBe(3)
+    expect(() => resolve({ jobs: ['mail'] })).toThrow(
+      'roles must name one role for each worker of group [jobs]',
+    )
   })
 
   it('allows host-only runtimes when planner returns no workers', () => {
@@ -121,7 +144,7 @@ function createSnapshot(
     mode: 'development',
     outDir: '/out',
     manifest: {
-      schemaVersion: 6,
+      schemaVersion: 7,
       runtime: {
         entry: 'runtime/start.js',
         start: artifact('start', 'start', '/out/runtime/start.js'),

@@ -73,6 +73,11 @@ declared, and the thread of a group `<runtime>:<group>:0`. A group is
 therefore not named `coordinator` or `execution`, and its name has no `:`.
 Every pool a contract names must be declared; there is no default pool.
 
+The runtime is ready while the coordinator, every pool and every group has a
+thread that is. A pool of several threads therefore stays ready while Neem
+replaces one of them, and one whose only thread failed makes `/ready` answer 503
+until it is replaced.
+
 ## Pools that share a thread
 
 A thread is an isolate that loads the whole application, and a pool that is

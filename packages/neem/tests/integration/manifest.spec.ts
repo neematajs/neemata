@@ -104,7 +104,7 @@ describe('Neem manifest', () => {
     )
 
     await expect(readManifest(manifestFile)).rejects.toThrow(
-      /schema version \[1\], expected \[6\]; rebuild it with `neem build`/,
+      /schema version \[1\], expected \[7\]; rebuild it with `neem build`/,
     )
   })
 

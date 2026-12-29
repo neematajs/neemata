@@ -158,6 +158,7 @@ export function defineWorkflowsPlanner(
     }
 
     const placed = grouped(plan)
+    const own = Object.entries(plan.pools).filter(([pool]) => !placed.has(pool))
 
     return {
       workers: {
@@ -166,14 +167,12 @@ export function defineWorkflowsPlanner(
           plan.coordinator ?? {},
           (options) => ({ role: 'coordinator', options, pools }),
         ),
-        execution: Object.entries(plan.pools).flatMap(([pool, config]) =>
-          placed.has(pool)
-            ? []
-            : replicate(`execution pool [${pool}]`, config, (options) => ({
-                role: 'execution',
-                serves: [{ pool, options }],
-                pools,
-              })),
+        execution: own.flatMap(([pool, config]) =>
+          replicate(`execution pool [${pool}]`, config, (options) => ({
+            role: 'execution',
+            serves: [{ pool, options }],
+            pools,
+          })),
         ),
         // After the two above, which keep their names whatever is grouped.
         ...Object.fromEntries(
@@ -190,6 +189,13 @@ export function defineWorkflowsPlanner(
               } satisfies WorkerData,
             ],
           ]),
+        ),
+      },
+      // The pools share the `execution` names, but no thread of one runs the
+      // handlers of another: the runtime is not ready while a pool has none.
+      roles: {
+        execution: own.flatMap(([pool, { threads = 1 }]) =>
+          Array.from({ length: threads }, () => pool),
         ),
       },
     }

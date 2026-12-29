@@ -42,7 +42,9 @@ export class ProxyController {
   private desired = new Map<string, NeemProxyUpstreamSnapshot>()
   private applied = new Map<string, NeemProxyUpstreamSnapshot>()
   private failures = new Map<string, NeemProxyUpstreamFailure>()
-  private mutating = false
+  // Applied upstreams the reconcile in flight withdraws. They may be wanted
+  // again meanwhile, but only the next reconcile routes them again.
+  private removing = new Set<string>()
   private pending = 0
   private publishedHealth: HealthStatus | undefined
 
@@ -172,7 +174,7 @@ export class ProxyController {
             const additions = [...this.desired.values()].filter(
               (u) => !this.applied.has(upstreamKey(u)),
             )
-            this.mutating = removals.length + additions.length > 0
+            this.removing = new Set(removals.map(upstreamKey))
             const errors: Error[] = []
             for (const [operation, upstreams] of [
               ['remove', removals],
@@ -203,7 +205,10 @@ export class ProxyController {
                   errors.push(error)
                 } else {
                   if (operation === 'add') this.applied.set(key, upstream)
-                  else this.applied.delete(key)
+                  else {
+                    this.applied.delete(key)
+                    this.removing.delete(key)
+                  }
                   this.failures.delete(key)
                 }
               }
@@ -213,7 +218,7 @@ export class ProxyController {
             Effect.uninterruptible,
             Effect.ensuring(
               Effect.sync(() => {
-                this.mutating = false
+                this.removing.clear()
               }),
             ),
           ),
@@ -257,14 +262,24 @@ export class ProxyController {
     const upstreams = [...this.desired.values()],
       appliedUpstreams = [...this.applied.values()],
       failedUpstreams = [...this.failures.values()]
+    // What serves one kind of traffic to a runtime. While a worker is replaced,
+    // its siblings' upstreams keep the pool routed.
+    const pool = (upstream: NeemProxyUpstreamSnapshot) =>
+      `${upstream.runtimeName}:${upstream.upstream.type}`
+    const routed = new Set(
+      upstreams
+        .filter((upstream) => {
+          const key = upstreamKey(upstream)
+          return this.applied.has(key) && !this.removing.has(key)
+        })
+        .map(pool),
+    )
     return {
       running: this.running,
       ready:
         this.running &&
-        !this.mutating &&
         failedUpstreams.length === 0 &&
-        upstreams.length === appliedUpstreams.length &&
-        upstreams.every((u) => this.applied.has(upstreamKey(u))),
+        upstreams.every((upstream) => routed.has(pool(upstream))),
       upstreams,
       appliedUpstreams,
       failedUpstreams,

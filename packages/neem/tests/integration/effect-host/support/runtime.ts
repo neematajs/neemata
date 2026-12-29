@@ -12,6 +12,7 @@ import type {
 import type {
   NeemMode,
   NeemRecoveryConfig,
+  NeemRuntimePlan,
 } from '../../../../src/shared/types.ts'
 import type { AppWorkerData } from '../fixtures/app.worker.ts'
 import { createHostHooks } from '../../../../src/internal/hooks.ts'
@@ -36,7 +37,11 @@ const artifact = (id: string, file: string): ManifestArtifact => ({
  * entries from source against the fixtures, with no build in between.
  */
 export function createSupervisor(options: {
-  plan: readonly AppWorkerData[]
+  plan: readonly AppWorkerData[] | Record<string, readonly AppWorkerData[]>
+  roles?: NeemRuntimePlan['roles']
+  // `false` declares no runtime host, like most applications.
+  host?: false
+  livenessTimeout?: number
   stopTimeout?: number
   recoveryAttempts?: number
   recoveryStableAfterMs?: number
@@ -53,7 +58,7 @@ export function createSupervisor(options: {
   mode?: NeemMode
 }) {
   const manifest: Manifest = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     runtime: {
       entry: 'start.js',
       start: artifact('start', '../../../../src/internal/standalone/entry.ts'),
@@ -71,6 +76,7 @@ export function createSupervisor(options: {
         stopTimeout: options.stopTimeout ?? 5_000,
         hookTimeout: options.hookTimeout,
         recovery: options.recovery,
+        livenessTimeout: options.livenessTimeout,
       },
       runtimes: { app: {} },
     },
@@ -78,7 +84,10 @@ export function createSupervisor(options: {
       app: {
         name: 'app',
         worker: artifact('worker', '../fixtures/app.worker.ts'),
-        host: artifact('host', '../fixtures/host.ts'),
+        host:
+          options.host === false
+            ? undefined
+            : artifact('host', '../fixtures/host.ts'),
         planner: artifact('planner', '../fixtures/planner.ts'),
       },
     },
@@ -88,6 +97,7 @@ export function createSupervisor(options: {
     outDir: path('../fixtures'),
     env: {
       NEEM_EFFECT_TEST_PLAN: JSON.stringify(options.plan),
+      NEEM_EFFECT_TEST_ROLES: JSON.stringify(options.roles ?? null),
       NEEM_EFFECT_TEST_HOST_STOP: options.hostStop ?? '',
     },
     manifest,

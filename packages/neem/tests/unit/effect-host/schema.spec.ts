@@ -18,7 +18,7 @@ const artifact = {
   outDir: 'runtime',
 }
 const manifest = () => ({
-  schemaVersion: 6,
+  schemaVersion: 7,
   runtime: {
     entry: 'start.js',
     start: artifact,
@@ -38,7 +38,7 @@ describe('Effect boundary schemas', () => {
       expect(() => parseManifest(value)).toThrow('relative path')
     }
     expect(parseManifest({ ...manifest(), plugins: undefined })).toMatchObject({
-      schemaVersion: 6,
+      schemaVersion: 7,
     })
   })
   it('validates runtime results before routes reach the proxy', () => {

@@ -1,3 +1,6 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Fiber from 'effect/Fiber'
@@ -8,6 +11,7 @@ import { Host } from '../../../src/host.ts'
 import { createHostHooks } from '../../../src/internal/hooks.ts'
 import { Deadline } from '../../../src/internal/lifetime.ts'
 import { ProxyController } from '../../../src/internal/proxy.ts'
+import { createTempDir } from '../../support/temp.ts'
 import { createSupervisor, listenToWorkers } from './support/runtime.ts'
 
 const native = vi.hoisted(() => ({
@@ -211,5 +215,54 @@ it('keeps a stopping host unready when the stop interrupts a patch in flight', a
   } finally {
     workers.close()
     await Effect.runPromise(host.stop(Deadline.after(1000)))
+  }
+})
+
+it('stays ready and announces the new upstreams while one of two workers is replaced', async () => {
+  const workers = listenToWorkers()
+  const marker = join(await createTempDir('neem-replace-ready-'), 'crash')
+  writeFileSync(marker, '')
+  const { snapshot } = createSupervisor({
+    host: false,
+    plan: [
+      {
+        id: 'crashing',
+        crashOnceFile: marker,
+        upstream: 'http://127.0.0.1:4101',
+      },
+      { id: 'sibling', upstream: 'http://127.0.0.1:4102' },
+    ],
+  })
+  snapshot.config.runtimes.app = { proxy: {} }
+  const hooks = createHostHooks()
+  const reloads: { upstreams: readonly unknown[]; routed: number[] }[] = []
+  hooks.hook('runtime:reload', ({ upstreams = [] }) => {
+    reloads.push({ upstreams, routed: [...native.registered] })
+  })
+  const host = new Host({
+    snapshot,
+    hooks,
+    recovery: { attempts: 1, delayMs: 0 },
+  })
+  try {
+    await Effect.runPromise(host.start())
+    expect(native.published.at(-1)).toBe(true)
+    const since = native.published.length
+    workers.crash('crashing')
+
+    await vi.waitUntil(() => reloads.length > 0, 10_000)
+    expect(reloads).toEqual([
+      {
+        upstreams: [
+          { type: 'http', url: 'http://127.0.0.1:4101' },
+          { type: 'http', url: 'http://127.0.0.1:4102' },
+        ],
+        routed: [4102, 4101],
+      },
+    ])
+    expect(native.published.slice(since)).not.toContain(false)
+  } finally {
+    workers.close()
+    await Effect.runPromise(host.stop(Deadline.after(5_000)))
   }
 })

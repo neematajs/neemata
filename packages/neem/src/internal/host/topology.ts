@@ -42,7 +42,11 @@ export function resolveThreadTopology(options: {
     'worker',
   )
   const workers = options.plan?.workers ?? []
-  const plans = normalizePlannedWorkers(options.runtimeName, workers)
+  const plans = normalizePlannedWorkers(
+    options.runtimeName,
+    workers,
+    options.plan?.roles,
+  )
 
   if (plans.length === 0) return []
   if (!workerArtifact) {
@@ -53,6 +57,7 @@ export function resolveThreadTopology(options: {
 
   return plans.map((plan) => ({
     name: plan.name,
+    role: plan.role,
     artifact: workerArtifact,
     data: plan.data,
   }))
@@ -61,11 +66,14 @@ export function resolveThreadTopology(options: {
 function normalizePlannedWorkers(
   runtimeName: string,
   workers: unknown,
-): readonly { name: string; data: unknown }[] {
+  roles: NeemRuntimePlan['roles'],
+): readonly { name: string; role: string; data: unknown }[] {
   if (Array.isArray(workers)) {
+    const roleOf = createRoles(runtimeName, workers, roles)
     return workers.map((data, index) => {
       const name = `${runtimeName}:${index}`
-      return { name, data: cloneWorkerData(runtimeName, name, data) }
+      const role = roleOf(index)
+      return { name, role, data: cloneWorkerData(runtimeName, name, data) }
     })
   }
 
@@ -75,12 +83,37 @@ function normalizePlannedWorkers(
     )
   }
 
-  return Object.entries(workers).flatMap(([group, groupWorkers]) =>
-    groupWorkers.map((data, index) => {
+  return Object.entries(workers).flatMap(([group, groupWorkers]) => {
+    const roleOf = createRoles(runtimeName, groupWorkers, roles, group)
+    return groupWorkers.map((data, index) => {
       const name = `${runtimeName}:${group}:${index}`
-      return { name, data: cloneWorkerData(runtimeName, name, data) }
-    }),
-  )
+      const role = roleOf(index)
+      return { name, role, data: cloneWorkerData(runtimeName, name, data) }
+    })
+  })
+}
+
+/** The role of each worker of one group, distinct from those of any other. */
+function createRoles(
+  runtimeName: string,
+  workers: readonly unknown[],
+  planned: NeemRuntimePlan['roles'],
+  group?: string,
+): (index: number) => string {
+  const roles = (
+    group === undefined
+      ? planned
+      : (planned as Record<string, readonly string[]> | undefined)?.[group]
+  ) as readonly string[] | undefined
+  if (
+    roles !== undefined &&
+    (!Array.isArray(roles) || roles.length !== workers.length)
+  ) {
+    throw new Error(
+      `Runtime [${runtimeName}] planner roles must name one role for each worker${group === undefined ? '' : ` of group [${group}]`}`,
+    )
+  }
+  return (index) => JSON.stringify([group, roles?.[index]])
 }
 
 function isGroupedWorkerPlan(

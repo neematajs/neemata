@@ -159,6 +159,7 @@ const handlers = ThreadRpcs.toLayer({
   start: () => Deferred.await(runtime.ready),
   patch: ({ update }) =>
     runtime.patch(Effect.promise(() => applyUpdate(update))),
+  ping: () => Effect.void,
   stop: ({ exitBy }) => stop(exitBy),
 })
 

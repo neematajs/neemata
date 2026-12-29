@@ -105,7 +105,11 @@ It returns `NeemRuntimePlan<Options, Data>` or a promise of it:
 - Required `workers`: `readonly Data[]` or
   `Record<string, readonly Data[]>`. Array names are `<runtime>:<index>`;
   grouped names are `<runtime>:<group>:<index>`. Groups share the same worker
-  entry; use a data discriminator for different roles.
+  entry; use a data discriminator for different roles, and one group per role:
+  workers of one group, or of an array, count as interchangeable, so readiness
+  only needs one of them. When such a group must hold different roles, the plan
+  names one for each worker, in the layout of `workers`:
+  `roles: { jobs: ['mail', 'pay', 'pay'] }`.
 - Optional `options?: Options`: passed to the host factory in the same
   host-runner thread. It is retained there, so it need not be cloneable.
 - Worker items cross threads and must be structured-cloneable. Host-only
@@ -162,7 +166,10 @@ export default defineRuntimeHost<undefined>(({ name, logger, threads }) => ({
 
 Use a host for shared services and coordination. Neem creates a MessageChannel
 per worker, transfers one end as worker `ctx.port`, and later transfers the
-peer to the host runner as `thread.port`. The package owns the message protocol
+peer to the host runner as `thread.port`. The host keeps these ports for its
+whole life, so a crashed worker restarts the runtime as a whole, siblings and
+host included. Without a host, production replaces only that worker, and
+nothing reads what a worker posts to `ctx.port`. The package owns the message protocol
 and its listeners/resources. Neem closes ports during shutdown; manual close
 is not required. Host stop finishes before worker stop begins, so do not rely
 on host-port messaging during worker finalization.
@@ -177,7 +184,9 @@ host factory -> optional host start -> runtime ready. A worker must not wait
 for host configuration before resolving `start()`: the host does not exist yet.
 
 Shutdown calls host stop, then stops all workers concurrently, then shuts down
-the host runner. A host stop error does not skip worker cleanup.
+the host runner. A host stop error does not skip worker cleanup. A runtime
+without a host has shut its runner down right after planning, so a planner must
+not leave anything running.
 
 - Worker readiness has a fixed 30,000 ms timeout.
 - Worker stop is bounded by the shutdown's shared deadline,
@@ -251,7 +260,9 @@ Every event has `{ mode, error? }`. Runtime events add `name` and optional
 These are `NeemHostHookEvent`, `NeemHostRuntimeHookEvent`, and
 `NeemHostWorkerHookEvent`. `NeemHostHooks` is the typed Hookable container.
 `runtime:reload` also fires when a development patch changed the runtime's
-upstreams without restarting it.
+upstreams without restarting it, and in production once a failed worker was
+replaced on its own. Such a replacement otherwise fires only the `worker:*`
+hooks; `runtime:fail` follows when the worker's attempts run out.
 Hooks are awaited serially in registration order; exceptions can fail the
 lifecycle operation. Use `initialize`/`dispose` for plugin-owned resources;
 failed initialize triggers dispose cleanup and hook removal.

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs'
+import { rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import * as Effect from 'effect/Effect'
@@ -492,5 +492,239 @@ describe('RuntimeSupervisor', () => {
     ])
     expect(workers.events).toContain('drained:stop')
     expect(registry.size).toBe(0)
+  })
+
+  describe('without a runtime host', () => {
+    const upstream = (port: number) => `http://127.0.0.1:${port}`
+    const count = (event: string) =>
+      workers.events.filter((candidate) => candidate === event).length
+    const ports = (upstreams: readonly { url: string }[]) =>
+      upstreams.map(({ url }) => Number(new URL(url).port))
+
+    it('ends the runner once it planned', async () => {
+      const { supervisor, registry } = createSupervisor({
+        host: false,
+        plan: [{ id: 'first' }, { id: 'second' }],
+      })
+      await Effect.runPromise(supervisor.start())
+      expect(registry.size).toBe(2)
+    })
+
+    it('replaces only the worker that crashed, while its sibling keeps serving', async () => {
+      workers = listenToWorkers()
+      const marker = join(await createTempDir('neem-replace-'), 'crash')
+      writeFileSync(marker, '')
+      const seen: { ready: boolean; ports: number[] }[] = []
+      const { supervisor, failures } = createSupervisor({
+        host: false,
+        plan: [
+          { id: 'crashing', crashOnceFile: marker, upstream: upstream(1) },
+          { id: 'sibling', upstream: upstream(2) },
+        ],
+        recoveryAttempts: 1,
+        onStateChange: () =>
+          seen.push({
+            ready: supervisor.getHealth().ready,
+            ports: ports(supervisor.getUpstreams()),
+          }),
+      })
+      await Effect.runPromise(supervisor.start())
+      seen.length = 0
+      workers.crash('crashing')
+
+      await vi.waitUntil(() => seen.length === 2, 10_000)
+      expect(seen).toEqual([
+        { ready: true, ports: [2] },
+        { ready: true, ports: [1, 2] },
+      ])
+      expect(count('crashing:start')).toBe(2)
+      expect(count('sibling:start')).toBe(1)
+      expect(count('sibling:stop')).toBe(0)
+      expect(failures).toEqual([])
+    })
+
+    it('lets every fail hook finish before it releases the failed worker', async () => {
+      workers = listenToWorkers()
+      const marker = join(await createTempDir('neem-replace-hooks-'), 'crash')
+      writeFileSync(marker, '')
+      const called: string[] = []
+      const hooks = createHostHooks()
+      hooks.hook('worker:fail', async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        called.push('slow fail')
+      })
+      hooks.hook('worker:fail', () => void called.push('fail'))
+      hooks.hook('worker:stop', () => void called.push('stop'))
+      const { supervisor, failures } = createSupervisor({
+        host: false,
+        plan: [{ id: 'crashing', crashOnceFile: marker }],
+        recoveryAttempts: 1,
+        recoveryStableAfterMs: 60_000,
+        hooks,
+      })
+      await Effect.runPromise(supervisor.start())
+      workers.crash('crashing')
+
+      await vi.waitUntil(() => count('crashing:start') === 2, 10_000)
+      expect(called).toEqual(['slow fail', 'fail', 'stop'])
+
+      // The last failure brings the server down, which would cut them off too.
+      await vi.waitUntil(() => supervisor.getHealth().ready, 10_000)
+      called.length = 0
+      writeFileSync(marker, '')
+      workers.crash('crashing')
+      await vi.waitUntil(() => failures.length > 0, 10_000)
+      expect(called).toEqual(['slow fail', 'fail'])
+    })
+
+    it('is not ready while a group has no worker left', async () => {
+      workers = listenToWorkers()
+      const marker = join(await createTempDir('neem-group-'), 'crash')
+      writeFileSync(marker, '')
+      const readiness: boolean[] = []
+      const { supervisor } = createSupervisor({
+        host: false,
+        plan: {
+          http: [{ id: 'http' }],
+          jobs: [{ id: 'jobs', crashOnceFile: marker }],
+        },
+        recoveryAttempts: 1,
+        onStateChange: () => readiness.push(supervisor.getHealth().ready),
+      })
+      await Effect.runPromise(supervisor.start())
+      readiness.length = 0
+      workers.crash('jobs')
+
+      await vi.waitUntil(() => readiness.length === 2, 10_000)
+      expect(readiness).toEqual([false, true])
+    })
+
+    it.each([
+      { crashed: 'only', ready: [false, true] },
+      { crashed: 'replica', ready: [true, true] },
+    ] as const)(
+      'is ready while every role of a group has a worker ($crashed worker of its role)',
+      async ({ crashed, ready }) => {
+        workers = listenToWorkers()
+        const marker = join(await createTempDir('neem-role-'), 'crash')
+        writeFileSync(marker, '')
+        const readiness: boolean[] = []
+        const { supervisor } = createSupervisor({
+          host: false,
+          plan: {
+            jobs: ['only', 'replica', 'other'].map((id) => ({
+              id,
+              crashOnceFile: marker,
+            })),
+          },
+          roles: { jobs: ['mail', 'pay', 'pay'] },
+          recoveryAttempts: 1,
+          onStateChange: () => readiness.push(supervisor.getHealth().ready),
+        })
+        await Effect.runPromise(supervisor.start())
+        readiness.length = 0
+        workers.crash(crashed)
+
+        await vi.waitUntil(() => readiness.length === 2, 10_000)
+        expect(readiness).toEqual(ready)
+      },
+    )
+
+    it('gives every worker attempts of its own and fails once one spent them', async () => {
+      workers = listenToWorkers()
+      const dir = await createTempDir('neem-worker-budget-')
+      const files = { first: join(dir, 'first'), second: join(dir, 'second') }
+      const { supervisor, failures } = createSupervisor({
+        host: false,
+        plan: [
+          { id: 'first', crashOnceFile: files.first },
+          { id: 'second', crashOnceFile: files.second },
+        ],
+        recoveryAttempts: 1,
+        recoveryStableAfterMs: 60_000,
+      })
+      await Effect.runPromise(supervisor.start())
+      const crash = (id: 'first' | 'second') => {
+        writeFileSync(files[id], '')
+        workers.crash(id)
+      }
+      crash('first')
+      crash('second')
+      await vi.waitUntil(
+        () =>
+          count('first:start') === 2 &&
+          count('second:start') === 2 &&
+          supervisor.getHealth().pool.ready === 2,
+        10_000,
+      )
+      expect(failures).toEqual([])
+
+      crash('second')
+      await vi.waitUntil(() => failures.length > 0, 10_000)
+      expect(failures.map((error) => error.message)).toEqual([
+        'Worker [app:1] runtime error: crash second',
+      ])
+      expect(supervisor.getState()).toBe('failed')
+      expect(count('first:start')).toBe(2)
+    })
+
+    it('retries a replacement that fails to start', async () => {
+      workers = listenToWorkers()
+      const dir = await createTempDir('neem-replace-retry-')
+      const crash = join(dir, 'crash')
+      const down = join(dir, 'down')
+      writeFileSync(crash, '')
+      const { supervisor, failures } = createSupervisor({
+        host: false,
+        plan: [{ id: 'app', crashOnceFile: crash, failStartFile: down }],
+        recoveryAttempts: 1_000,
+      })
+      await Effect.runPromise(supervisor.start())
+      writeFileSync(down, '')
+      workers.crash('app')
+      await vi.waitUntil(() => count('app:start') === 3, 10_000)
+      rmSync(down)
+
+      await vi.waitUntil(() => supervisor.getHealth().ready, 10_000)
+      expect(failures).toEqual([])
+    })
+
+    it('stops a replacement that is still starting', async () => {
+      workers = listenToWorkers()
+      const marker = join(await createTempDir('neem-replace-stop-'), 'crash')
+      writeFileSync(marker, '')
+      const { supervisor, registry } = createSupervisor({
+        host: false,
+        plan: [{ id: 'slow', crashOnceFile: marker, createDelayMs: 300 }],
+        recoveryAttempts: 1,
+      })
+      await Effect.runPromise(supervisor.start())
+      workers.crash('slow')
+      await vi.waitUntil(() => count('slow:create') === 2, 10_000)
+
+      const errors = await Effect.runPromise(
+        supervisor.stop(Deadline.after(5_000)),
+      )
+      expect(errors).toEqual([])
+      expect(count('slow:start')).toBe(1)
+      expect(registry.size).toBe(0)
+    })
+
+    it('replaces a worker whose event loop stays blocked', async () => {
+      workers = listenToWorkers()
+      const { supervisor, registry } = createSupervisor({
+        host: false,
+        plan: [{ id: 'blocked' }, { id: 'sibling' }],
+        recoveryAttempts: 1,
+        livenessTimeout: 500,
+      })
+      await Effect.runPromise(supervisor.start())
+      workers.busy('blocked', 60_000)
+
+      await vi.waitUntil(() => count('blocked:start') === 2, 10_000)
+      await vi.waitUntil(() => supervisor.getHealth().pool.ready === 2, 10_000)
+      expect(count('sibling:stop')).toBe(0)
+      expect(registry.size).toBe(2)
+    })
   })
 })

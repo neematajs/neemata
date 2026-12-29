@@ -48,6 +48,33 @@ transport is incompatible with this host.
 The worker option `reload: 'generation'` is now `reload: 'in-place'`. It is
 still the default, so only a worker that sets it explicitly needs the change.
 
+Run `neem build` again before starting: manifest schema version 7 replaces 6,
+and output of either version is refused by a Neem that expects the other.
+
+A runtime that declares no custom host changes in three ways:
+
+- The thread that runs its planner ends once it planned. A planner can no
+  longer leave a timer, a connection or a server running there; declare a host
+  for that. The manifest lists no `host` artifact for such a runtime.
+- In production, a worker that fails is replaced on its own. That fires its
+  `worker:*` hooks and then `runtime:reload` with the current upstreams, and not
+  `runtime:fail`, `runtime:stop`, `runtime:start` and `runtime:ready`. When its
+  recovery attempts run out, `runtime:fail` follows and the server stops.
+- `/ready` stays 200 meanwhile while a worker of the same role is ready.
+  Workers of one planner group, or of a planned array, share a role. Give those
+  that cannot stand in for each other groups of their own, or name their
+  `roles` in the plan:
+
+  ```ts
+  defineRuntimePlanner(() => ({
+    workers: { jobs: [mail, reports, reports] },
+    roles: { jobs: ['mail', 'reports', 'reports'] },
+  }))
+  ```
+
+Runtimes with a custom host, and every runtime in `neem dev`, still restart as a
+whole.
+
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
 Effect resources. Embedded hooks use `createHostHooks()` from `@nmtjs/neem/host`.
@@ -195,7 +222,9 @@ for repeatable development, production runtime, and build measurements.
 The host serializes mutations with `Semaphore`; shutdown interrupts the active
 operation and closes its resources. Each start of a runtime owns a run scope, which
 owns its planner/host runner and parallel worker scopes. A run's failure
-`Deferred` cannot restart a newer run. Application replacement is serialized
+`Deferred` cannot restart a newer run. Without a custom host, the runner stops
+after planning, and a production worker that fails is replaced inside the run,
+each with a recovery budget of its own. Application replacement is serialized
 inside each worker, and a cancelled queued patch cannot release another patch's permit.
 
 Effect `RpcClient` / `RpcServer`, schemas, `Transferable`, and
@@ -258,8 +287,8 @@ Effect Schema validates manifests, runtime upstreams, and RPC envelopes. Normal
 RPC failures use Effect's error codec; opaque application values retain structured
 clone support (including Maps, BigInts, and typed arrays). Diagnostics therefore
 use Effect's schema errors instead of Zod's. The compiler writes manifest
-schema version 6. Output of an earlier version must be rebuilt before starting
-it with this version: version 5 bundles worker entries that expect a stop
+schema version 7. Output of an earlier version must be rebuilt before starting
+it with this version: version 6 lists a host for every runtime, version 5 bundles worker entries that expect a stop
 budget where the host now sends a deadline, and version 4 is from the previous
 host.
 

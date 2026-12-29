@@ -19,15 +19,17 @@ import type {
 } from '../shared/types.ts'
 import type { WorkerUpdate } from './build/updates.ts'
 import type { HostContext } from './context.ts'
-import type { RecoveryOptions, RecoveryPolicy } from './host/recovery.ts'
+import type { RecoveryOptions } from './host/recovery.ts'
 import type { Deadline } from './lifetime.ts'
 import type { RuntimeSnapshot } from './manifest/snapshot.ts'
 import type { WorkerPatchResult } from './protocol.ts'
+import type { ThreadPlan } from './thread.ts'
 import { callHook, hookCall, lifecycleOf } from './context.ts'
 import { createRuntimeEnv } from './host/env.ts'
-import { createRecoveryPolicy, getRecoveryDelay } from './host/recovery.ts'
+import { createRecoveryPolicy, RecoveryBudget } from './host/recovery.ts'
 import {
   resolveRequiredRuntimeArtifact,
+  resolveRuntimeArtifact,
   resolveThreadTopology,
 } from './host/topology.ts'
 import {
@@ -65,6 +67,17 @@ type PatchOutcome = {
   result: WorkerPatchResult
 }
 
+/** A planned worker and the thread that currently runs it. */
+type WorkerSlot = {
+  readonly plan: ThreadPlan
+  readonly budget: RecoveryBudget
+  thread: Thread
+  lifetime: Lifetime
+  replacing: boolean
+  /** Swaps in a new thread, in a lifetime of its own. */
+  readonly renew: () => void
+}
+
 /**
  * One start attempt: the host runner and the threads it planned, all owned by
  * one lifetime. Members report failures to `failure`; only the attempt that is
@@ -73,7 +86,7 @@ type PatchOutcome = {
 type RuntimeRun = {
   readonly lifetime: Lifetime
   readonly failure: Deferred.Deferred<never, Error>
-  threads: readonly Thread[]
+  slots: readonly WorkerSlot[]
 }
 
 /**
@@ -86,15 +99,12 @@ export class RuntimeSupervisor {
   private readonly options: RuntimeSupervisorOptions
   private readonly logger: Logger
   private readonly lifetime: Lifetime
-  private readonly policy: RecoveryPolicy
+  private readonly budget: RecoveryBudget
   private state: NeemRuntimeState = 'idle'
   private lastError: Error | undefined
   private patching = 0
   private current: RuntimeRun | undefined
-  private recovery: Fiber.Fiber<void> | undefined
-  // Restarts spent since the runtime last stayed ready for `stableAfterMs`.
-  private restarts = 0
-  private readyAt = 0
+  private readonly recoveries = new Set<Fiber.Fiber<void>>()
   private stopping: Fiber.Fiber<readonly Error[]> | undefined
   private runRecovery:
     | ((effect: Effect.Effect<void>) => Fiber.Fiber<void>)
@@ -105,11 +115,7 @@ export class RuntimeSupervisor {
     this.name = options.runtimeName
     this.logger = childLogger(options.snapshot.logger, runtimeLabel(this.name))
     this.lifetime = Lifetime.make(lifecycleOf(options.snapshot).stopTimeout)
-    this.policy = createRecoveryPolicy(
-      options.snapshot.mode,
-      options.snapshot.config.lifecycle?.recovery,
-      options.recovery,
-    )
+    this.budget = this.createBudget()
   }
 
   getState(): NeemRuntimeState {
@@ -121,7 +127,7 @@ export class RuntimeSupervisor {
   }
 
   listThreads(): readonly Thread[] {
-    return this.current?.threads ?? []
+    return this.current?.slots.map((slot) => slot.thread) ?? []
   }
 
   getUpstreams(): readonly NeemRuntimeUpstream[] {
@@ -137,8 +143,8 @@ export class RuntimeSupervisor {
       // Neither does a patching one: a worker closes its runtime instance
       // before it starts the replacement, so nothing serves the runtime
       // meanwhile, and routing may still hold the upstreams the replacement
-      // left.
-      ready: this.state === 'ready' && this.patching === 0,
+      // left. A worker being replaced leaves the others of its role serving.
+      ready: this.state === 'ready' && this.patching === 0 && this.rolesServe(),
       state: this.state,
       pool: this.getPoolHealth(),
       threads: this.listThreads().map((thread) => thread.getHealth()),
@@ -233,13 +239,9 @@ export class RuntimeSupervisor {
           ) {
             return Effect.void
           }
-          return this.syncRoutes(
-            DeadlineClass.after(
-              lifecycleOf(this.options.snapshot).stopTimeout,
-              this.lifetime.clock,
-            ),
-            'update',
-          ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
+          return this.syncRoutes(this.freshDeadline(), 'update').pipe(
+            Effect.flatMap((error) => this.warnRoutes(error)),
+          )
         }),
       )
       // Only readiness changes: the state stays ready, so a thread the patch
@@ -289,11 +291,11 @@ export class RuntimeSupervisor {
       // thread that is already shutting down.
       const withdrawal = yield* this.withdrawRoutes(deadline)
       if (withdrawal) errors.push(withdrawal)
-      const recovery = this.recovery
-      if (recovery) {
-        recovery.interruptUnsafe()
-        // A recovery releasing a run finishes that release first.
-        const joined = yield* within(Fiber.await(recovery), deadline)
+      const recoveries = [...this.recoveries]
+      if (recoveries.length > 0) {
+        for (const recovery of recoveries) recovery.interruptUnsafe()
+        // A recovery releasing a run or a worker finishes that release first.
+        const joined = yield* within(Fiber.awaitAll(recoveries), deadline)
         if (Option.isNone(joined)) {
           errors.push(
             new Error(
@@ -317,7 +319,7 @@ export class RuntimeSupervisor {
       const run: RuntimeRun = {
         lifetime,
         failure: Deferred.makeUnsafe(),
-        threads: [],
+        slots: [],
       }
       this.current = run
       this.logger.debug('Neem runtime starting')
@@ -337,7 +339,8 @@ export class RuntimeSupervisor {
 
       const bringUp = Effect.gen({ self: this }, function* () {
         yield* this.hook('runtime:start')
-        const runner = yield* HostRunner.start(lifetime, {
+        const runnerLifetime = lifetime.fork()
+        const runner = yield* HostRunner.start(runnerLifetime, {
           snapshot: this.options.snapshot,
           data: this.runnerData(),
           env: this.runtimeEnv(),
@@ -364,35 +367,42 @@ export class RuntimeSupervisor {
           'Neem runtime worker topology',
         )
         const threadsLifetime = lifetime.fork('parallel')
-        run.threads = plans.map(
-          (plan, index) =>
-            new Thread({
-              context: this.options.context,
-              snapshot: this.options.snapshot,
-              runtimeName: this.name,
-              plan,
-              index,
-              onFailure: (error, thread) =>
-                this.report(run, error, `worker ${thread.name}`),
-            }),
+        run.slots = plans.map((plan, index) =>
+          this.createSlot(run, threadsLifetime, plan, index),
         )
-        yield* Effect.forEach(
-          run.threads,
-          (thread) => thread.start(threadsLifetime.fork()),
+        const startThreads = Effect.forEach(
+          run.slots,
+          ({ thread, lifetime }) => thread.start(lifetime),
           { concurrency: 'unbounded', discard: true },
         )
-        // Registered after the threads, so the user's host stops before them.
-        yield* Scope.addFinalizer(
-          lifetime.scope,
-          Effect.suspend(() =>
-            releaseStep(
-              `Runtime [${this.name}] host stop`,
-              runner.stopHost(lifetime.deadline()),
-              lifetime.deadline(),
+        if (this.hasHost()) {
+          yield* startThreads
+          // Registered after the threads, so the user's host stops before them.
+          yield* Scope.addFinalizer(
+            lifetime.scope,
+            Effect.suspend(() =>
+              releaseStep(
+                `Runtime [${this.name}] host stop`,
+                runner.stopHost(lifetime.deadline()),
+                lifetime.deadline(),
+              ),
             ),
-          ),
-        )
-        yield* runner.start(run.threads.map((thread) => thread.getHandle()))
+          )
+          yield* runner.start(this.listThreads().map((t) => t.getHandle()))
+        } else {
+          // The plan was all the runner had to do; its thread would only hold
+          // memory for as long as the runtime runs.
+          yield* Effect.all(
+            [
+              startThreads,
+              this.release(
+                runnerLifetime,
+                'Neem host runner did not stop cleanly',
+              ),
+            ],
+            { concurrency: 'unbounded', discard: true },
+          )
+        }
         yield* this.hook('runtime:ready', this.getUpstreams())
       })
 
@@ -419,19 +429,7 @@ export class RuntimeSupervisor {
       const error = Cause.squash(started.cause) as Error
       yield* this.failHook(error)
       if (this.current === run) this.current = undefined
-      const cleanup = yield* lifetime.close(
-        DeadlineClass.after(
-          lifecycleOf(this.options.snapshot).stopTimeout,
-          this.lifetime.clock,
-        ),
-      )
-      for (const cleanupError of cleanup) {
-        this.logger.warn(
-          new Error(`Runtime [${this.name}] cleanup failed`, {
-            cause: cleanupError,
-          }),
-        )
-      }
+      yield* this.release(lifetime, `Runtime [${this.name}] cleanup failed`)
       return yield* Effect.fail(error)
     })
   }
@@ -445,14 +443,14 @@ export class RuntimeSupervisor {
   // Only a ready runtime recovers; any other state already has an owner.
   private onFailure(run: RuntimeRun, error: Error): void {
     if (this.current !== run || this.state !== 'ready') return
-    // A runtime that keeps failing soon after it becomes ready spends one
-    // budget, or its crash loop would never end.
-    if (this.now() - this.readyAt >= this.policy.stableAfterMs) {
-      this.restarts = 0
-    }
-    this.setState(this.exhausted() ? 'failed' : 'recovering', error)
-    this.recovery = this.runRecovery!(
-      this.recover(error).pipe(
+    this.budget.markFailed()
+    this.setState(this.budget.exhausted ? 'failed' : 'recovering', error)
+    this.runRecoveryFiber(this.recover(error))
+  }
+
+  private runRecoveryFiber(recovery: Effect.Effect<void>): void {
+    const fiber = this.runRecovery!(
+      recovery.pipe(
         Effect.withSpan('neem.runtime.recovery', {
           attributes: { runtime: this.name },
         }),
@@ -460,37 +458,155 @@ export class RuntimeSupervisor {
         Effect.catchCause((cause) =>
           Effect.sync(() => {
             if (Cause.hasInterruptsOnly(cause)) return
-            const failure = Cause.squash(cause) as Error
-            this.logger.error({ err: failure }, 'Neem runtime recovery failed')
-            this.setState('failed', failure)
-            this.options.onFailure(failure)
+            this.giveUp(
+              Cause.squash(cause) as Error,
+              'Neem runtime recovery failed',
+            )
           }),
         ),
       ),
     )
+    this.recoveries.add(fiber)
+    fiber.addObserver(() => this.recoveries.delete(fiber))
+  }
+
+  private giveUp(error: Error, message: string): void {
+    this.logger.error({ err: error }, message)
+    this.setState('failed', error)
+    this.options.onFailure(error)
+  }
+
+  private createSlot(
+    run: RuntimeRun,
+    threadsLifetime: Lifetime,
+    plan: ThreadPlan,
+    index: number,
+  ): WorkerSlot {
+    const createThread = () =>
+      new Thread({
+        context: this.options.context,
+        snapshot: this.options.snapshot,
+        runtimeName: this.name,
+        plan,
+        index,
+        onFailure: (error) => this.onWorkerFailure(run, slot, error),
+      })
+    const slot: WorkerSlot = {
+      plan,
+      budget: this.createBudget(),
+      replacing: false,
+      lifetime: threadsLifetime.fork(),
+      thread: createThread(),
+      renew: () => {
+        slot.lifetime = threadsLifetime.fork()
+        slot.thread = createThread()
+      },
+    }
+    return slot
+  }
+
+  // A custom host holds a port to every thread it started with, and a
+  // development runtime restarts from rewritten output, so both restart as a
+  // whole. Any other worker is replaced on its own while its siblings serve.
+  private onWorkerFailure(
+    run: RuntimeRun,
+    slot: WorkerSlot,
+    error: Error,
+  ): void {
+    if (
+      this.state !== 'ready' ||
+      this.hasHost() ||
+      this.options.snapshot.mode !== 'production'
+    ) {
+      this.report(run, error, `worker ${slot.plan.name}`)
+      return
+    }
+    // A replacement under way learns of the failure from the thread's state.
+    if (this.current !== run || slot.replacing) return
+    slot.replacing = true
+    slot.budget.markFailed()
+    // Health and routing drop the failed worker at once.
+    this.options.onStateChange()
+    this.runRecoveryFiber(this.replaceWorker(slot, error))
+  }
+
+  private replaceWorker(
+    slot: WorkerSlot,
+    initialError: Error,
+  ): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      let lastError = initialError
+      while (!slot.budget.exhausted) {
+        const { delayMs, label } = slot.budget.spend()
+        this.logger.warn(
+          { err: lastError },
+          `Replacing Neem worker ${slot.plan.name} after failure (${label})`,
+        )
+        yield* slot.thread.failureHandled()
+        yield* this.release(
+          slot.lifetime,
+          `Worker [${slot.plan.name}] did not stop cleanly before its replacement`,
+        )
+        yield* Effect.sleep(delayMs)
+        slot.renew()
+        const started = yield* Effect.exit(slot.thread.start(slot.lifetime))
+        if (started._tag === 'Failure') {
+          if (Cause.hasInterruptsOnly(started.cause)) {
+            return yield* Effect.interrupt
+          }
+          lastError = Cause.squash(started.cause) as Error
+          continue
+        }
+        if (slot.thread.getState() !== 'ready') {
+          lastError = slot.thread.getHealth().lastError ?? lastError
+          continue
+        }
+        slot.replacing = false
+        slot.budget.markReady()
+        yield* this.syncRoutes(this.freshDeadline(), 'update').pipe(
+          Effect.flatMap((error) => this.warnRoutes(error)),
+        )
+        this.options.onStateChange()
+        // Hooks learn a runtime's upstreams from its start or reload, and the
+        // new worker may serve others.
+        yield* this.hook('runtime:reload', this.getUpstreams()).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() =>
+              this.logger.warn(
+                { err: error },
+                'Neem runtime reload hook failed after a worker replacement',
+              ),
+            ),
+          ),
+        )
+        return
+      }
+      yield* slot.thread.failureHandled()
+      yield* this.failHook(lastError)
+      this.giveUp(
+        lastError,
+        `Neem worker ${slot.plan.name} has no recovery attempts left`,
+      )
+    })
   }
 
   private recover(initialError: Error): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       // Detached before hooks and delays, so routing stops reaching the dead
       // worker. Bounded, so a stuck update cannot hold up a stop's join.
-      yield* this.withdrawRoutes(
-        DeadlineClass.after(
-          lifecycleOf(this.options.snapshot).stopTimeout,
-          this.lifetime.clock,
-        ),
-      ).pipe(Effect.flatMap((error) => this.warnRoutes(error)))
+      yield* this.withdrawRoutes(this.freshDeadline()).pipe(
+        Effect.flatMap((error) => this.warnRoutes(error)),
+      )
       yield* this.failHook(initialError)
 
-      const { attempts } = this.policy
       let lastError = initialError
-      while (!this.exhausted()) {
-        this.restarts++
+      while (!this.budget.exhausted) {
+        const { delayMs, label } = this.budget.spend()
         this.logger.warn(
           { err: lastError },
-          `Restarting Neem runtime after failure (${this.restarts}/${attempts})`,
+          `Restarting Neem runtime after failure (${label})`,
         )
-        const started = yield* Effect.exit(this.restart())
+        const started = yield* Effect.exit(this.restart(delayMs))
         if (started._tag === 'Success') {
           this.setState('ready')
           this.options.onRecovered()
@@ -501,17 +617,13 @@ export class RuntimeSupervisor {
         }
         lastError = Cause.squash(started.cause) as Error
       }
-      if (attempts > 0) {
-        this.logger.error({ err: lastError }, 'Neem runtime recovery exhausted')
-      }
-      this.setState('failed', lastError)
-      this.options.onFailure(lastError)
+      this.giveUp(lastError, 'Neem runtime has no recovery attempts left')
     })
   }
 
-  private restart(): Effect.Effect<void, Error> {
+  private restart(delayMs: number): Effect.Effect<void, Error> {
     return Effect.gen({ self: this }, function* () {
-      yield* Effect.sleep(getRecoveryDelay(this.policy, this.restarts))
+      yield* Effect.sleep(delayMs)
       yield* this.releaseCurrent()
       if (this.options.prepareRecovery)
         yield* attempt(this.options.prepareRecovery)
@@ -519,13 +631,58 @@ export class RuntimeSupervisor {
     })
   }
 
-  private exhausted(): boolean {
-    return this.restarts >= this.policy.attempts
+  private createBudget(): RecoveryBudget {
+    const { snapshot, recovery } = this.options
+    return new RecoveryBudget(
+      createRecoveryPolicy(
+        snapshot.mode,
+        snapshot.config.lifecycle?.recovery,
+        recovery,
+      ),
+      () => Number(this.lifetime.clock.monotonicTimeNanosUnsafe()) / 1e6,
+    )
   }
 
-  /** Monotonic milliseconds. */
-  private now(): number {
-    return Number(this.lifetime.clock.monotonicTimeNanosUnsafe()) / 1e6
+  private hasHost(): boolean {
+    return (
+      this.options.snapshot.manifest.runtimes[this.name]?.host !== undefined
+    )
+  }
+
+  // Workers of one role are interchangeable: it is served as long as one of
+  // them is.
+  private rolesServe(): boolean {
+    const slots = this.current?.slots ?? []
+    const serving = new Set(
+      slots
+        .filter((slot) => slot.thread.getState() === 'ready')
+        .map((slot) => slot.plan.role),
+    )
+    return slots.every((slot) => serving.has(slot.plan.role))
+  }
+
+  private freshDeadline(): Deadline {
+    return DeadlineClass.after(
+      lifecycleOf(this.options.snapshot).stopTimeout,
+      this.lifetime.clock,
+    )
+  }
+
+  /** Closes a part of the runtime on its own; what fails is only logged. */
+  private release(
+    lifetime: Lifetime,
+    failMessage: string,
+    deadline = this.freshDeadline(),
+  ): Effect.Effect<void> {
+    return lifetime.close(deadline).pipe(
+      Effect.flatMap((errors) =>
+        Effect.sync(() => {
+          for (const error of errors) {
+            this.logger.error({ err: error }, failMessage)
+          }
+        }),
+      ),
+    )
   }
 
   // A replaced run is gone either way: what missed the deadline was
@@ -536,22 +693,15 @@ export class RuntimeSupervisor {
       const run = this.current
       if (!run) return Effect.void
       this.current = undefined
-      const deadline = DeadlineClass.after(
-        lifecycleOf(this.options.snapshot).stopTimeout,
-        this.lifetime.clock,
-      )
+      const deadline = this.freshDeadline()
       return this.withdrawRoutes(deadline).pipe(
         Effect.flatMap((error) => this.warnRoutes(error)),
-        Effect.andThen(run.lifetime.close(deadline)),
-        Effect.flatMap((errors) =>
-          Effect.sync(() => {
-            for (const error of errors) {
-              this.logger.error(
-                { err: error },
-                'Neem runtime did not stop cleanly before its replacement',
-              )
-            }
-          }),
+        Effect.andThen(
+          this.release(
+            run.lifetime,
+            'Neem runtime did not stop cleanly before its replacement',
+            deadline,
+          ),
         ),
       )
     })
@@ -606,9 +756,14 @@ export class RuntimeSupervisor {
     if (this.state === 'stopping' && state !== 'stopped') return
     this.state = state
     this.lastError = error
-    if (state === 'ready') this.readyAt = this.now()
+    if (state === 'ready') this.markReady()
     this.logger.trace({ state, err: error }, 'Neem runtime state')
     this.options.onStateChange()
+  }
+
+  private markReady(): void {
+    this.budget.markReady()
+    for (const slot of this.current?.slots ?? []) slot.budget.markReady()
   }
 
   private runtimeEnv(): NodeJS.ProcessEnv {
@@ -626,7 +781,7 @@ export class RuntimeSupervisor {
       runtimeName: this.name,
       logger: snapshot.manifest.config.logger,
       outDir: snapshot.outDir,
-      hostArtifact: resolveRequiredRuntimeArtifact(snapshot, this.name, 'host'),
+      hostArtifact: resolveRuntimeArtifact(snapshot, this.name, 'host'),
       plannerArtifact: resolveRequiredRuntimeArtifact(
         snapshot,
         this.name,
@@ -636,7 +791,12 @@ export class RuntimeSupervisor {
   }
 
   private hook(
-    name: 'runtime:start' | 'runtime:ready' | 'runtime:stop' | 'runtime:fail',
+    name:
+      | 'runtime:start'
+      | 'runtime:ready'
+      | 'runtime:reload'
+      | 'runtime:stop'
+      | 'runtime:fail',
     upstreams?: readonly NeemRuntimeUpstream[],
     error?: Error,
   ): Effect.Effect<void, Error> {

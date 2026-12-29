@@ -7,6 +7,8 @@ import type { SpawnedNeem } from './support/e2e.ts'
 import {
   createNeemFixture,
   editWorkerFile,
+  getFreePort,
+  runNeem,
   getDistinctFreePorts,
   readRuntimeEvents,
   spawnNeem,
@@ -131,6 +133,51 @@ describe('Neem recovery health and proxy behavior', () => {
       30_000,
       () => formatSpawnedOutput(neem),
     )
+
+    await neem.stop()
+  }, 60_000)
+
+  it('keeps serving and ready in production while a crashed worker is replaced', async () => {
+    const fixture = await createNeemFixture({ config: 'replace-worker' })
+    const args = ['--config', fixture.configFile, '--outDir', fixture.outDir]
+    await runNeem(['build', ...args])
+    const port = await getFreePort()
+    const neem = spawnNeem(['start', '--outDir', fixture.outDir], {
+      env: {
+        NEEM_SERVER_PORT: String(port),
+        NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile,
+      },
+    })
+    await neem.waitForEvent((event) => event.event === 'runtime:ready', 35_000)
+    const starts = async () =>
+      (await readRuntimeEvents(fixture.eventsFile))
+        .filter((event) => event.event === 'replace-worker-start')
+        .map((event) => event.name)
+        .toSorted()
+    expect(await starts()).toEqual(['api:0', 'api:1'])
+
+    const origin = `http://127.0.0.1:${port}`
+    const crashed = await (await fetch(`${origin}/crash`)).text()
+    const statuses = new Set<number>()
+    // Each worker answers with its name, so this ends once the proxy routes to
+    // the replacement.
+    await waitFor(
+      async () => {
+        const ready = await fetch(`${origin}/ready`)
+        const response = await fetch(origin)
+        statuses.add(ready.status).add(response.status)
+        return (
+          (await response.text()) === crashed && (await starts()).length === 3
+        )
+      },
+      30_000,
+      () => formatSpawnedOutput(neem),
+    )
+    // A request the dying worker still accepted may fail with 502. 503 is what
+    // the proxy answers without an upstream, and /ready while not ready.
+    expect(statuses).toContain(200)
+    expect(statuses).not.toContain(503)
+    expect(await starts()).toEqual(['api:0', 'api:1', crashed].toSorted())
 
     await neem.stop()
   }, 60_000)

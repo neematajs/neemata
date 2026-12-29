@@ -66,6 +66,8 @@ export const ThreadRpcs = RpcGroup.make(
     payload: { update: workerUpdateSchema },
     success: patchResult,
   }),
+  // Answered from the worker's event loop, so no reply means it is blocked.
+  Rpc.make('ping'),
   Rpc.make('stop', { payload: ExitBudget }),
 )
 export type ThreadRpcs = RpcGroup.Rpcs<typeof ThreadRpcs>
@@ -77,6 +79,12 @@ export const RunnerRpcs = RpcGroup.make(
         Schema.Array(opaque),
         Schema.Record(Schema.String, Schema.Array(opaque)),
       ]),
+      roles: Schema.optional(
+        Schema.Union([
+          Schema.Array(Schema.String),
+          Schema.Record(Schema.String, Schema.Array(Schema.String)),
+        ]),
+      ),
       options: Schema.optionalKey(opaque),
     }),
     error,

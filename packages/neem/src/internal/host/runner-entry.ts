@@ -76,11 +76,15 @@ const plan = Effect.gen(function* () {
     )
   }
   plannerOptions = result.options
-  return { workers: result.workers } satisfies NeemRuntimePlan
+  const { workers, roles } = result
+  return { workers, roles } satisfies NeemRuntimePlan
 })
 
 const createHost = Effect.gen(function* () {
   const log = yield* Deferred.await(logger)
+  if (!data.hostArtifact) {
+    return yield* Effect.fail(new Error('Runtime has no host to start'))
+  }
   const file = data.hostArtifact.file
   const factory = yield* attempt(() =>
     importDefault<NeemRuntimeHostFactory>(file),
@@ -169,7 +173,7 @@ resolveManifestLogger(data.logger, {
     exit.logger = log
     log.trace(
       {
-        hostArtifactId: data.hostArtifact.id,
+        hostArtifactId: data.hostArtifact?.id,
         plannerArtifactId: data.plannerArtifact.id,
       },
       'Neem host runner initialized',

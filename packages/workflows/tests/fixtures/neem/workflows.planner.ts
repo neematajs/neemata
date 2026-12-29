@@ -7,6 +7,9 @@ export default defineWorkflowsPlanner(() => ({
     quiet: { pollMs: 20, concurrency: 2 },
     heavy: { threads: 2, pollMs: 20 },
   },
-  // One thread for both, named after the group.
-  groups: { light: ['io', 'quiet'] },
+  // One thread for both, named after the group, unless every pool is to have
+  // threads of its own.
+  ...(process.env.WORKFLOWS_OWN_THREADS
+    ? {}
+    : { groups: { light: ['io', 'quiet'] } }),
 }))
