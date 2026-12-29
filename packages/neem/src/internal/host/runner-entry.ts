@@ -76,7 +76,8 @@ const plan = Effect.gen(function* () {
     )
   }
   plannerOptions = result.options
-  return { workers: result.workers } satisfies NeemRuntimePlan
+  const { workers, roles } = result
+  return { workers, roles } satisfies NeemRuntimePlan
 })
 
 const createHost = Effect.gen(function* () {

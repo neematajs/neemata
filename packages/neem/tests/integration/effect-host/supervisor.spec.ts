@@ -599,6 +599,37 @@ describe('RuntimeSupervisor', () => {
       expect(readiness).toEqual([false, true])
     })
 
+    it.each([
+      { crashed: 'only', ready: [false, true] },
+      { crashed: 'replica', ready: [true, true] },
+    ] as const)(
+      'is ready while every role of a group has a worker ($crashed worker of its role)',
+      async ({ crashed, ready }) => {
+        workers = listenToWorkers()
+        const marker = join(await createTempDir('neem-role-'), 'crash')
+        writeFileSync(marker, '')
+        const readiness: boolean[] = []
+        const { supervisor } = createSupervisor({
+          host: false,
+          plan: {
+            jobs: ['only', 'replica', 'other'].map((id) => ({
+              id,
+              crashOnceFile: marker,
+            })),
+          },
+          roles: { jobs: ['mail', 'pay', 'pay'] },
+          recoveryAttempts: 1,
+          onStateChange: () => readiness.push(supervisor.getHealth().ready),
+        })
+        await Effect.runPromise(supervisor.start())
+        readiness.length = 0
+        workers.crash(crashed)
+
+        await vi.waitUntil(() => readiness.length === 2, 10_000)
+        expect(readiness).toEqual(ready)
+      },
+    )
+
     it('gives every worker attempts of its own and fails once one spent them', async () => {
       workers = listenToWorkers()
       const dir = await createTempDir('neem-worker-budget-')

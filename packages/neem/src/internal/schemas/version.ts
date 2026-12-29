@@ -3,4 +3,4 @@
 // built for another protocol must be rebuilt rather than started. Patch
 // messages are exempt: patches come from the development build that also
 // wrote the output they apply to.
-export const NEEM_MANIFEST_SCHEMA_VERSION = 6
+export const NEEM_MANIFEST_SCHEMA_VERSION = 7

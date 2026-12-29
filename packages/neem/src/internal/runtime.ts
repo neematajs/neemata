@@ -143,9 +143,8 @@ export class RuntimeSupervisor {
       // Neither does a patching one: a worker closes its runtime instance
       // before it starts the replacement, so nothing serves the runtime
       // meanwhile, and routing may still hold the upstreams the replacement
-      // left. A worker being replaced leaves the others of its group serving.
-      ready:
-        this.state === 'ready' && this.patching === 0 && this.groupsServe(),
+      // left. A worker being replaced leaves the others of its role serving.
+      ready: this.state === 'ready' && this.patching === 0 && this.rolesServe(),
       state: this.state,
       pool: this.getPoolHealth(),
       threads: this.listThreads().map((thread) => thread.getHealth()),
@@ -650,16 +649,16 @@ export class RuntimeSupervisor {
     )
   }
 
-  // Readiness takes workers of one planner group as interchangeable: the group
-  // serves as long as one of them does.
-  private groupsServe(): boolean {
+  // Workers of one role are interchangeable: it is served as long as one of
+  // them is.
+  private rolesServe(): boolean {
     const slots = this.current?.slots ?? []
     const serving = new Set(
       slots
         .filter((slot) => slot.thread.getState() === 'ready')
-        .map((slot) => slot.plan.group),
+        .map((slot) => slot.plan.role),
     )
-    return slots.every((slot) => serving.has(slot.plan.group))
+    return slots.every((slot) => serving.has(slot.plan.role))
   }
 
   private freshDeadline(): Deadline {

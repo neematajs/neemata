@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { cp, readFile } from 'node:fs/promises'
+import { cp, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { stripVTControlCharacters } from 'node:util'
@@ -261,6 +261,40 @@ it('replaces the workers of an edited worker in development, stopping the old on
     named(of(await fixture.events(), 'version-2'), 'released'),
   ).toStrictEqual(threads)
 }, 120_000)
+
+it('is not ready while a pool has no thread, and stays ready while it has another', async () => {
+  const fixture = await createFixture()
+  const crashFile = resolve(fixture.outDir, '../crash')
+  const neem = await boot(fixture, 'production', {
+    WORKFLOWS_OWN_THREADS: '1',
+    WORKFLOWS_CRASH_FILE: crashFile,
+  })
+  await ready(neem)
+  // In the order the pools are declared: `io`, `quiet`, and two of `heavy`.
+  const failed = async (thread: string) => {
+    await writeFile(crashFile, thread)
+    const line = new RegExp(`NEEM_WORKER_FAILED ${thread} (true|false)`)
+    const match = await waitFor(
+      () => neem.stdout().match(line),
+      30_000,
+      () => output(neem),
+    )
+    // Replaced before the next one fails.
+    await waitFor(
+      async () =>
+        named(await fixture.events(), 'acquired').filter(
+          (name) => name === thread,
+        ).length === 2,
+      30_000,
+      () => output(neem),
+    )
+    return match![1]
+  }
+
+  expect(await failed('workflows:execution:1')).toBe('false')
+  expect(await failed('workflows:execution:3')).toBe('true')
+  await stop(neem)
+}, 90_000)
 
 const url = process.env.POSTGRES_URL
 

@@ -12,6 +12,7 @@ import type {
 import type {
   NeemMode,
   NeemRecoveryConfig,
+  NeemRuntimePlan,
 } from '../../../../src/shared/types.ts'
 import type { AppWorkerData } from '../fixtures/app.worker.ts'
 import { createHostHooks } from '../../../../src/internal/hooks.ts'
@@ -37,6 +38,7 @@ const artifact = (id: string, file: string): ManifestArtifact => ({
  */
 export function createSupervisor(options: {
   plan: readonly AppWorkerData[] | Record<string, readonly AppWorkerData[]>
+  roles?: NeemRuntimePlan['roles']
   // `false` declares no runtime host, like most applications.
   host?: false
   livenessTimeout?: number
@@ -56,7 +58,7 @@ export function createSupervisor(options: {
   mode?: NeemMode
 }) {
   const manifest: Manifest = {
-    schemaVersion: 6,
+    schemaVersion: 7,
     runtime: {
       entry: 'start.js',
       start: artifact('start', '../../../../src/internal/standalone/entry.ts'),
@@ -95,6 +97,7 @@ export function createSupervisor(options: {
     outDir: path('../fixtures'),
     env: {
       NEEM_EFFECT_TEST_PLAN: JSON.stringify(options.plan),
+      NEEM_EFFECT_TEST_ROLES: JSON.stringify(options.roles ?? null),
       NEEM_EFFECT_TEST_HOST_STOP: options.hostStop ?? '',
     },
     manifest,

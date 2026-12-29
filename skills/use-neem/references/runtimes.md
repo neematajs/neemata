@@ -168,7 +168,7 @@ set with `server.health.paths`), before routing, so they never reach a runtime:
 - `/ready` returns 200 only when the server is running, every runtime is ready,
   each proxied runtime has a routed upstream of every type it serves, and no
   routing update failed; otherwise 503. A runtime stays ready while a crashed
-  worker is replaced as long as its planner group has another one. Use
+  worker is replaced as long as another one of its role is ready. Use
   readiness during startup, reload, recovery, and while `neem dev` patches a
   worker.
 - Bodies are only `{ ok, healthy, ready }`, where `ok` is the probed flag. The

@@ -1,4 +1,4 @@
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, rmSync } from 'node:fs'
 import { threadId } from 'node:worker_threads'
 
 import { Client } from '@nmtjs/workflows'
@@ -30,6 +30,21 @@ const record = (event: string, fields: Record<string, unknown>) =>
     process.env.WORKFLOWS_EVENTS_FILE!,
     `${JSON.stringify({ event, version, thread: threadId, ...fields })}\n`,
   )
+
+// The thread named in the file ends as one with an uncaught error does.
+const crashOnRequest = (name: string) => {
+  const file = process.env.WORKFLOWS_CRASH_FILE
+  if (!file) return
+  setInterval(() => {
+    try {
+      if (readFileSync(file, 'utf8') !== name) return
+    } catch {
+      return
+    }
+    rmSync(file)
+    throw new Error('crash requested')
+  }, 20).unref()
+}
 
 // Application code reaches runs through the store its worker was given. A
 // thread's own store is all the test of the in-memory store has: the thread
@@ -72,7 +87,10 @@ export default defineWorkflowsWorker({
       store,
       Layer.effectDiscard(
         Effect.acquireRelease(
-          Effect.sync(() => record('acquired', { name, role: data.role })),
+          Effect.sync(() => {
+            record('acquired', { name, role: data.role })
+            crashOnRequest(name)
+          }),
           () => Effect.sync(() => record('released', { name })),
         ),
       ),

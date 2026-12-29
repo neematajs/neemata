@@ -79,6 +79,12 @@ export const RunnerRpcs = RpcGroup.make(
         Schema.Array(opaque),
         Schema.Record(Schema.String, Schema.Array(opaque)),
       ]),
+      roles: Schema.optional(
+        Schema.Union([
+          Schema.Array(Schema.String),
+          Schema.Record(Schema.String, Schema.Array(Schema.String)),
+        ]),
+      ),
       options: Schema.optionalKey(opaque),
     }),
     error,

@@ -107,7 +107,9 @@ It returns `NeemRuntimePlan<Options, Data>` or a promise of it:
   grouped names are `<runtime>:<group>:<index>`. Groups share the same worker
   entry; use a data discriminator for different roles, and one group per role:
   workers of one group, or of an array, count as interchangeable, so readiness
-  only needs one of them.
+  only needs one of them. When such a group must hold different roles, the plan
+  names one for each worker, in the layout of `workers`:
+  `roles: { jobs: ['mail', 'pay', 'pay'] }`.
 - Optional `options?: Options`: passed to the host factory in the same
   host-runner thread. It is retained there, so it need not be cloneable.
 - Worker items cross threads and must be structured-cloneable. Host-only

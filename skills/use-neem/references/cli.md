@@ -163,7 +163,8 @@ Manifest settings/artifacts remain the source of truth, with the documented
   published. Each worker has 30,000 ms to become ready during startup.
 - After readiness, production replaces a failed worker on its own when the
   runtime declares no custom host: its siblings keep serving, and `/ready`
-  stays 200 while every planner group still has a ready worker. A runtime with
+  stays 200 while every role still has a ready worker, a role being a planner
+  group unless the plan names `roles`. A runtime with
   a custom host restarts as a whole, including its sibling workers, because
   the host holds a port to each of them; so does every runtime in dev.
 - Production allows six restarts, waiting 1 s, 2 s, 4 s and so on up to 30 s

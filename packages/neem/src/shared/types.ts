@@ -353,6 +353,13 @@ export type NeemRuntime = {
 
 export type NeemRuntimePlan<Options = unknown, Data = unknown> = {
   workers: readonly Data[] | Record<string, readonly Data[]>
+  /**
+   * What each worker does, in the layout of `workers`. The runtime is ready
+   * while one worker of every role is, so workers that cannot stand in for each
+   * other need roles of their own. Those of one group, or of an array, share a
+   * role unless told otherwise.
+   */
+  roles?: readonly string[] | Record<string, readonly string[]>
   options?: Options
 }
 

@@ -60,15 +60,16 @@ function logger() {
   }
 }
 
-const plan = async (layout: WorkflowsPlan) => {
-  const planned = await defineWorkflowsPlanner(() => layout)({
+const planned = async (layout: WorkflowsPlan) =>
+  await defineWorkflowsPlanner(() => layout)({
     mode: 'production',
     name: 'workflows',
     logger: logger().logger,
   })
-  // Under `coordinator` and `execution`, and under the name of each group.
-  return planned.workers as Record<string, readonly WorkerData[]>
-}
+
+// Under `coordinator` and `execution`, and under the name of each group.
+const plan = async (layout: WorkflowsPlan) =>
+  (await planned(layout)).workers as Record<string, readonly WorkerData[]>
 
 /** One worker thread's runtime, as Neem would create it from its data. */
 async function thread(
@@ -237,6 +238,15 @@ describe('the workflows planner', () => {
     ).rejects.toThrow(
       'Workflows planner takes no schedules: register them with defineWorkflowsWorker({ schedules })',
     )
+  })
+
+  it('gives each pool a role of its own, shared by its threads', async () => {
+    const { workers, roles } = await planned({
+      pools: { mail: {}, pdf: { threads: 2 }, chat: {}, sweep: {} },
+      groups: { background: ['chat', 'sweep'] },
+    })
+    expect(roles).toStrictEqual({ execution: ['mail', 'pdf', 'pdf'] })
+    expect((workers as Record<string, unknown[]>).execution).toHaveLength(3)
   })
 
   it('plans one thread for the pools of a group, under the group`s name', async () => {

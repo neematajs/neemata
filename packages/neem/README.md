@@ -48,6 +48,33 @@ transport is incompatible with this host.
 The worker option `reload: 'generation'` is now `reload: 'in-place'`. It is
 still the default, so only a worker that sets it explicitly needs the change.
 
+Run `neem build` again before starting: manifest schema version 7 replaces 6,
+and output of either version is refused by a Neem that expects the other.
+
+A runtime that declares no custom host changes in three ways:
+
+- The thread that runs its planner ends once it planned. A planner can no
+  longer leave a timer, a connection or a server running there; declare a host
+  for that. The manifest lists no `host` artifact for such a runtime.
+- In production, a worker that fails is replaced on its own. That fires its
+  `worker:*` hooks and then `runtime:reload` with the current upstreams, and not
+  `runtime:fail`, `runtime:stop`, `runtime:start` and `runtime:ready`. When its
+  recovery attempts run out, `runtime:fail` follows and the server stops.
+- `/ready` stays 200 meanwhile while a worker of the same role is ready.
+  Workers of one planner group, or of a planned array, share a role. Give those
+  that cannot stand in for each other groups of their own, or name their
+  `roles` in the plan:
+
+  ```ts
+  defineRuntimePlanner(() => ({
+    workers: { jobs: [mail, reports, reports] },
+    roles: { jobs: ['mail', 'reports', 'reports'] },
+  }))
+  ```
+
+Runtimes with a custom host, and every runtime in `neem dev`, still restart as a
+whole.
+
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
 Effect resources. Embedded hooks use `createHostHooks()` from `@nmtjs/neem/host`.

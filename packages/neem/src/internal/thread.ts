@@ -43,8 +43,8 @@ const MAX_PING_INTERVAL_MS = 5_000
 
 export type ThreadPlan = {
   name: string
-  /** The planner's group; readiness needs one ready worker of each. */
-  group?: string
+  /** Readiness needs one ready worker of each role; see `NeemRuntimePlan`. */
+  role: string
   artifact: NeemResolvedArtifact
   data?: unknown
 }
