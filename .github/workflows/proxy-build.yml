@@ -34,6 +34,8 @@ jobs:
             flags: --use-napi-cross
     env:
       MACOSX_DEPLOYMENT_TARGET: '10.13'
+      # The napi cross toolchain's GCC 4.8 does not define this, and ring's assembly needs it.
+      CFLAGS_aarch64_unknown_linux_gnu: '-D__ARM_ARCH=8'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v6.1.0

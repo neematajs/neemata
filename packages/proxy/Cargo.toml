@@ -11,7 +11,8 @@ napi = { version = "3.16.3", features = ["napi4"] }
 napi-derive = "3.7.2"
 async-trait = "0.1"
 bytes = "1"
-pingora = { version = "0.9.1", features = ["lb", "proxy"] }
+# `rustls` needs no C++ toolchain, unlike the BoringSSL backend, so every release target can build it.
+pingora = { version = "0.9.1", features = ["lb", "proxy", "rustls"] }
 http = "1.0"
 tokio = { version = "1.48.0", features = [
   "macros",

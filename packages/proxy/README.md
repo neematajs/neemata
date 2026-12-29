@@ -74,6 +74,24 @@ proxy.setHealth({ healthy: true, ready: true })
 
 The proxy holds no health logic of its own: its owner pushes status with `setHealth()` whenever it changes. Until then the proxy reports healthy and not ready. `GET` and `HEAD` answer `200` when the probed flag is true and `503` otherwise, with a `no-store` JSON body of `{ ok, healthy, ready }`; other methods get `405`. Query strings are ignored and every other path, including sub-paths, is routed as usual. A health path that equals a path route's root is rejected as `InvalidProxyOptions`.
 
+## TLS and HTTP/2
+
+With the `tls` option the listener serves HTTPS, over HTTP/2 to clients that support it and over HTTP/1.1 to all others:
+
+```ts
+const proxy = new Proxy({
+  listen: '0.0.0.0:443',
+  tls: { certPath, keyPath }, // `enableH2: false` leaves only HTTP/1.1
+  applications,
+})
+```
+
+- TLS 1.2 and 1.3 are supported. The files are PEM, the certificate file holds the whole chain, and the key is not encrypted. `start()` rejects with `InvalidProxyOptions` when they cannot be used, and reads them again on every start.
+- Without `tls` the listener speaks HTTP/1.1 only: HTTP/2 is negotiated during the TLS handshake.
+- Clients open WebSockets over HTTP/1.1, next to their HTTP/2 connection.
+- The client's protocol does not decide the upstream's: that depends on the upstream's `transport`.
+- `secure` upstreams need a certificate for the application's subdomain or `sni`, signed by an authority the system trusts. `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the system's authorities. They are loaded for every proxy, so one that cannot be read makes `addUpstream()` and `start()` reject.
+
 ## Related projects
 
 - Neemata framework: https://github.com/neematajs/neemata
