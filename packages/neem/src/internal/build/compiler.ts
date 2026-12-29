@@ -35,7 +35,6 @@ import type {
   RuntimeBuildNode,
 } from './graph.ts'
 import type { WorkerUpdate } from './updates.ts'
-import { mergeRolldownOptions } from '../../shared/rolldown.ts'
 import { normalizeError, settleAll, toFilePath } from '../utils.ts'
 import {
   createUnmappedDependenciesPlugin,
@@ -48,18 +47,15 @@ import {
   tryMaterializePrebuiltInfra,
 } from './infra.ts'
 
-type ArtifactInput = { entry: string; input: string; targetKey?: string }
-
-type ArtifactBuildMetadata = {
-  entryFileName?: string
-  entryFileNames?: Map<string, string | undefined>
+type BuildState = {
   watch: boolean
+  /** The file each entry was written to, by target key. */
+  files: Map<string, string>
 }
 
 export type CompiledTarget = {
   target: BuildTarget
   artifact: NeemResolvedArtifact
-  bundle?: RolldownOutput
 }
 
 export type CompiledRuntime = {
@@ -79,17 +75,10 @@ export type CompiledGraph = {
   targets: readonly CompiledTarget[]
 }
 
+/** A rebuild of one build group; its targets are built together. */
 export type TargetChange = {
   target: BuildTarget
-  compiled: CompiledTarget
-  compiledTargets?: readonly CompiledTarget[]
-  initial: boolean
-}
-
-export type TargetWatcher = {
-  target: BuildTarget
-  ready: Promise<CompiledTarget>
-  close: () => Promise<void>
+  compiled: readonly CompiledTarget[]
 }
 
 type PatchController = {
@@ -124,37 +113,21 @@ export async function compileGraph(
   return createCompiledGraph(graph, groups.flat())
 }
 
-async function compileBuildGroup(
-  group: BuildGroup,
-): Promise<readonly CompiledTarget[]> {
-  if (group.kind === 'target') return [await compileTarget(group.target)]
-  const prebuilt = await tryMaterializePrebuiltInfra(group.targets)
-  if (prebuilt) return prebuilt
-  return compileTargetGroup(group.targets)
+async function compileBuildGroup({
+  targets,
+}: BuildGroup): Promise<readonly CompiledTarget[]> {
+  const prebuilt = targets[0]!.bundleDependencies
+    ? await tryMaterializePrebuiltInfra(targets)
+    : undefined
+  return prebuilt ?? compileTargets(targets)
 }
 
-export async function compileTarget(
-  target: BuildTarget,
-): Promise<CompiledTarget> {
-  const metadata: ArtifactBuildMetadata = { watch: false }
-  await mkdir(target.outDir, { recursive: true })
-  const bundle = await rolldown.build(createRolldownOptions(target, metadata))
-  const artifact = createResolvedArtifact(target, bundle, metadata)
-  return { target, artifact }
-}
-
-async function compileTargetGroup(
+export async function compileTargets(
   targets: readonly BuildTarget[],
 ): Promise<readonly CompiledTarget[]> {
-  const metadata: ArtifactBuildMetadata = {
-    entryFileNames: new Map(),
-    watch: false,
-  }
-  await mkdirTargetDirs(targets)
-  const bundle = await rolldown.build(
-    createGroupedRolldownOptions(targets, metadata),
-  )
-  return createResolvedTargets(targets, bundle, metadata)
+  const state: BuildState = { watch: false, files: new Map() }
+  await rolldown.build(createRolldownOptions(targets, state))
+  return resolveTargets(targets, state)
 }
 
 export async function watchGraph(
@@ -176,19 +149,19 @@ export async function watchGraph(
   const watchers = await Promise.all(
     graph.buildGroups.map(async (group): Promise<BuildGroupWatcher> => {
       async function onRebuild(change: TargetChange) {
-        for (const target of change.compiledTargets ?? [change.compiled]) {
+        for (const target of change.compiled) {
           compiled.set(target.target.key, target)
         }
         await handlers.onChange?.(change)
       }
-      if (group.kind !== 'target' || group.target.kind !== 'runtime-worker') {
+      const target = group.targets[0]!
+      if (target.kind !== 'runtime-worker') {
         return watchBuildGroup(
           group,
           { onRebuild, onError: handlers.onError },
           watchConfig,
         )
       }
-      const target = group.target
       const runtimeName =
         target.owner.type === 'runtime' ? target.owner.name : target.key
       const watcher = await watchWorkerTarget(
@@ -203,10 +176,7 @@ export async function watchGraph(
         watchConfig,
       )
       controllers.set(runtimeName, watcher.patches)
-      return {
-        ready: watcher.ready.then((target) => [target]),
-        close: watcher.close,
-      }
+      return watcher
     }),
   )
   const ready = Promise.all(watchers.map((watcher) => watcher.ready)).then(
@@ -248,98 +218,40 @@ type BuildGroupWatcher = {
 }
 
 async function watchBuildGroup(
-  group: BuildGroup,
+  { targets }: BuildGroup,
   handlers: WatchHandlers = {},
   watchConfig?: NeemBuildWatchConfig,
 ): Promise<BuildGroupWatcher> {
-  if (group.kind === 'target') {
-    const watcher = await watchTarget(group.target, handlers, watchConfig)
-    return {
-      ready: watcher.ready.then((target) => [target]),
-      close: watcher.close,
+  if (targets[0]!.bundleDependencies) {
+    // Installed packages build once, without keeping a persistent watcher
+    // open on immutable node_modules.
+    const compiled =
+      (await tryMaterializePrebuiltInfra(targets)) ??
+      (isSourceInfraGroup(targets) ? undefined : await compileTargets(targets))
+    if (compiled) {
+      return { ready: Promise.resolve(compiled), close: async () => {} }
     }
   }
-
-  const { targets } = group
-  const prebuilt = await tryMaterializePrebuiltInfra(targets)
-  if (prebuilt) {
-    return { ready: Promise.resolve(prebuilt), close: async () => {} }
-  }
-  // Installed packages hitting the Rolldown fallback (e.g. inline maps,
-  // embedded sources, or overridden dependency versions) build once without
-  // keeping a persistent watcher open on immutable node_modules.
-  if (!isSourceInfraGroup(targets)) {
-    const compiled = await compileTargetGroup(targets)
-    return { ready: Promise.resolve(compiled), close: async () => {} }
-  }
-
-  const metadata: ArtifactBuildMetadata = {
-    entryFileNames: new Map(),
-    watch: true,
-  }
-  await mkdirTargetDirs(targets)
-  return watchBundle(
-    {
-      ...createGroupedRolldownOptions(targets, metadata),
-      watch: createWatchOptions(watchConfig),
-    },
-    () => createResolvedTargets(targets, undefined, metadata),
-    {
-      onRebuild: (compiledTargets) =>
-        handlers.onRebuild?.({
-          target: targets[0]!,
-          compiled: compiledTargets[0]!,
-          compiledTargets,
-          initial: false,
-        }),
-      onError: handlers.onError,
-    },
-  )
-}
-
-export async function watchTarget(
-  target: BuildTarget,
-  handlers: WatchHandlers = {},
-  watchConfig?: NeemBuildWatchConfig,
-): Promise<TargetWatcher> {
-  const metadata: ArtifactBuildMetadata = { watch: true }
-  await mkdir(target.outDir, { recursive: true })
-  const watcher = watchBundle(
-    {
-      ...createRolldownOptions(target, metadata),
-      watch: createWatchOptions(watchConfig),
-    },
-    () => ({
-      target,
-      artifact: createResolvedArtifact(target, undefined, metadata),
-    }),
-    {
-      onRebuild: (compiled) =>
-        handlers.onRebuild?.({ target, compiled, initial: false }),
-      onError: handlers.onError,
-    },
-  )
-  return { target, ...watcher }
+  return watchTargets(targets, handlers, watchConfig)
 }
 
 /**
- * Runs one Rolldown watcher. The first build resolves `ready`; each later
- * bundle is a rebuild. `resolve` reads the artifacts once a bundle is written,
- * which is all that differs between a single target and a grouped one.
+ * Watches one build. The first build resolves `ready`; each later bundle is a
+ * rebuild.
  */
-function watchBundle<TCompiled>(
-  options: rolldown.WatchOptions,
-  resolveCompiled: () => TCompiled,
-  handlers: {
-    onRebuild: (compiled: TCompiled) => MaybePromise<void>
-    onError?: (error: Error) => MaybePromise<void>
-  },
-): { ready: Promise<TCompiled>; close: () => Promise<void> } {
-  const watcher = rolldown.watch(options)
+export function watchTargets(
+  targets: readonly BuildTarget[],
+  handlers: WatchHandlers = {},
+  watchConfig?: NeemBuildWatchConfig,
+): BuildGroupWatcher {
+  const state: BuildState = { watch: true, files: new Map() }
+  const watcher = rolldown.watch({
+    ...createRolldownOptions(targets, state),
+    watch: createWatchOptions(watchConfig),
+  })
   let initialWatchBuild = true
-  let initialCompiled: TCompiled | undefined
   let pendingBuilds = 0
-  const ready = createFuture<TCompiled>()
+  const ready = createFuture<readonly CompiledTarget[]>()
 
   const startBuild = () => {
     pendingBuilds++
@@ -352,7 +264,7 @@ function watchBundle<TCompiled>(
     onWatchBuildFinished()
   }
 
-  watcher.on('event', async (event) => {
+  const onEvent = async (event: rolldown.RolldownWatcherEvent) => {
     const code = event?.code
     if (code === 'START') return
     if (code === 'BUNDLE_START') {
@@ -362,13 +274,11 @@ function watchBundle<TCompiled>(
 
     if (code === 'BUNDLE_END') {
       try {
-        const compiled = resolveCompiled()
-        if (initialWatchBuild) {
-          initialCompiled = compiled
-          return
-        }
-
-        await handlers.onRebuild(compiled)
+        if (initialWatchBuild) return
+        await handlers.onRebuild?.({
+          target: targets[0]!,
+          compiled: resolveTargets(targets, state),
+        })
       } finally {
         if ('result' in event) await event.result?.close?.()
         finishBuild()
@@ -379,18 +289,26 @@ function watchBundle<TCompiled>(
     if (code === 'END') {
       if (initialWatchBuild) {
         initialWatchBuild = false
-        ready.resolve(initialCompiled ?? resolveCompiled())
+        ready.resolve(resolveTargets(targets, state))
       }
       return
     }
 
     if (code === 'ERROR') {
       finishBuild()
-      ready.reject(event.error)
-      await handlers.onError?.(event.error)
+      // An END follows, with no output to resolve.
+      initialWatchBuild = false
       if ('result' in event) await event.result?.close?.()
+      throw event.error
     }
-  })
+  }
+  // Every failure is reported here; Rolldown only prints what a listener throws.
+  watcher.on('event', (event) =>
+    settle(onEvent(event), (error) => {
+      ready.reject(error)
+      return handlers.onError?.(error)
+    }),
+  )
 
   return {
     ready: ready.promise,
@@ -479,9 +397,9 @@ async function watchWorkerTarget(
     onUpdateError: (error: Error) => MaybePromise<void>
   },
   watchConfig?: NeemBuildWatchConfig,
-): Promise<TargetWatcher & { patches: PatchController }> {
-  const metadata: ArtifactBuildMetadata = { watch: true }
-  const ready = createFuture<CompiledTarget>()
+): Promise<BuildGroupWatcher & { patches: PatchController }> {
+  const state: BuildState = { watch: true, files: new Map() }
+  const ready = createFuture<readonly CompiledTarget[]>()
   void ready.promise.catch(() => {})
   let initial = true
   // Each link reports its own failure and resolves, so one failure never
@@ -495,8 +413,7 @@ async function watchWorkerTarget(
   const patchFiles = new Map<string, { run: number; written: Promise<void> }>()
   let latestRun = 0
 
-  await mkdir(target.outDir, { recursive: true })
-  const { output, ...input } = createRolldownOptions(target, metadata)
+  const { output, ...input } = createRolldownOptions([target], state)
   input.experimental = {
     ...input.experimental,
     devMode: { implement: NEEM_DEV_RUNTIME, lazy: false },
@@ -537,7 +454,11 @@ async function watchWorkerTarget(
       // fresh-output request also waits for the compiled snapshot to catch up.
       outputApplied = settle(
         applyOutput(result, info?.hmrGeneration),
-        handlers.onError,
+        (error) => {
+          // Ends the start when it is the first output that failed.
+          ready.reject(error)
+          return handlers.onError?.(error)
+        },
       )
     },
     onAdditionalAssets(result) {
@@ -570,7 +491,6 @@ async function watchWorkerTarget(
   }
 
   return {
-    target,
     ready: ready.promise,
     patches: {
       renderPatch,
@@ -682,21 +602,19 @@ async function watchWorkerTarget(
     result: Error | RolldownOutput,
     hmrGeneration: number | undefined,
   ): Promise<void> {
-    if (result instanceof Error) {
-      if (initial) ready.reject(result)
-      throw result
-    }
-    const artifact = {
-      ...createResolvedArtifact(target, result, metadata),
-      hmrGeneration,
-    }
-    const compiled = { target, artifact }
+    if (result instanceof Error) throw result
+    const compiled = resolveTargets([target], state).map(
+      ({ target, artifact }) => ({
+        target,
+        artifact: { ...artifact, hmrGeneration },
+      }),
+    )
     if (initial) {
       initial = false
       ready.resolve(compiled)
       return
     }
-    await handlers.onRebuild?.({ target, compiled, initial: false })
+    await handlers.onRebuild?.({ target, compiled })
   }
 }
 
@@ -793,107 +711,65 @@ export function createCompiledGraph(
 }
 
 function createRolldownOptions(
-  target: BuildTarget,
-  metadata: ArtifactBuildMetadata,
+  targets: readonly BuildTarget[],
+  state: BuildState,
 ): rolldown.BuildOptions {
-  const userOptions = mergeRolldownOptions(target.artifact.rolldown) ?? {}
-  const userOutput =
-    typeof userOptions.output === 'object' && userOptions.output
-      ? userOptions.output
-      : {}
-  const input = createArtifactInput(target)
-  const output: OutputOptions = Object.assign(
-    {
-      sourcemap: true,
-      minify: metadata.watch ? false : DEFAULT_PROD_MINIFY,
-      dir: target.outDir,
-      format: 'esm' as const,
-      entryFileNames: resolveTargetFileNames(target, metadata),
-      chunkFileNames: resolveTargetFileNames(target, metadata),
-      assetFileNames: metadata.watch
-        ? createStableWatchAssetFileName
-        : '[name]-[hash][extname]',
-    },
-    userOutput,
-    { codeSplitting: resolveCodeSplitting(target.artifact.chunks) },
-  )
+  const target = targets[0]!
+  const infra = target.bundleDependencies === true
+  const { output: userOutput, ...userOptions } = target.artifact.rolldown ?? {}
+  const fileNames = resolveTargetFileNames(target, state)
+  const output: OutputOptions = {
+    sourcemap: true,
+    // When source maps are enabled at startup, every isolate caches these
+    // infrastructure maps. Keep their locations without embedding dependency
+    // source text; application artifacts still include sources, and an
+    // explicit root option wins.
+    ...(infra ? { sourcemapExcludeSources: true } : {}),
+    minify: state.watch && !infra ? false : DEFAULT_PROD_MINIFY,
+    dir: target.outDir,
+    format: 'esm',
+    entryFileNames: infra ? '[name].js' : fileNames,
+    chunkFileNames: fileNames,
+    assetFileNames: state.watch
+      ? createStableWatchAssetFileName
+      : '[name]-[hash][extname]',
+    ...(userOutput as OutputOptions | undefined),
+    ...(infra
+      ? {}
+      : { codeSplitting: resolveCodeSplitting(target.artifact.chunks) }),
+  }
 
   return {
-    input: input.input,
+    input: infra
+      ? Object.fromEntries(
+          targets.map(({ artifact, kind }) => [
+            INFRA_NAMES[kind]!,
+            toFilePath(artifact.entry),
+          ]),
+        )
+      : toFilePath(target.artifact.entry),
     platform: 'node',
     ...userOptions,
     experimental: {
       // Chunk optimization may regroup chunks between rebuilds; artifact file
       // names must stay stable for running dev workers.
       chunkOptimization: false,
-      incrementalBuild: metadata.watch,
+      incrementalBuild: state.watch && !infra,
       ...userOptions.experimental,
     },
     external: createExternalOption(
-      target.bundleDependencies ? undefined : userOptions.external,
-      metadata.watch && target.artifact.dev?.externalize === 'installed',
+      infra ? undefined : userOptions.external,
+      state.watch && target.artifact.dev?.externalize === 'installed',
     ),
     plugins: [
       createNativeAddonPlugin(),
       ...normalizePlugins(userOptions.plugins),
-      ...dependencyMapPlugins(target, output),
-      createArtifactMetadataPlugin(input, metadata),
-    ],
-    output,
-  }
-}
-
-function createGroupedRolldownOptions(
-  targets: readonly BuildTarget[],
-  metadata: ArtifactBuildMetadata,
-): rolldown.BuildOptions {
-  const firstTarget = targets[0]
-  if (!firstTarget) throw new Error('Cannot compile an empty build group')
-  const userOptions = mergeRolldownOptions(firstTarget.artifact.rolldown) ?? {}
-  const userOutput =
-    typeof userOptions.output === 'object' && userOptions.output
-      ? userOptions.output
-      : {}
-  const inputs = createArtifactInputs(targets)
-  const output: OutputOptions = Object.assign(
-    {
-      sourcemap: true,
-      // When source maps are enabled at startup, every isolate caches these
-      // infrastructure maps. Keep their locations without embedding dependency
-      // source text; application artifacts still include sources, and an
-      // explicit root option wins.
-      sourcemapExcludeSources: true,
-      minify: DEFAULT_PROD_MINIFY,
-      dir: firstTarget.outDir,
-      format: 'esm' as const,
-    },
-    userOutput,
-    {
-      entryFileNames: '[name].js',
-      chunkFileNames: metadata.watch ? '[name].js' : '[name]-[hash].js',
-      assetFileNames: metadata.watch
-        ? createStableWatchAssetFileName
-        : '[name]-[hash][extname]',
-    },
-  )
-
-  return {
-    input: Object.fromEntries(
-      inputs.map((input) => [input.input, input.entry]),
-    ),
-    platform: 'node',
-    ...userOptions,
-    experimental: { chunkOptimization: false, ...userOptions.experimental },
-    external: createExternalOption(
-      firstTarget.bundleDependencies ? undefined : userOptions.external,
-    ),
-    plugins: [
-      createNativeAddonPlugin(),
-      ...normalizePlugins(userOptions.plugins),
-      ...dependencyMapPlugins(firstTarget, output, {
-        ownPackage: NEEM_PACKAGE_DIR,
-      }),
-      createArtifactMetadataPlugin(inputs, metadata),
+      ...dependencyMapPlugins(
+        target,
+        output,
+        infra ? { ownPackage: NEEM_PACKAGE_DIR } : undefined,
+      ),
+      createEntryFilesPlugin(targets, state),
     ],
     output,
   }
@@ -922,9 +798,9 @@ const HOST_RELOADED_TARGETS: ReadonlySet<BuildTarget['kind']> = new Set([
 
 function resolveTargetFileNames(
   target: BuildTarget,
-  metadata: ArtifactBuildMetadata,
+  state: BuildState,
 ): string {
-  if (metadata.watch && !HOST_RELOADED_TARGETS.has(target.kind)) {
+  if (state.watch && !HOST_RELOADED_TARGETS.has(target.kind)) {
     return '[name].js'
   }
   return '[name]-[hash].js'
@@ -983,114 +859,54 @@ function createExternalOption(
   }
 }
 
-function createArtifactInput(target: BuildTarget): ArtifactInput {
-  const entry = toFilePath(target.artifact.entry)
-  return { entry, input: entry }
+const INFRA_NAMES: Partial<Record<BuildTarget['kind'], string>> = {
+  'start-entry': 'start',
+  'worker-entry': 'worker-entry',
+  'host-runner-entry': 'runner-entry',
 }
 
-function createArtifactInputs(
+/** Records the file each entry was written to. */
+function createEntryFilesPlugin(
   targets: readonly BuildTarget[],
-): ArtifactInput[] {
-  return targets.map((target) => {
-    const entry = toFilePath(target.artifact.entry)
-    const input = getArtifactInputName(target)
-    return { entry, input, targetKey: target.key }
-  })
-}
-
-function getArtifactInputName(target: BuildTarget): string {
-  switch (target.kind) {
-    case 'start-entry':
-      return 'start'
-    case 'worker-entry':
-      return 'worker-entry'
-    case 'host-runner-entry':
-      return 'runner-entry'
-    default:
-      return target.artifact.id
-  }
-}
-
-function createResolvedArtifact(
-  target: BuildTarget,
-  bundle: RolldownOutput | undefined,
-  metadata: ArtifactBuildMetadata,
-): NeemResolvedArtifact {
-  const entryChunk = bundle?.output.find(
-    (chunk) =>
-      chunk.type === 'chunk' &&
-      chunk.isEntry &&
-      chunk.fileName &&
-      chunk.facadeModuleId === toFilePath(target.artifact.entry),
-  )
-  const entryFileName = metadata.entryFileName ?? entryChunk?.fileName
-  const groupedEntryFileName = metadata.entryFileNames?.get(target.key)
-  const file = resolve(
-    target.outDir,
-    groupedEntryFileName ?? entryFileName ?? 'index.js',
-  )
-
+  { files }: BuildState,
+): rolldown.RolldownPlugin {
   return {
-    id: target.artifact.id,
-    kind: target.artifact.kind,
-    owner: target.owner,
-    file,
-    outDir: target.outDir,
+    name: 'neem:entry-files',
+    // Once written, so under the name any other plugin left it.
+    writeBundle(_options, bundle) {
+      // A watched build writes again and again: an entry this output lacks must
+      // not be found in an earlier one.
+      files.clear()
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== 'chunk' || !chunk.isEntry) continue
+        const target = targets.find(
+          ({ artifact }) => chunk.facadeModuleId === toFilePath(artifact.entry),
+        )
+        if (target) files.set(target.key, chunk.fileName)
+      }
+    },
   }
 }
 
-function createResolvedTargets(
+function resolveTargets(
   targets: readonly BuildTarget[],
-  bundle: RolldownOutput | undefined,
-  metadata: ArtifactBuildMetadata,
+  { files }: BuildState,
 ): readonly CompiledTarget[] {
   return targets.map((target) => {
-    const artifact = createResolvedArtifact(target, bundle, metadata)
-    return { target, artifact }
-  })
-}
-
-async function mkdirTargetDirs(targets: readonly BuildTarget[]): Promise<void> {
-  const dirs = new Set<string>()
-  for (const { outDir } of targets) dirs.add(outDir)
-
-  await Promise.all(Array.from(dirs, (dir) => mkdir(dir, { recursive: true })))
-}
-
-function createArtifactMetadataPlugin(
-  input: ArtifactInput | readonly ArtifactInput[],
-  metadata: ArtifactBuildMetadata,
-): rolldown.RolldownPlugin {
-  const inputs = Array.isArray(input) ? input : [input]
-  const collect = (bundle: rolldown.OutputBundle) => {
-    for (const input of inputs) {
-      const entryChunk = Object.values(bundle).find(
-        (chunk) =>
-          chunk.type === 'chunk' &&
-          chunk.isEntry &&
-          chunk.fileName &&
-          chunk.facadeModuleId === input.entry,
-      )
-      if (metadata.entryFileNames) {
-        metadata.entryFileNames.set(
-          input.targetKey ?? input.input,
-          entryChunk?.fileName,
-        )
-      } else {
-        metadata.entryFileName = entryChunk?.fileName
-      }
+    const { artifact, key, outDir, owner } = target
+    const file = files.get(key)
+    if (!file) throw new Error(`Neem target [${key}] emitted no entry`)
+    return {
+      target,
+      artifact: {
+        id: artifact.id,
+        kind: artifact.kind,
+        owner,
+        file: resolve(outDir, file),
+        outDir,
+      },
     }
-  }
-
-  return {
-    name: 'neem-entry-metadata',
-    generateBundle(_options, bundle) {
-      collect(bundle)
-    },
-    writeBundle(_options, bundle) {
-      collect(bundle)
-    },
-  } satisfies rolldown.RolldownPlugin
+  })
 }
 
 function createNativeAddonPlugin(): rolldown.RolldownPlugin {

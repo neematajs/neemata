@@ -1,10 +1,12 @@
-import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
 import { dirname, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { rolldown } from 'rolldown'
 import { describe, expect, it } from 'vitest'
 
 import type { BuildEntryResolveOptions } from '../../src/internal/build/resolver.ts'
+import type { NeemRolldownOptions } from '../../src/shared/types.ts'
 import { resolveBuildEntry } from '../../src/internal/build/resolver.ts'
 import { createTempDir } from '../support/temp.ts'
 
@@ -123,6 +125,152 @@ describe('resolveBuildEntry', () => {
     expect(resolveBuildEntry(importer, '@demo/worker')).toBe(
       resolve(root, 'second.ts'),
     )
+  })
+
+  it('finds a relative or absolute entry with or without its extension', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, { 'api.worker.ts': '' })
+    const file = resolve(root, 'api.worker.ts')
+
+    for (const entry of [
+      './api.worker.ts',
+      './api.worker',
+      file,
+      resolve(root, 'api.worker'),
+    ]) {
+      expect(resolveBuildEntry(resolve(root, 'neem.runtime.ts'), entry)).toBe(
+        file,
+      )
+    }
+  })
+
+  it('takes a file URL and refuses any other', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, { 'my worker.ts': '' })
+    const importer = resolve(root, 'neem.runtime.ts')
+    const file = resolve(root, 'my worker.ts')
+
+    expect(resolveBuildEntry(importer, pathToFileURL(file))).toBe(file)
+    expect(() =>
+      resolveBuildEntry(importer, new URL('https://example.com/worker.ts')),
+    ).toThrow('only file: URLs are supported')
+  })
+
+  it('names a symlinked entry by its real path, unless the build keeps symlinks', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, { 'real/worker.ts': '' })
+    await symlink(
+      resolve(root, 'real'),
+      resolve(root, 'linked'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    const importer = resolve(root, 'neem.runtime.ts')
+    const linked = resolve(root, 'linked/worker.ts')
+
+    for (const entry of ['./linked/worker.ts', linked, pathToFileURL(linked)]) {
+      expect(resolveBuildEntry(importer, entry)).toBe(
+        resolve(root, 'real/worker.ts'),
+      )
+      expect(
+        resolveBuildEntry(importer, entry, { resolve: { symlinks: false } }),
+      ).toBe(linked)
+    }
+  })
+
+  it('applies the resolve and tsconfig options of the build', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    const pkg = 'node_modules/@demo/worker'
+    await writeFiles(root, {
+      'tsconfig.json': {
+        include: ['*.ts'],
+        compilerOptions: { customConditions: ['development'] },
+      },
+      [`${pkg}/package.json`]: {
+        exports: {
+          custom: './custom.js',
+          development: './dev.js',
+          default: './index.js',
+        },
+      },
+      [`${pkg}/custom.js`]: '',
+      [`${pkg}/dev.js`]: '',
+      [`${pkg}/index.js`]: '',
+      'neem.runtime.ts': '',
+    })
+    const pick = (options?: BuildEntryResolveOptions) =>
+      resolveBuildEntry(
+        resolve(root, 'neem.runtime.ts'),
+        '@demo/worker',
+        options,
+      )
+
+    expect(pick()).toBe(resolve(root, pkg, 'dev.js'))
+    expect(pick({ tsconfig: false })).toBe(resolve(root, pkg, 'index.js'))
+    expect(pick({ resolve: { conditionNames: ['custom'] } })).toBe(
+      resolve(root, pkg, 'custom.js'),
+    )
+  })
+
+  it('leaves the plugins and externals of the build out of it', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, {
+      'node_modules/@demo/worker/package.json': { exports: './index.js' },
+      'node_modules/@demo/worker/index.js': '',
+    })
+    const options: NeemRolldownOptions = {
+      external: ['@demo/worker'],
+      plugins: {
+        name: 'test:externalize',
+        resolveId: (id) => ({ id, external: true }),
+      },
+    }
+
+    expect(
+      resolveBuildEntry(
+        resolve(root, 'neem.runtime.ts'),
+        '@demo/worker',
+        options,
+      ),
+    ).toBe(resolve(root, 'node_modules/@demo/worker/index.js'))
+  })
+
+  it('falls back to the earlier extensions unless the build sets its own', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, { 'local.mts': '', 'data.node': '' })
+    const importer = resolve(root, 'neem.runtime.ts')
+
+    expect(resolveBuildEntry(importer, './local')).toBe(
+      resolve(root, 'local.mts'),
+    )
+    expect(resolveBuildEntry(importer, './data')).toBe(
+      resolve(root, 'data.node'),
+    )
+    expect(() =>
+      resolveBuildEntry(importer, './local', {
+        resolve: { extensions: ['.ts'] },
+      }),
+    ).toThrow(`Failed to resolve entry [./local] from [${importer}]`)
+  })
+
+  it('says why an entry names no file', async () => {
+    const root = await realpath(await createTempDir('neem-resolver-'))
+    await writeFiles(root, {
+      'node_modules/@demo/worker/package.json': { exports: './index.js' },
+      'node_modules/@demo/worker/index.js': '',
+    })
+    const importer = resolve(root, 'neem.runtime.ts')
+
+    expect(() => resolveBuildEntry(importer, './missing.ts')).toThrow(
+      `Failed to resolve entry [./missing.ts] from [${importer}]: Cannot find module`,
+    )
+    expect(() => resolveBuildEntry(importer, '@demo/worker/sub')).toThrow(
+      '"./sub" is not exported under the conditions',
+    )
+    expect(() =>
+      resolveBuildEntry(importer, '@demo/worker', {
+        tsconfig: './missing.json',
+      }),
+    ).toThrow('Tsconfig not found')
   })
 })
 

@@ -1,4 +1,4 @@
-import { dirname, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import type { ResolveOptions } from 'rolldown/experimental'
 import { ResolverFactory } from 'rolldown/experimental'
@@ -7,6 +7,8 @@ import type {
   NeemArtifactEntry,
   NeemRolldownOptions,
 } from '../../shared/types.ts'
+import type { BuildGraph } from './graph.ts'
+import { toFilePath } from '../utils.ts'
 
 // Rolldown's own resolver, so entries follow the same resolver version and
 // tsconfig handling as the bundle. Since Rolldown 1.5 both apply tsconfig
@@ -25,31 +27,40 @@ export type BuildEntryResolveOptions = Pick<
   'resolve' | 'tsconfig'
 >
 
-export function resolveBuildEntry(
-  importer: string,
-  entry: NeemArtifactEntry | undefined,
-  options?: BuildEntryResolveOptions,
-): NeemArtifactEntry | undefined {
-  if (!entry) return undefined
-  if (entry instanceof URL) return assertFileUrlEntry(entry)
-  if (entry.startsWith('/')) return entry
-  if (entry.startsWith('.')) return resolve(dirname(importer), entry)
-  return resolveImportFile(importer, entry, options)
+/**
+ * Replaces every entry of the graph with the file it names. Apart from the
+ * builds, so an entry that names none fails before the output of an earlier
+ * build is touched.
+ */
+export function resolveGraphEntries(graph: BuildGraph): BuildGraph {
+  for (const { artifact } of graph.targets) {
+    // Neem's own entries come from `import.meta.url`, a real path already.
+    if (!artifact.importer) continue
+    artifact.entry = resolveBuildEntry(
+      artifact.importer,
+      artifact.entry,
+      artifact.rolldown,
+    )
+  }
+  return graph
 }
 
-export function resolveRequiredBuildEntry(
+/**
+ * The file an entry names, as an import of `importer`. Every kind of entry goes
+ * through the resolver: Rolldown knows a module by its real path, with its
+ * extension, and the entry has to be that to be found in the build's output.
+ */
+export function resolveBuildEntry(
   importer: string,
   entry: NeemArtifactEntry,
   options?: BuildEntryResolveOptions,
-): NeemArtifactEntry {
-  return resolveBuildEntry(importer, entry, options) ?? entry
-}
-
-function resolveImportFile(
-  importer: string,
-  specifier: string,
-  options: BuildEntryResolveOptions | undefined,
 ): string {
+  if (entry instanceof URL && entry.protocol !== 'file:') {
+    throw new Error(
+      `Unsupported Neem artifact URL [${entry.href}]: only file: URLs are supported`,
+    )
+  }
+  const specifier = entry instanceof URL ? toFilePath(entry) : entry
   // A fresh resolver per entry: a build has few entries, and a long-lived
   // cache would keep stale tsconfig and package.json reads across rebuilds.
   const resolveOptions = toResolveOptions(options)
@@ -75,7 +86,7 @@ function resolveImportFile(
   }
 
   throw new Error(
-    `Failed to resolve import [${specifier}] from [${importer}]: ${result.error ?? 'unknown resolver error'}`,
+    `Failed to resolve entry [${specifier}] from [${importer}]: ${result.error ?? 'unknown resolver error'}`,
   )
 }
 
@@ -172,11 +183,4 @@ function toTsconfig(
 
 function unique(values: string[]): string[] {
   return [...new Set(values)]
-}
-
-function assertFileUrlEntry(entry: URL): URL {
-  if (entry.protocol === 'file:') return entry
-  throw new Error(
-    `Unsupported Neem artifact URL [${entry.href}]: only file: URLs are supported`,
-  )
 }

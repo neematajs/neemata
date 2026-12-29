@@ -220,6 +220,18 @@ export async function createNeemFixture(
   }
 }
 
+/** Declares the planner and worker of the case's `api` runtime by bare path. */
+export async function dropEntryExtensions(caseDir: string): Promise<void> {
+  const file = resolve(caseDir, 'api.runtime.ts')
+  const content = await readFile(file, 'utf8')
+  await writeFile(
+    file,
+    content
+      .replace("'./api.planner.ts'", "'./api.planner'")
+      .replace("'./api.worker.ts'", "'./api.worker'"),
+  )
+}
+
 /**
  * Writes a `--import` module that fails any load of build or development
  * tooling. A preview build's child process inherits the flag and is exempt:

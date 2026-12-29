@@ -9,6 +9,7 @@ import { assertSafeNeemOutDir, replaceNeemOutput } from '../build/clean.ts'
 import { compileGraph } from '../build/compiler.ts'
 import { resolveNeemRuntimeDeclarations } from '../build/declarations.ts'
 import { createBuildGraph } from '../build/graph.ts'
+import { resolveGraphEntries } from '../build/resolver.ts'
 import {
   createManifest,
   preloadManifestSchema,
@@ -64,12 +65,14 @@ export async function buildNeem(
     configFile,
     config,
   )
-  const graph = createBuildGraph({
-    configFile,
-    outDir,
-    config: resolvedConfig,
-    runtimes: options.runtimes,
-  })
+  const graph = resolveGraphEntries(
+    createBuildGraph({
+      configFile,
+      outDir,
+      config: resolvedConfig,
+      runtimes: options.runtimes,
+    }),
+  )
 
   assertSafeNeemOutDir({ outDir, configDir: dirname(configFile) })
   preloadManifestSchema()

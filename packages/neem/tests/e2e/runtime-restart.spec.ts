@@ -1,4 +1,4 @@
-import { readdir, writeFile } from 'node:fs/promises'
+import { readdir, readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { SpawnedNeem } from './support/e2e.ts'
 import {
   createNeemFixture,
+  dropEntryExtensions,
   editWorkerFile,
   getDistinctFreePorts,
   readRuntimeEvents,
@@ -50,6 +51,21 @@ describe('Neem runtime restart', () => {
         ),
       )
     }
+  }, 60_000)
+
+  it('replaces the instance of a worker entry that accepts its own updates', async () => {
+    const fixture = await createFixture()
+    const worker = resolve(fixture.caseDir, 'api.worker.ts')
+    await writeFileAtomically(
+      worker,
+      `${await readFile(worker, 'utf8')}\nimport.meta.hot?.accept()\n`,
+    )
+    const neem = await startPatchable(fixture)
+    await instances(fixture, neem, 'v1', 1)
+
+    await editMarker(fixture, neem, 'v1', 'v2')
+    await instances(fixture, neem, 'v2', 2)
+    await applied(neem, 1)
   }, 60_000)
 
   it('keeps both threads running after an edit that changes no code', async () => {
@@ -369,6 +385,27 @@ export default defineConfig({
     await replaceInFile(fixture.valueFile, 'marker: !!!', "marker: 'v2'", neem)
     await instances(fixture, neem, 'v2', 2)
     await applied(neem, 1)
+  }, 60_000)
+
+  it('recovers from failed rebuilds of entries declared without extensions', async () => {
+    const fixture = await createFixture()
+    await dropEntryExtensions(fixture.caseDir)
+    const worker = resolve(fixture.caseDir, 'api.worker.ts')
+    const neem = await startPatchable(fixture)
+    await instances(fixture, neem, 'v1', 1)
+
+    await replaceInFile(worker, '  definition,', '  definition: !!!,', neem)
+    await neem.waitForEvent(
+      (event) => event.event === 'watcher:worker-patch-failed',
+      30_000,
+    )
+    await replaceInFile(fixture.valueFile, "marker: 'v1'", "marker: 'v2'")
+    await replaceInFile(worker, '  definition: !!!,', '  definition,', neem)
+    await instances(fixture, neem, 'v2', 2)
+
+    // A planner change restarts the threads from the rebuilt entry files.
+    await replaceInFile(fixture.plannerFile, "label: 'one'", "label: 'changed'")
+    await instances(fixture, neem, 'v2', 1)
   }, 60_000)
 
   it('defers a restart while the worker source fails to build', async () => {

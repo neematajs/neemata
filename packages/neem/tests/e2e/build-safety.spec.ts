@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
@@ -77,6 +77,41 @@ describe('Neem build output safety', () => {
     expect(await build()).toBe(0)
     expect(await output()).toEqual(previous)
   }, 60_000)
+
+  it.each(['build', 'dev'])(
+    'preserves existing output when an entry names no file in %s',
+    async (command) => {
+      const fixture = await createNeemFixture()
+      await mkdir(fixture.outDir, { recursive: true })
+      const previousStart = resolve(fixture.outDir, 'start.js')
+      await writeFile(previousStart, 'previous deploy output\n')
+      const configDir = dirname(fixture.configFile)
+      await writeFile(
+        fixture.configFile,
+        "import { defineConfig } from '@nmtjs/neem'\nexport default defineConfig({ runtimes: ['./entry.runtime.ts'] })\n",
+      )
+      await writeFile(
+        resolve(configDir, 'entry.runtime.ts'),
+        `import { defineRuntime } from '@nmtjs/neem'\nexport default defineRuntime({ name: 'api', planner: './entry.runtime.ts', worker: { entry: './missing.ts' } })\n`,
+      )
+
+      const neem = spawnNeem([
+        command,
+        '--config',
+        fixture.configFile,
+        '--outDir',
+        fixture.outDir,
+      ])
+      const exit = await neem.waitForExit()
+
+      expect(exit.code).not.toBe(0)
+      expect(neem.stderr()).toContain('Failed to resolve entry [./missing.ts]')
+      await expect(readFile(previousStart, 'utf8')).resolves.toBe(
+        'previous deploy output\n',
+      )
+    },
+    60_000,
+  )
 
   it('writes selected runtime names into both manifest runtime maps', async () => {
     const fixture = await createNeemFixture({ config: 'selection' })
