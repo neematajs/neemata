@@ -7,6 +7,7 @@ import * as Fiber from 'effect/Fiber'
 import * as TestClock from 'effect/testing/TestClock'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { RuntimeSnapshot } from '../../../src/internal/manifest/snapshot.ts'
 import { Host } from '../../../src/host.ts'
 import { createHostHooks } from '../../../src/internal/hooks.ts'
 import { Deadline } from '../../../src/internal/lifetime.ts'
@@ -307,4 +308,33 @@ it('keeps ownership and the original failure until the missing runtime reloads',
     await Effect.runPromise(host.stop(Deadline.after(5000)))
   }
   expect(native.stopped).toBe(1)
+})
+
+it.each([
+  {
+    way: 'a full reload',
+    recover: (host: Host, snapshot: RuntimeSnapshot) => host.reload(snapshot),
+  },
+  {
+    way: 'a stop and a start',
+    recover: (host: Host) =>
+      Effect.andThen(host.stop(Deadline.after(5000)), host.start()),
+  },
+])('recovers from a failed runtime reload by $way', async ({ recover }) => {
+  const { snapshot } = createSupervisor({ plan: [] })
+  const hooks = createHostHooks()
+  const host = new Host({ snapshot, hooks })
+  try {
+    await Effect.runPromise(host.start())
+    const remove = hooks.hook('runtime:start', () => {
+      throw new Error('broken app')
+    })
+    await Effect.runPromise(host.reloadRuntime('app', snapshot))
+    remove()
+    expect(host.getHealth().ready).toBe(false)
+    await Effect.runPromise(recover(host, snapshot))
+    expect(host.getHealth()).toMatchObject({ state: 'running', ready: true })
+  } finally {
+    await Effect.runPromise(host.stop(Deadline.after(5000)))
+  }
 })
