@@ -66,7 +66,7 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "rolldown": "catalog:",
-    "vite": "8.4.1"
+    "vite": "8.4.6"
   },
   "files": [
     "dist",

@@ -21,14 +21,7 @@ export default createViteRuntime({
   into the artifact's `app/` directory; the prod worker serves it with an
   srvx-based static server (bundled into the artifact) and never imports vite.
 - `neem preview` — the same production build and server with linked browser
-  source maps, unless the app sets its own: `build.sourcemap`, or one Vite
-  ranks higher (`environments.client.build`, a Rolldown output's `sourcemap`).
-  Regular builds keep Vite's default of no maps unless Neem's
-  `build.sourcemap` is set.
-
-With Vite 8.4.2 through 8.4.6, setting `sourcemap` only on a Rolldown
-output can leave TypeScript sources out of the map. For a single output,
-set `build.sourcemap` in the app's Vite config instead.
+  source maps by default.
 
 The dev/prod split is done at bundle time: the plugin resolves the
 `neem-vite:impl` virtual module to `neem/dev.ts` when the worker is built by
@@ -39,3 +32,39 @@ neither artifact carries the other mode's code or any mode flags.
 See `playground/` for a runnable example (`pnpm run playground:dev`,
 `pnpm run playground:build`, `pnpm run playground:start`). `pnpm test` builds
 and previews a copy of it.
+
+## Browser source maps
+
+`neem build` keeps Vite's default of no maps. Neem's `build.sourcemap`
+overrides the default for both build and preview. The app's Vite
+[`build.sourcemap`](https://vite.dev/config/build-options.html#build-sourcemap)
+takes precedence, and `environments.client.build.sourcemap` overrides it.
+Use `true` for linked maps, `'hidden'` for separate maps without a link,
+`'inline'` to embed them, or `false` to opt out even in preview.
+
+Move `sourcemap` from `build.rolldownOptions.output` (or the legacy
+`build.rollupOptions.output`) to `build.sourcemap` in `vite.config.ts`.
+The same change applies inside `environments.client`. Vite 8.4.2–8.4.6
+can emit a map with empty sources and mappings for an output-only request
+because the TypeScript transform reads the build setting. Preview's default
+can hide this problem until a regular build.
+
+The build setting also applies to web workers and all outputs that inherit
+it. Neem never promotes an output request to the whole build. For mixed
+outputs, Vite 8.4.6 honors an explicit `false` on the output to exclude,
+even though Vite does not officially support output-level source maps.
+
+```ts
+// vite.config.ts
+export default {
+  build: {
+    sourcemap: 'hidden',
+    rolldownOptions: {
+      output: [
+        { entryFileNames: 'assets/mapped.js' },
+        { entryFileNames: 'assets/plain.js', sourcemap: false },
+      ],
+    },
+  },
+}
+```

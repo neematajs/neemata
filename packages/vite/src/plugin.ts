@@ -125,10 +125,10 @@ export function neemViteArtifactPlugin(
 }
 
 /**
- * Neem's map setting for the command (see `NeemBuildContext.sourcemap`)
- * applies only where the app sets none: an app `build.sourcemap` wins, and
- * Vite's own precedence lets a client environment's `build.sourcemap` or a
- * Rolldown output-level `sourcemap` win over it too.
+ * Default only Vite's build setting. Vite applies client overrides and uses
+ * the result for TypeScript transforms and web workers. An output override
+ * only controls emission. Promoting it would also enable maps for sibling
+ * outputs and workers. Vite already warns about unsupported output settings.
  */
 function withDefaultSourceMaps(
   config: Vite.InlineConfig,

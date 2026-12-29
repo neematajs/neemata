@@ -1,4 +1,5 @@
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   readdir,
@@ -6,17 +7,17 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises'
+import { SourceMap } from 'node:module'
 import { resolve } from 'node:path'
 
 import type { NeemBuildContext } from '@nmtjs/neem'
-import { afterAll, beforeAll, expect, it } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 
 import { neemViteArtifactPlugin } from '../../src/plugin.ts'
 
 // Real Vite builds through the artifact plugin's hooks, without the Neem CLI:
 // `preview.spec.ts` covers how the CLI reaches the plugin, this covers where
-// app config shapes and Neem's setting meet. Vite 8.4.2–8.4.6 emitted maps
-// with no TypeScript sources for output-only settings, hence the 8.4.1 dev pin.
+// app config shapes and Neem's setting meet.
 type ArtifactHooks = {
   configureNeemBuild(context: NeemBuildContext): void
   writeBundle(
@@ -27,8 +28,6 @@ type ArtifactHooks = {
 
 type Maps = 'none' | 'hidden' | 'linked'
 
-// A regular build gets no Neem setting (Vite's default applies), a preview
-// gets maps on: either way an app setting at any level Vite reads wins.
 const cases: readonly {
   name: string
   config: object
@@ -43,37 +42,28 @@ const cases: readonly {
     preview: 'hidden',
   },
   {
+    name: 'top-level opt-out',
+    config: { build: { sourcemap: false } },
+    build: 'none',
+    preview: 'none',
+  },
+  {
     name: 'client environment',
+    config: {
+      build: { sourcemap: false },
+      environments: { client: { build: { sourcemap: true } } },
+    },
+    build: 'linked',
+    preview: 'linked',
+  },
+  {
+    name: 'client opt-out',
     config: { environments: { client: { build: { sourcemap: false } } } },
     build: 'none',
     preview: 'none',
   },
   {
-    name: 'client rolldown output',
-    config: {
-      environments: {
-        client: {
-          build: { rolldownOptions: { output: { sourcemap: 'hidden' } } },
-        },
-      },
-    },
-    build: 'hidden',
-    preview: 'hidden',
-  },
-  {
-    name: 'rolldown output',
-    config: { build: { rolldownOptions: { output: { sourcemap: 'hidden' } } } },
-    build: 'hidden',
-    preview: 'hidden',
-  },
-  {
-    name: 'legacy rollup output array with maps',
-    config: { build: { rollupOptions: { output: [{ sourcemap: true }] } } },
-    build: 'linked',
-    preview: 'linked',
-  },
-  {
-    name: 'legacy rollup output array',
+    name: 'legacy rollup output array opt-out',
     config: { build: { rollupOptions: { output: [{ sourcemap: false }] } } },
     build: 'none',
     preview: 'none',
@@ -107,25 +97,100 @@ it("follows Neem's explicit setting where the app sets none", async () => {
   expect(await buildMaps(root, 'build', 'hidden')).toBe('hidden')
 }, 60_000)
 
-it('maps the original TypeScript only for the output requesting it', async () => {
+it('keeps an explicit Vite setting when Neem disables maps', async () => {
+  const root = await createApp('vite override', { build: { sourcemap: true } })
+  expect(await buildMaps(root, 'preview', false)).toBe('linked')
+}, 60_000)
+
+it.each([
+  {
+    name: 'rolldown output',
+    config: { build: { rolldownOptions: { output: { sourcemap: 'hidden' } } } },
+    expected: 'hidden',
+  },
+  {
+    name: 'client rolldown output',
+    config: {
+      environments: {
+        client: {
+          build: { rolldownOptions: { output: { sourcemap: 'hidden' } } },
+        },
+      },
+    },
+    expected: 'hidden',
+  },
+  {
+    name: 'legacy rollup output array',
+    config: { build: { rollupOptions: { output: [{ sourcemap: true }] } } },
+    expected: 'linked',
+  },
+])(
+  'preserves $name when Neem enables TypeScript maps',
+  async ({ name, config, expected }) => {
+    const root = await createApp(name, config)
+    expect(await buildMaps(root, 'build', 'hidden')).toBe(expected)
+    expect(await buildMaps(root, 'preview', true)).toBe(expected)
+  },
+  60_000,
+)
+
+it('maps the original TypeScript only for outputs that inherit build.sourcemap', async () => {
   const root = await createApp('mixed outputs', {
     build: {
+      sourcemap: 'hidden',
       rolldownOptions: {
         output: [
-          { entryFileNames: 'assets/mapped.js', sourcemap: true },
-          { entryFileNames: 'assets/plain.js' },
+          { entryFileNames: 'assets/mapped.js' },
+          { entryFileNames: 'assets/plain.js', sourcemap: false },
         ],
       },
     },
   })
   const { assets, maps } = await build(root, 'build', undefined)
-  expect(await readdir(assets)).toContain('plain.js')
   expect(maps).toEqual(['mapped.js.map'])
-  const map = JSON.parse(
-    await readFile(resolve(assets, 'mapped.js.map'), 'utf8'),
+  expect(await readMap(assets, 'mapped.js')).toBe('hidden')
+  expect(await readFile(resolve(assets, 'plain.js'), 'utf8')).not.toContain(
+    'sourceMappingURL',
   )
-  expect(map.sources).toContainEqual(expect.stringMatching(/src\/main\.ts$/))
 }, 60_000)
+
+it.each(['single', 'mixed'])(
+  'warns once for a map requested only on a %s output without mapping other bundles',
+  async (kind) => {
+    const mapped = { entryFileNames: 'assets/mapped.js', sourcemap: true }
+    const output =
+      kind === 'single'
+        ? mapped
+        : [mapped, { entryFileNames: 'assets/plain.js' }]
+    const root = await createApp(`output only ${kind}`, {
+      build: { rolldownOptions: { output } },
+    })
+    await appendFile(
+      resolve(root, 'src/main.ts'),
+      'new Worker(new URL("./worker.ts", import.meta.url))',
+    )
+    await writeFile(resolve(root, 'src/worker.ts'), 'self.postMessage("ready")')
+
+    // Vite can emit an unusable map here. It must direct users to the
+    // build setting without Neem duplicating the warning or broadening it.
+    using warn = vi.spyOn(console, 'warn')
+    const { assets, files, maps } = await build(root, 'build', undefined)
+    const worker = files.find((file) => /^worker-.*\.js$/.test(file))
+    if (!worker) throw new Error(`No worker in ${assets}`)
+    expect(maps).toEqual(['mapped.js.map'])
+    for (const script of kind === 'single' ? [worker] : [worker, 'plain.js']) {
+      expect(await readFile(resolve(assets, script), 'utf8')).not.toContain(
+        'sourceMappingURL',
+      )
+    }
+    const advice = warn.mock.calls.filter(([message]) =>
+      String(message).includes('build.sourcemap'),
+    )
+    expect(advice).toHaveLength(1)
+    expect(advice[0]![0]).toContain('output.sourcemap')
+  },
+  60_000,
+)
 
 async function createApp(name: string, config: object): Promise<string> {
   const root = resolve(tmpDir, name.replaceAll(' ', '-'))
@@ -136,7 +201,7 @@ async function createApp(name: string, config: object): Promise<string> {
   )
   await writeFile(
     resolve(root, 'src/main.ts'),
-    'document.querySelector("#app")!.textContent = "maps"',
+    'const app: Element = document.querySelector("#app")!\napp.textContent = "maps"\n',
   )
   await writeFile(
     resolve(root, 'vite.config.ts'),
@@ -150,16 +215,36 @@ async function buildMaps(
   command: NeemBuildContext['command'],
   sourcemap: NeemBuildContext['sourcemap'],
 ): Promise<Maps> {
-  const { assets, script, maps, linked } = await build(root, command, sourcemap)
-  if (maps.length === 0) return 'none'
-  expect(maps).toEqual([`${script}.map`])
-  const map = JSON.parse(await readFile(resolve(assets, maps[0]!), 'utf8')) as {
-    sources: string[]
+  const { assets, files, maps } = await build(root, command, sourcemap)
+  const script = files.find((file) => file.endsWith('.js'))
+  if (!script) throw new Error(`No script in ${assets}`)
+  if (maps.length === 0) {
+    expect(await readFile(resolve(assets, script), 'utf8')).not.toContain(
+      'sourceMappingURL',
+    )
+    return 'none'
   }
-  expect(map.sources).toEqual(
-    expect.arrayContaining([expect.stringMatching(/src\/main\.ts$/)]),
+  expect(maps).toEqual([`${script}.map`])
+  return readMap(assets, script)
+}
+
+async function readMap(assets: string, script: string): Promise<Maps> {
+  const source = await readFile(resolve(assets, script), 'utf8')
+  const map = new SourceMap(
+    JSON.parse(await readFile(resolve(assets, `${script}.map`), 'utf8')),
   )
-  return linked ? 'linked' : 'hidden'
+  // Trace the assignment back to the second TS line, so a map with a
+  // sources list but no usable mappings can't pass.
+  const index = source.indexOf('textContent')
+  expect(index).toBeGreaterThanOrEqual(0)
+  const lines = source.slice(0, index).split('\n')
+  expect(map.findEntry(lines.length - 1, lines.at(-1)!.length)).toMatchObject({
+    originalSource: expect.stringMatching(/src\/main\.ts$/),
+    originalLine: 1,
+  })
+  if (!source.includes('sourceMappingURL')) return 'hidden'
+  expect(source).toContain(`//# sourceMappingURL=${script}.map`)
+  return 'linked'
 }
 
 async function build(
@@ -170,17 +255,9 @@ async function build(
   const plugin = neemViteArtifactPlugin({ root }) as unknown as ArtifactHooks
   plugin.configureNeemBuild({ command, mode: 'production', sourcemap })
   const dir = resolve(root, `out-${command}-${String(sourcemap)}`)
-  await plugin.writeBundle.call({ warn: () => {} }, { dir })
+  await plugin.writeBundle.call({ warn: console.warn }, { dir })
 
   const assets = resolve(dir, 'app/assets')
   const files = await readdir(assets)
-  const script = files.find((file) => file.endsWith('.js'))
-  if (!script) throw new Error(`No script in ${assets}`)
-  const source = await readFile(resolve(assets, script), 'utf8')
-  return {
-    assets,
-    script,
-    maps: files.filter((file) => file.endsWith('.map')),
-    linked: source.includes(`//# sourceMappingURL=${script}.map`),
-  }
+  return { assets, files, maps: files.filter((file) => file.endsWith('.map')) }
 }
