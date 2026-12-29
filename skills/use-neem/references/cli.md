@@ -35,7 +35,8 @@ neem start [runtime[,runtime...]] [--config <file>] [--outDir <dir>]
   memory only once it is warm.
 - A build that fails puts the previous output back. While it runs, that output
   waits in `.neem-previous` inside the output directory; a killed build leaves
-  it there, and the next build restores it or replaces it.
+  it there, and the next build restores it or replaces it. Leave that directory
+  alone until then: it may hold the only whole output.
 
 ## Runtime Selection
 
