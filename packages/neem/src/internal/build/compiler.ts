@@ -874,6 +874,9 @@ function createEntryFilesPlugin(
     name: 'neem:entry-files',
     // Once written, so under the name any other plugin left it.
     writeBundle(_options, bundle) {
+      // A watched build writes again and again: an entry this output lacks must
+      // not be found in an earlier one.
+      files.clear()
       for (const chunk of Object.values(bundle)) {
         if (chunk.type !== 'chunk' || !chunk.isEntry) continue
         const target = targets.find(

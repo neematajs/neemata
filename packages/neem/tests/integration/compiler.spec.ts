@@ -471,6 +471,55 @@ describe('Neem compiler', () => {
     expect(onError).toHaveBeenCalledTimes(1)
   })
 
+  it(
+    'reports a rebuild that writes no entry, and recovers with the next edit',
+    async () => {
+      const { watch } =
+        await vi.importActual<typeof import('rolldown')>('rolldown')
+      rolldownMock.watch.mockImplementation(watch)
+      const target = await createTarget()
+      const entry = String(target.artifact.entry)
+      await writeFile(entry, "export default 'first'\n")
+      target.artifact.rolldown = {
+        plugins: [
+          {
+            name: 'test:drop-entry',
+            generateBundle(_options, bundle) {
+              for (const [name, chunk] of Object.entries(bundle)) {
+                if (chunk.type === 'chunk' && chunk.code.includes('dropped')) {
+                  delete bundle[name]
+                }
+              }
+            },
+          },
+        ],
+      }
+      let reported = createFuture<string>()
+      const watcher = watchTargets([target], {
+        onRebuild: async ({ compiled }) =>
+          reported.resolve(await readFile(compiled[0]!.artifact.file, 'utf8')),
+        onError: (error) => reported.resolve(error.message),
+      })
+      const edit = (value: string) => {
+        reported = createFuture<string>()
+        return editUntilReported(
+          entry,
+          `export default '${value}'`,
+          () => reported.promise,
+        )
+      }
+      try {
+        const [first] = await watcher.ready
+        expect(await readFile(first!.artifact.file, 'utf8')).toContain('first')
+        expect(await edit('dropped')).toContain('emitted no entry')
+        expect(await edit('third')).toContain('third')
+      } finally {
+        await watcher.close()
+      }
+    },
+    DEV_ENGINE_TEST_TIMEOUT_MS,
+  )
+
   it('does not set a default watcher build delay', async () => {
     const target = await createTarget()
     rolldownMock.watch.mockReturnValue(createWatcher())
