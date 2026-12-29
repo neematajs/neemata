@@ -15,10 +15,8 @@ import { restoreBase } from '../nuxt-loader.ts'
 type NodeHandler = (req: IncomingMessage, res: ServerResponse) => void
 
 /**
- * Production implementation behind `neem-nuxt:impl`: hosts the nitro `node`
- * preset output that the artifact plugin wrote next to the worker bundle.
- * That preset exports a request listener and deliberately ships without
- * static serving, so the worker serves `public/` itself (hashed assets with
+ * The artifact plugin writes Nitro's embeddable handler next to the
+ * worker bundle. The worker serves `public/` itself (hashed assets with
  * immutable caching) and falls through to the nitro listener for SSR. The
  * app directory is found relative to the bundle, so the artifact stays
  * relocatable and self-contained.
@@ -46,13 +44,14 @@ const createNuxtProdRuntime: NeemNuxtRuntimeFactory = (ctx, options) => {
         )
       }
       const entry = (await import(pathToFileURL(entryPath).href)) as {
+        middleware?: NodeHandler
         listener?: NodeHandler
         handler?: NodeHandler
       }
-      const listener = entry.listener ?? entry.handler
+      const listener = entry.middleware ?? entry.listener ?? entry.handler
       if (typeof listener !== 'function') {
         throw new Error(
-          'Nitro server entry exports no listener/handler; the neem-nuxt prototype supports the nitropack v2 "node" preset only',
+          'Nitro server entry exports no middleware, listener or handler. Expected the node-middleware or node-listener preset.',
         )
       }
 
@@ -73,9 +72,8 @@ const createNuxtProdRuntime: NeemNuxtRuntimeFactory = (ctx, options) => {
       })
       server = instance
 
-      // App-level WebSocket routes need nitro's experimental crossws hooks
-      // wired through the entry's `websocket` export — not covered by the
-      // prototype; refuse upgrades instead of leaving sockets hanging.
+      // App-level WebSocket routes require separate Nitro upgrade hooks.
+      // Refuse upgrades until those are wired so sockets cannot hang.
       instance.on('upgrade', (_req, socket) => socket.destroy())
 
       await new Promise<void>((resolve, reject) => {

@@ -212,6 +212,7 @@ describe('applyNuxtSourceMaps', () => {
       { vite: { $server: { build: { sourcemap: true } } } },
       { vite: { environments: { ssr: { build: { sourcemap: true } } } } },
       { nitro: { sourceMap: true } },
+      { nitro: { sourcemap: true } },
       { nitro: { rollupConfig: { output: { sourcemap: 'hidden' } } } },
     ]) {
       expect(apply(false, resolved)).toEqual({ client: false, server: true })
