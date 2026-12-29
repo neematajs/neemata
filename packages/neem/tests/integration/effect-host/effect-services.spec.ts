@@ -156,9 +156,13 @@ describe('Effect service ownership', () => {
       } else {
         expect(events).toEqual([
           'acquire',
-          ...(mode === 'ready' ? ['dispose'] : []),
+          ...(mode === 'ready' ? ['dispose'] : ['interrupt', 'cleanup']),
           'release',
         ])
+        // Nor does it go on later, when it would have used the resource.
+        const settled = [...events]
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        expect(events).toEqual(settled)
       }
     },
   )

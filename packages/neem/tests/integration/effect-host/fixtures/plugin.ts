@@ -21,7 +21,18 @@ export default definePluginHooks(({ options }) => {
           events.push('release')
         }),
     )
-    if (hang) yield* Effect.never
+    if (hang) {
+      yield* Effect.sleep(400).pipe(
+        Effect.andThen(Effect.sync(() => events.push('use'))),
+        Effect.onInterrupt(() =>
+          Effect.gen(function* () {
+            events.push('interrupt')
+            yield* Effect.sleep(20)
+            events.push('cleanup')
+          }),
+        ),
+      )
+    }
     return { dispose }
   })
 })
