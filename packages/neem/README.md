@@ -80,6 +80,11 @@ The default production logger, which `neem start`, `neem preview`, and a built
 `logger: { format: 'pretty' }` to keep the text.
 `neem dev` still prints coloured text.
 
+A plugin now has a time limit to start: `lifecycle.hookTimeout`, 5 seconds by
+default, for importing its entry and again for its factory. One that takes longer
+fails the server's start, where Neem used to wait for it. Raise the limit for a
+plugin that needs more; it applies to every hook as well.
+
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
 Effect resources. Embedded hooks use `createHostHooks()` from `@nmtjs/neem/host`.
@@ -274,6 +279,10 @@ an Effect callback stops and later callbacks do not run, while a promise
 already returned cannot be cancelled and is only no longer waited for. A
 plugin's cleanup (`dispose` plus the resources of an Effect factory) has the
 same bound.
+The import of a plugin's entry and the call of its factory have that bound too,
+each for itself. An Effect factory that runs out is interrupted, and its cleanup
+finishes before its resources are released. A promise goes on, and what it
+returns late is disposed at once.
 Plugin acquisitions register disposal immediately, including partial startup.
 `definePluginHooks` from this package also accepts Effect factories using
 `acquireRelease`; their resources belong to a plugin scope closed within the

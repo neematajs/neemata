@@ -122,6 +122,7 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
     let transportError: Error | undefined
     let exitCode: number | undefined
     let native: NodeWorker | undefined
+    let terminated = false
     let earlyError: Error | undefined
     let stopBudget: number | undefined
     let listened = false
@@ -147,6 +148,14 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
               )
             }
             if (stopError) return yield* Effect.die(stopError)
+            // A worker may exit on its own without reporting why.
+            if (exit.value !== 0 && !reported && !terminated) {
+              return yield* Effect.die(
+                new Error(
+                  `${options.label} exited with code [${exit.value}] during shutdown`,
+                ),
+              )
+            }
           }),
         ).pipe(Scope.provide(lifetime.scope)),
       listen: ({ port, emit, deferred, scope }) => {
@@ -351,7 +360,10 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
       }),
     )
 
-    const terminate = () => void native?.terminate().catch(() => 0)
+    const terminate = () => {
+      terminated = true
+      void native?.terminate().catch(() => 0)
+    }
     return { client, exited, terminate }
   })
 

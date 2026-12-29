@@ -118,31 +118,54 @@ describe('Effect service ownership', () => {
     expect(seen).toEqual([1, 2, 3])
   })
 
-  it('owns resources acquired by an Effect plugin factory', async () => {
-    const seen: string[] = []
-    const key = 'neem-scoped-plugin-test'
-    Reflect.set(globalThis, key, seen)
-    try {
-      const { snapshot } = createSupervisor({ plan: [] })
+  it.each(['ready', 'hung Effect', 'late Promise'])(
+    'owns plugin resources during acquisition (%s)',
+    async (mode) => {
+      const events: string[] = []
+      const gate =
+        mode === 'late Promise' ? Promise.withResolvers<void>() : undefined
+      const { snapshot } = createSupervisor({ plan: [], hookTimeout: 200 })
       snapshot.outDir = fileURLToPath(new URL('./fixtures/', import.meta.url))
       snapshot.manifest.plugins = [
-        { name: 'scoped', entry: { file: 'plugin.ts' }, options: { key } },
+        {
+          name: 'scoped',
+          entry: { file: 'plugin.ts' },
+          options: {
+            events,
+            hang: mode === 'hung Effect',
+            gate: gate?.promise,
+          },
+        },
       ]
       const lifetime = Lifetime.make(1000)
-      await Effect.runPromise(
+      const acquisition = Effect.runPromise(
         acquirePlugins(snapshot, createHostHooks(), lifetime, () => {
           throw new Error('unused')
         }),
       )
-      expect(seen).toEqual(['acquire'])
+      if (mode === 'ready') {
+        await acquisition
+        expect(events).toEqual(['acquire'])
+      } else await expect(acquisition).rejects.toThrow('scoped:factory')
       expect(
         await Effect.runPromise(lifetime.close(Deadline.after(1000))),
       ).toEqual([])
-      expect(seen).toEqual(['acquire', 'dispose', 'release'])
-    } finally {
-      Reflect.deleteProperty(globalThis, key)
-    }
-  })
+      if (gate) {
+        gate.resolve()
+        await expect.poll(() => events).toEqual(['dispose'])
+      } else {
+        expect(events).toEqual([
+          'acquire',
+          ...(mode === 'ready' ? ['dispose'] : ['interrupt', 'cleanup']),
+          'release',
+        ])
+        // Nor does it go on later, when it would have used the resource.
+        const settled = [...events]
+        await new Promise((resolve) => setTimeout(resolve, 400))
+        expect(events).toEqual(settled)
+      }
+    },
+  )
 
   it('disposes acquired plugins when a later factory fails, then external hooks', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'neem-plugins-'))

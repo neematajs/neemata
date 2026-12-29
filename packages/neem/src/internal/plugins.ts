@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 
 import * as Effect from 'effect/Effect'
+import * as Fiber from 'effect/Fiber'
 import * as Scope from 'effect/Scope'
 
 import type {
@@ -44,12 +45,17 @@ export const acquirePlugins = (
         ),
       ),
     )
+    const { hookTimeout } = lifecycleOf(snapshot)
     for (const plugin of snapshot.manifest.plugins ?? []) {
       if (!plugin.entry) continue
-      const factory = yield* attempt(() =>
-        importDefault<PluginFactory>(
-          resolve(snapshot.outDir, plugin.entry!.file),
+      const factory = yield* withHookTimeout(
+        `${plugin.name}:import`,
+        attempt(() =>
+          importDefault<PluginFactory>(
+            resolve(snapshot.outDir, plugin.entry!.file),
+          ),
         ),
+        hookTimeout,
       )
       if (typeof factory !== 'function')
         return yield* Effect.fail(
@@ -63,29 +69,52 @@ export const acquirePlugins = (
       const scope = yield* boundedScope(
         lifetime,
         `Plugin [${plugin.name}]`,
-        lifecycleOf(snapshot).hookTimeout,
+        hookTimeout,
       )
-      const pluginHooks = yield* Effect.acquireRelease(
-        invoke(() =>
-          factory({
+      // Keep the acquisition in the owned scope. A late promise still installs
+      // its finalizer on the closed scope and immediately disposes its result.
+      const acquire = Effect.acquireRelease(
+        invoke(() => {
+          const result = factory({
             name: plugin.name,
             mode: snapshot.mode,
             options: plugin.options,
             logger: childLogger(snapshot.logger, 'neem'),
             getHealth,
-          }),
-        ),
+          })
+          if (!Effect.isEffect(result)) return result
+          // Acquiring cannot be interrupted, so an Effect runs in a fiber of its
+          // own that can be: one that ran out of time must not go on with
+          // resources already released. Registered after their scope, it has
+          // ended, its interruption cleanup included, before they are.
+          return Effect.gen(function* () {
+            const resources = yield* Scope.fork(scope)
+            const fiber = yield* Effect.forkIn(
+              Scope.provide(result, resources),
+              scope,
+            )
+            return yield* Fiber.join(fiber).pipe(
+              Effect.onInterrupt(() => Fiber.interrupt(fiber)),
+              Effect.interruptible,
+            )
+          })
+        }),
         (callbacks) =>
           releaseStep(
             `Plugin [${plugin.name}] disposal`,
             withHookTimeout(
               `${plugin.name}:dispose`,
               invoke(() => callbacks.dispose?.({ mode: snapshot.mode })),
-              lifecycleOf(snapshot).hookTimeout,
+              hookTimeout,
             ),
             lifetime.deadline(),
           ),
       ).pipe(Scope.provide(scope))
+      const pluginHooks = yield* withHookTimeout(
+        `${plugin.name}:factory`,
+        acquire,
+        hookTimeout,
+      )
       yield* Effect.acquireRelease(
         Effect.sync(() => hooks.addHooks(pluginHooks)),
         (remove) => Effect.sync(remove),
