@@ -98,6 +98,50 @@ jobs:
           pnpm run test:e2e --reporter=agent --reporter=github-actions
           pnpm --filter @nmtjs/neem run test:stress --reporter=agent --reporter=github-actions
 
+  # The main matrix keeps the locked Nuxt 4 / Nitro 2 install. Nuxt 4.7
+  # exercises Nitro 3's standalone fetch handler, Nuxt 5 its Vite handler.
+  tests-nuxt:
+    needs: [lint]
+    name: Tests (Nuxt ${{ matrix.nuxt }}, Nitro ${{ matrix.nitro }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nuxt: 4.7.1
+            nitro: 3
+            workspace: nitro@3.0.26122300
+          - nuxt: 5.0.0-alpha.1
+            nitro: 2
+            packages: vue@3.5.48 vue-router@5.7.7 nitropack@2.14.0 @nuxt/nitropack-server@5.0.0-alpha.1
+          - nuxt: 5.0.0-alpha.1
+            nitro: 3
+            packages: vue@3.5.48 vue-router@5.7.7 nitro@3.0.26122300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: >-
+          pnpm --filter @nmtjs/nuxt add -DE
+          nuxt@${{ matrix.nuxt }} ${{ matrix.packages }}
+      # Nuxt 4.7 checks the app and workspace manifests. The nested test
+      # apps have no package.json of their own.
+      - if: matrix.workspace
+        run: pnpm add -wDE ${{ matrix.workspace }}
+      # A sibling's hoisted Nitro 3 must not change a Nitro 2 app's preset.
+      - if: matrix.nitro == 2
+        run: pnpm --filter @nmtjs/vite add -DE nitro@3.0.26122300
+      - run: pnpm build
+      - run: pnpm exec vitest run --project 'nuxt:*' --reporter=agent --reporter=github-actions
+        env:
+          NEEM_TEST_NITRO: ${{ matrix.nitro }}
+
   # prom-client's engines still include Node 22, which the main test matrix doesn't cover.
   tests-prom-client-node22:
     needs: [lint]

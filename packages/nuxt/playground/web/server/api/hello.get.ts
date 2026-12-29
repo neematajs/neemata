@@ -1,6 +1,8 @@
+import { defineEventHandler } from 'nuxt/server'
+
 export default defineEventHandler((event) => {
   return {
     message: 'hello from nitro',
-    method: event.method,
+    method: event.req.method,
   }
 })

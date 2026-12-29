@@ -24,6 +24,7 @@ export type NuxtInstance = {
       https?: unknown
     }
     dev: boolean
+    server?: { builder?: string }
     vite?: { server?: Record<string, unknown> } & NuxtMapOptions['vite']
     nitro?: NuxtMapOptions['nitro']
     // `string` covers `hidden` and the probe's marker before it is replaced.
@@ -39,8 +40,8 @@ export type NuxtInstance = {
 }
 
 /**
- * nitropack v2 exposes an h3 `app`; nitro v3 moves to `fetch`. The preset
- * feature-detects like nuxt/cli does — `handler` first, then `app`.
+ * Nuxt's Vite environment exposes a Node handler. Standalone Nitro dev
+ * servers expose fetch (v3) or an h3 app (v2).
  */
 export type NuxtDevServerLike = {
   handler?: (req: IncomingMessage, res: ServerResponse) => void
@@ -50,6 +51,8 @@ export type NuxtDevServerLike = {
 }
 
 export type NuxtKitModule = {
+  // Older Nuxt 4 releases only supported Nitro 2.
+  getNitroVersion?: (nuxt: NuxtInstance) => number | undefined
   loadNuxt: (options: {
     cwd: string
     dev?: boolean
@@ -88,19 +91,29 @@ type H3Module = {
  * from the same h3 instance that built `nuxt.server.app` — a bare h3 import
  * could land on a different major with an incompatible app shape.
  */
-export async function importH3From(root: string): Promise<H3Module> {
-  const nuxtRequire = createRequire(resolveNuxtPackage(root))
+export async function importH3From(
+  root: string,
+  builder?: string,
+): Promise<H3Module> {
+  // With Nuxt 5's Nitro 2 builder the app provides nitropack. Nuxt's own
+  // @nuxt/nitro-server belongs to Nitro 3 and may resolve a different h3.
+  const appProvidesNitro = builder === '@nuxt/nitropack-server'
+  const resolveFrom = createRequire(
+    appProvidesNitro ? join(root, 'package.json') : resolveNuxtPackage(root),
+  )
+  const packages = appProvidesNitro
+    ? ['nitropack']
+    : ['@nuxt/nitro-server', 'nitropack']
   let nitroEntry: string | undefined
-  // Nuxt 4 ships nitro as @nuxt/nitro-server; nuxt 3 depends on nitropack.
-  for (const pkg of ['@nuxt/nitro-server', 'nitropack']) {
+  for (const pkg of packages) {
     try {
-      nitroEntry = nuxtRequire.resolve(`${pkg}/package.json`)
+      nitroEntry = resolveFrom.resolve(`${pkg}/package.json`)
       break
     } catch {}
   }
   if (!nitroEntry) {
     throw new Error(
-      `Failed to resolve nitro (@nuxt/nitro-server or nitropack) from the nuxt installation at [${root}]`,
+      `Failed to resolve Nitro (${packages.join(' or ')}) for the Nuxt app at [${root}]`,
     )
   }
   const nitroRequire = createRequire(nitroEntry)
@@ -290,7 +303,11 @@ type NuxtMapOptions = {
     // Under Nuxt's `experimental.viteEnvironmentApi`.
     environments?: Partial<Record<'client' | 'ssr', { build?: ViteBuildMaps }>>
   }
-  nitro?: { sourceMap?: unknown; rollupConfig?: { output?: OutputMaps } }
+  nitro?: {
+    sourceMap?: unknown
+    sourcemap?: unknown
+    rollupConfig?: { output?: OutputMaps }
+  }
 }
 
 // Marks a side no config source sets. It never reaches Nuxt's modules:
@@ -314,7 +331,7 @@ export function nuxtSourceMapProbe(
  * Applies Neem's map setting to each side, browser (`client`) and Nitro
  * (`server`), that the app leaves unset, after loading Nuxt with
  * `nuxtSourceMapProbe` and before `ready()`: modules and builders derive
- * `nitro.sourceMap` and Vite's `build.sourcemap` from it later.
+ * Nitro and Vite map settings from it later.
  *
  * Turning a side on still lets the app's own Nitro or Vite setting refine it.
  * Turning one off would override those, so a side the app sets maps for at
@@ -348,6 +365,7 @@ function setsLowerLevel(config: NuxtMapOptions, side: NuxtMapSide): boolean {
   return (
     side === 'server' &&
     (nitro?.sourceMap !== undefined ||
+      nitro?.sourcemap !== undefined ||
       setsOutputMaps(nitro?.rollupConfig?.output))
   )
 }

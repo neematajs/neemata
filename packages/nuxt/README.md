@@ -1,7 +1,7 @@
 # @nmtjs/nuxt
 
-Neem runtime preset for hosting Nuxt apps behind the Neem proxy with a single
-runtime declaration covering both dev and production.
+Host a Nuxt app behind the Neem proxy with one runtime declaration for
+development, preview and production.
 
 ```ts
 // neem.runtime.ts
@@ -14,39 +14,67 @@ export default createNuxtRuntime({
 })
 ```
 
-- `neem dev` — the runtime worker boots Nuxt's dev pipeline (`loadNuxt` +
-  `buildNuxt`, the same entry points nuxt/cli uses) behind a worker-owned
-  listener; SSR, module transforms, and the Vite HMR WebSocket all ride the
-  Neem proxy on a single origin. Nuxt owns the app's module graph and
-  watchers — Neem's watcher never rebuilds on app source changes.
-- `neem build` — a rolldown plugin on the worker artifact runs the Nuxt
-  build with the nitro `node` preset into the artifact's `app/` directory;
-  the prod worker imports the nitro server entry (SSR preserved) and serves
-  the client assets in front of it. The artifact stays self-contained and
-  relocatable.
-- `neem preview` — the same production build and server, with output under
-  `.neem/preview/`, and linked browser and server source maps unless the app
-  sets its own. Neem applies its setting per side (browser, server) through
-  Nuxt's `sourcemap`, only where no config source Nuxt merges (the app, its
-  layers, `.nuxtrc`) sets that side, so the app's `sourcemap` wins. Turning a side on still lets the app's
-  `nitro.sourceMap`, Nitro Rollup output, or `vite.build` settings (including
-  `$client`/`$server` and Rolldown output options) refine it; Neem never turns
-  off a side the app sets maps for at any of those levels. `neem dev` applies
-  the same default; regular builds keep Nuxt's production default of no
-  browser maps unless Neem's `build.sourcemap` is set.
+For path-routed proxies pass `base` (applied as Nuxt's `app.baseURL`) matching
+the route, e.g. `base: '/admin/'`.
 
-`dev` and `build` share Nuxt's intermediate directory (`buildDir`, default
-`.nuxt`), as with the Nuxt CLI; avoid building an app while its dev server runs.
-`preview` writes its intermediates next to the preview artifact
-(`.neem/preview/<config name>/runtime/<runtime>/.nuxt`) and leaves `.nuxt` alone.
+## Nuxt versions
 
-For path-routed proxies pass `base` (applied as `app.baseURL`) matching the
-route, e.g. `base: '/admin/'`.
+Nuxt is an optional peer so installing the preset does not install a second
+copy of Nuxt. Each app needs its own Nuxt installation for dev, build and
+preview. Neem loads Nuxt Kit from that installation and detects the Nitro
+version automatically. The same import works for Nuxt 4 and Nuxt 5.
 
-## Prototype status
+**Nuxt 4** is the stable baseline. On Nuxt 4.7, installing `nitro` in
+the app opts into Nitro 3, which runs separately from Vite.
 
-Tested against Nuxt 4 / nitropack v2. Not covered yet: nitro v3 shapes
-(fetch-only dev server, `node-middleware` preset), app-level WebSocket
-routes in production (crossws), `nuxt generate` static output, and hard
-dev restarts are handled by failing the worker (host restart policy
-recycles it).
+**Nuxt 5 support is experimental** and
+tested with [5.0.0-alpha.1](https://github.com/nuxt/nuxt/releases/tag/v5.0.0-alpha.1).
+Choose one server engine in the Nuxt 5 app and install its dependencies
+alongside Vue and Vue Router.
+
+```sh
+# Nitro 3
+pnpm add nuxt@5.0.0-alpha.1 nitro@3.0.26122300 vue@3 vue-router@5
+
+# Or keep Nitro 2
+pnpm add nuxt@5.0.0-alpha.1 nitropack@2.14.0 @nuxt/nitropack-server@5.0.0-alpha.1 vue@3 vue-router@5
+```
+
+Nuxt 5 disables server utility auto-imports by default. Import helpers such
+as `defineEventHandler` explicitly from `nuxt/server`.
+
+## Runtime behavior
+
+- `neem dev` boots Nuxt's dev pipeline (`loadNuxt` and `buildNuxt`) behind a
+  worker-owned listener. SSR, module transforms and Vite HMR share one origin.
+  Nuxt owns the app's module graph and watchers.
+- `neem build` runs the Nuxt build into the worker artifact's `app/` directory.
+  The worker serves client assets and delegates SSR to Nitro's
+  `node-listener` preset on Nitro 2 or `node-middleware` on Nitro 3.
+  The artifact stays self-contained and relocatable.
+- `neem preview` uses the production build and server under `.neem/preview/`.
+  Preview and dev enable linked browser and server source maps by default.
+  Regular builds keep Nuxt's production defaults unless Neem's
+  `build.sourcemap` is set.
+
+Neem applies its map setting separately to each side that the app, its
+layers and `.nuxtrc` leave unset in Nuxt's `sourcemap`. It also respects
+lower-level settings in `nitro.sourceMap` (Nitro 2), `nitro.sourcemap`
+(Nitro 3), Nitro Rollup output and Vite build options. Nuxt 5 runs Nitro 3
+inside Vite by default. To hide browser maps and disable server maps,
+use `sourcemap: { client: 'hidden', server: false }` in Nuxt.
+
+Dev and build share Nuxt's intermediate directory, so avoid building an app
+while its dev server runs. Preview keeps both build intermediates and
+generated types next to the preview artifact under
+`.neem/preview/<config name>/runtime/<runtime>/.nuxt`.
+
+## Limitations
+
+Use Nuxt's default Vite builder. App-level WebSocket routes in production
+and `nuxt generate` static output are unsupported. A hard dev restart fails
+the worker so the host restart policy can recycle it.
+
+When Nuxt 5 runs Nitro 3 inside Vite and only `devProxy` enables WebSockets,
+an upgrade outside the configured proxy routes can stay open without a
+response. Nitro's Vite plugin handles those upgrades.

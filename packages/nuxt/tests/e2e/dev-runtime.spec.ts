@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
+import nuxt from 'nuxt/package.json' with { type: 'json' }
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { waitFor } from './support/support.ts'
@@ -62,13 +63,16 @@ describe('Nuxt development runtime', () => {
     const logs = running.messages.flatMap((message) =>
       message.type === 'log' ? [message.message] : [],
     )
-    expect(logs).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('Vite client built'),
-        expect.stringContaining('[nitro]'),
-      ]),
-    )
-    expect(running.stdout()).not.toContain('Vite client built')
+    const viteBuild = /Vite (client|dev server) built/
+    expect(logs).toContainEqual(expect.stringMatching(viteBuild))
+    expect(logs).toContain('[fixture] Nuxt ready')
+    // Only Nuxt 5 with Nitro 3 builds inside Vite without a separate log.
+    if (process.env.NEEM_TEST_NITRO !== '3' || nuxt.version.startsWith('4.')) {
+      expect(logs).toContainEqual(expect.stringContaining('[nitro]'))
+      expect(running.stdout()).not.toContain('[nitro]')
+    }
+    expect(running.stdout()).not.toMatch(viteBuild)
+    expect(running.stdout()).not.toContain('Nuxt ready')
   }, 60_000)
 
   it('pushes an HMR update after the client module enters Vite graph', async () => {

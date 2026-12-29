@@ -71,12 +71,18 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
       buildResult.code,
       `stdout:\n${buildResult.stdout}\nstderr:\n${buildResult.stderr}`,
     ).toBe(0)
-    await access(
-      resolve(fixtureDir, 'dist/runtime/web/worker/app/server/index.mjs'),
-    )
-    await access(
-      resolve(fixtureDir, 'dist/runtime/admin/worker/app/server/index.mjs'),
-    )
+    for (const runtime of ['web', 'admin']) {
+      const app = resolve(fixtureDir, 'dist/runtime', runtime, 'worker/app')
+      await access(resolve(app, 'server/index.mjs'))
+      const manifest = JSON.parse(
+        await readFile(resolve(app, 'nitro.json'), 'utf8'),
+      )
+      expect(manifest.preset).toBe(
+        process.env.NEEM_TEST_NITRO === '3'
+          ? 'node-middleware'
+          : 'node-listener',
+      )
+    }
     await access(
       resolve(
         fixtureDir,
@@ -210,6 +216,19 @@ describe('Nuxt runtime through Neem CLI and proxy', () => {
     processes.push(neem)
     await waitForPage('/', 'neem-web-marker', 90_000, neem)
     await waitForPage('/admin/', 'neem-admin-marker', 30_000, neem)
+    if (process.env.NEEM_TEST_NITRO === '3') {
+      const appSocket = new WebSocket(`${origin.replace('http:', 'ws:')}/_ws`)
+      try {
+        const message = await new Promise<unknown>((resolve, reject) => {
+          appSocket.onmessage = (event) => resolve(event.data)
+          appSocket.onclose = (event) =>
+            reject(new Error(`App socket closed with ${event.code}`))
+        })
+        expect(message).toBe('neem-websocket-ready')
+      } finally {
+        appSocket.close()
+      }
+    }
     const messages: Array<{ type: unknown }> = []
     const socket = new WebSocket(
       `${origin.replace('http:', 'ws:')}/_nuxt/`,

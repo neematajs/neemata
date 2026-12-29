@@ -109,10 +109,8 @@ export function neemNuxtArtifactPlugin(
       const kit = await importKitFrom(options.root)
       const { base } = await resolveAppInfo()
       const appOutDir = resolve(output.dir, APP_DIR)
+      const previewDir = resolve(output.dir, '..', '.nuxt')
 
-      // `node` (node-listener) is the embeddable nitro preset: its entry
-      // exports a request listener instead of self-listening, which is what
-      // the prod runtime hosts behind the worker-owned server.
       const nuxt = await kit.loadNuxt({
         cwd: options.root,
         dev: false,
@@ -121,15 +119,23 @@ export function neemNuxtArtifactPlugin(
         defaults: nuxtSourceMapProbe(sourcemap),
         overrides: {
           telemetry: false,
-          nitro: { preset: 'node', output: { dir: appOutDir } },
+          nitro: { output: { dir: appOutDir } },
           ...(explicitBase ? { app: { baseURL: base } } : {}),
-          // Generated intermediates go next to the preview artifact, so a
-          // preview build does not rewrite the `.nuxt` a running `neem dev`
-          // uses.
-          ...(preview ? { buildDir: resolve(output.dir, '..', '.nuxt') } : {}),
+          // Nuxt 5 keeps generated types in the app's .nuxt even when
+          // buildDir moves. Isolate both from a running dev server.
+          ...(preview ? { buildDir: previewDir, typesDir: previewDir } : {}),
         },
       })
       try {
+        // Wait for Nuxt to load the app's server builder. Earlier, Kit may
+        // detect a sibling's hoisted Nitro 3 even for a Nitro 2 app.
+        nuxt.hook('nitro:config', (config: { preset?: string }) => {
+          // The "node" alias starts its own server on Nitro 3.
+          config.preset =
+            kit.getNitroVersion?.(nuxt) === 3
+              ? 'node-middleware'
+              : 'node-listener'
+        })
         applyNuxtSourceMaps(nuxt, sourcemap)
         await nuxt.ready()
         await kit.buildNuxt(nuxt)
@@ -142,7 +148,7 @@ export function neemNuxtArtifactPlugin(
       if (!existsSync(resolve(appOutDir, 'server/index.mjs'))) {
         throw new Error(
           `Nuxt build for [${options.root}] did not produce ${APP_DIR}/server/index.mjs; ` +
-            'the neem-nuxt preset hosts the nitro "node" preset output and needs its server entry',
+            'the Neem worker needs an embeddable Nitro server entry',
         )
       }
     },

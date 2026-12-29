@@ -2,6 +2,8 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { createServer } from 'node:http'
 
+import { toNodeHandler } from 'srvx/node'
+
 import type {
   ConsolaLike,
   ConsolaLogObject,
@@ -21,6 +23,12 @@ import {
 } from '../nuxt-loader.ts'
 
 type NodeHandler = (req: IncomingMessage, res: ServerResponse) => void
+
+type NitroDevOptions = {
+  features?: { websocket?: boolean }
+  experimental?: { websocket?: boolean }
+  devProxy?: Record<string, string | { ws?: boolean }>
+}
 
 /**
  * Development implementation behind `neem-nuxt:impl`: runs Nuxt's dev
@@ -107,6 +115,27 @@ const createNuxtDevRuntime: NeemNuxtRuntimeFactory = (ctx, options) => {
       instance.options.devServer.https = false
       applyNuxtSourceMaps(instance, options.sourcemap)
 
+      // Nitro's Vite plugin registers its own async upgrade listener only
+      // when WebSockets or a WebSocket proxy are enabled.
+      let nitroWebSockets = false
+      instance.hook(
+        'nitro:init',
+        ({
+          options,
+          logger,
+        }: {
+          options: NitroDevOptions
+          logger: ConsolaLike
+        }) => {
+          // Standalone Nitro 3 bundles its own consola instance.
+          bridgeConsola(logger, ctx.logger)
+          nitroWebSockets =
+            (options.features?.websocket ?? options.experimental?.websocket) ||
+            Object.values(options.devProxy ?? {}).some(
+              (proxy) => typeof proxy === 'object' && proxy.ws,
+            )
+        },
+      )
       await instance.ready()
 
       const base = normalizeBase(instance.options.app.baseURL || '/')
@@ -142,14 +171,15 @@ const createNuxtDevRuntime: NeemNuxtRuntimeFactory = (ctx, options) => {
       }
       handler = ready
 
-      // HMR upgrades ride Vite's own listener (attached via the listen hook);
-      // everything else (e.g. app-level WebSocket routes) goes to nitro.
+      // Vite owns HMR. Standalone Nitro exposes upgrade directly, while
+      // Nitro's Vite plugin handles app and proxy routes asynchronously.
+      // Destroying a socket here would also abort a matching proxy route.
       const hmrPrefix = joinBasePath(base, instance.options.app.buildAssetsDir)
       httpServer.on('upgrade', (req, socket, head) => {
         if ((req.url ?? '/').startsWith(hmrPrefix)) return
         if (instance.server?.upgrade) {
           instance.server.upgrade(req, socket as Duplex, head)
-        } else {
+        } else if (!nitroWebSockets) {
           socket.destroy()
         }
       })
@@ -189,14 +219,13 @@ async function resolveDevHandler(
   if (server && typeof server.handler === 'function') {
     return server.handler
   }
-  if (server?.app) {
-    const h3 = await importH3From(root)
-    return h3.toNodeListener(server.app)
-  }
+  // Nitro 3 exposes fetch when it runs outside Vite's environment API.
   if (server && typeof server.fetch === 'function') {
-    throw new Error(
-      'Nuxt dev server exposes a fetch-only shape (nitro v3); the neem-nuxt prototype supports nitropack v2 (handler/app) only',
-    )
+    return toNodeHandler(server.fetch)
+  }
+  if (server?.app) {
+    const h3 = await importH3From(root, nuxt.options.server?.builder)
+    return h3.toNodeListener(server.app)
   }
   throw new Error('Nuxt dev server exposes none of handler/app/fetch')
 }

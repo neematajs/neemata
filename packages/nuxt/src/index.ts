@@ -21,7 +21,7 @@ export {
 /**
  * Declares a Neem runtime that hosts a Nuxt app: the dev artifact boots
  * Nuxt's dev pipeline in-worker (Vite HMR included) behind a worker-owned
- * listener, the prod artifact hosts the nitro `node`-preset server that
+ * listener, the prod artifact hosts the Nitro request handler that
  * `neem build` places next to the worker bundle.
  */
 export function createNuxtRuntime(
@@ -59,8 +59,10 @@ export function createNuxtRuntime(
             '@nuxt/kit',
             'vite',
             'h3',
+            'nitro',
             'nitropack',
             '@nuxt/nitro-server',
+            '@nuxt/nitropack-server',
           ],
           plugins: [
             neemNuxtArtifactPlugin({ root: options.root, base, routing }),

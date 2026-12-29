@@ -56,10 +56,16 @@
     }
   },
   "dependencies": {
-    "@nmtjs/neem": "workspace:*"
+    "@nmtjs/neem": "workspace:*",
+    "srvx": "^1.0.11"
   },
   "peerDependencies": {
-    "nuxt": ">=4.0.0 <5"
+    "nuxt": "^4.0.0 || 5.0.0-alpha.1"
+  },
+  "peerDependenciesMeta": {
+    "nuxt": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
