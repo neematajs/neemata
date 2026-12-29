@@ -288,7 +288,7 @@ RPC failures use Effect's error codec; opaque application values retain structur
 clone support (including Maps, BigInts, and typed arrays). Diagnostics therefore
 use Effect's schema errors instead of Zod's. The compiler writes manifest
 schema version 7. Output of an earlier version must be rebuilt before starting
-it with this version: version 5 bundles worker entries that expect a stop
+it with this version: version 6 lists a host for every runtime, version 5 bundles worker entries that expect a stop
 budget where the host now sends a deadline, and version 4 is from the previous
 host.
 
