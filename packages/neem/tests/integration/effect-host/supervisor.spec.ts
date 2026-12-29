@@ -726,5 +726,24 @@ describe('RuntimeSupervisor', () => {
       expect(count('sibling:stop')).toBe(0)
       expect(registry.size).toBe(2)
     })
+
+    // Bun has no heap limits for workers.
+    it.skipIf(process.versions.bun !== undefined)(
+      'replaces a worker that exceeds its heap limit',
+      async () => {
+        workers = listenToWorkers()
+        const { supervisor } = createSupervisor({
+          host: false,
+          plan: [{ id: 'leaking' }, { id: 'sibling' }],
+          recoveryAttempts: 1,
+          resourceLimits: { maxOldGenerationSizeMb: 64 },
+        })
+        await Effect.runPromise(supervisor.start())
+        workers.leak('leaking')
+
+        await vi.waitUntil(() => count('leaking:start') === 2, 20_000)
+        expect(count('sibling:stop')).toBe(0)
+      },
+    )
   })
 })

@@ -14,6 +14,36 @@ import {
 } from './support/e2e.ts'
 
 describe('Neem production portability', () => {
+  // Bun ignores heap limits of workers.
+  it.skipIf(process.versions.bun !== undefined)(
+    'gives the workers of a built start.js their heap limit',
+    async () => {
+      const { copiedOutDir, fixture } = await buildCopiedFixture({
+        config: 'replace-worker',
+      })
+      const node = spawnNode([resolve(copiedOutDir, 'start.js')], {
+        env: {
+          NEEM_RUNTIME_EVENTS_FILE: fixture.eventsFile,
+          NEEM_SERVER_PORT: '0',
+        },
+      })
+      const started = await waitFor(
+        async () => {
+          const events = await readRuntimeEvents(fixture.eventsFile)
+          const starts = events.filter(
+            (event) => event.event === 'replace-worker-start',
+          )
+          return starts.length === 2 && starts
+        },
+        30_000,
+        () => formatSpawnedOutput(node),
+      )
+      await node.stop()
+      for (const event of started) expect(event.heapLimitMb).toBe(128)
+    },
+    60_000,
+  )
+
   it('starts a copied production build after original source fixtures are removed', async () => {
     const { copiedOutDir, fixture } = await buildCopiedFixture({
       config: 'plugin',

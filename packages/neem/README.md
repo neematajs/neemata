@@ -75,6 +75,11 @@ A runtime that declares no custom host changes in three ways:
 Runtimes with a custom host, and every runtime in `neem dev`, still restart as a
 whole.
 
+The default production logger, which `neem start`, `neem preview`, and a built
+`start.js` use, writes one JSON object per line instead of coloured text. Set
+`logger: { format: 'pretty' }` to keep the text.
+`neem dev` still prints coloured text.
+
 Pino, the native proxy, runtime declarations, and Promise-based presets remain.
 Hooks may additionally return Effects, and plugin factories may acquire scoped
 Effect resources. Embedded hooks use `createHostHooks()` from `@nmtjs/neem/host`.

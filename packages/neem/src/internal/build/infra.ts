@@ -17,7 +17,7 @@ import * as rolldown from 'rolldown'
 import type { CompiledTarget } from './compiler.ts'
 import type { BuildTarget } from './graph.ts'
 import { NEEM_MANIFEST_SCHEMA_VERSION } from '../schemas/version.ts'
-import { toFilePath } from '../utils.ts'
+import { settleAll, toFilePath } from '../utils.ts'
 import {
   createUnmappedDependenciesPlugin,
   NEEM_PACKAGE_DIR,
@@ -298,10 +298,11 @@ export async function tryMaterializePrebuiltInfra(
 
   const outDir = firstTarget.outDir
   await mkdir(outDir, { recursive: true })
-  await Promise.all(
+  await settleAll(
     meta.files.map((file) =>
       copyPrebuiltFile(prebuiltDir, outDir, file, sourcemapMode),
     ),
+    'Copying the prebuilt Neem runtime failed',
   )
 
   return targets.map((target) => {

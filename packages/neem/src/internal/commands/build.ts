@@ -5,7 +5,7 @@ import { colorize } from 'consola/utils'
 
 import type { NeemBuildCommand, NeemConfig } from '../../shared/types.ts'
 import type { Manifest } from '../manifest/manifest.ts'
-import { assertSafeNeemOutDir, cleanNeemOutDir } from '../build/clean.ts'
+import { assertSafeNeemOutDir, replaceNeemOutput } from '../build/clean.ts'
 import { compileGraph } from '../build/compiler.ts'
 import { resolveNeemRuntimeDeclarations } from '../build/declarations.ts'
 import { createBuildGraph } from '../build/graph.ts'
@@ -72,11 +72,15 @@ export async function buildNeem(
   })
 
   assertSafeNeemOutDir({ outDir, configDir: dirname(configFile) })
-  await cleanNeemOutDir(outDir)
   preloadManifestSchema()
-  const compiled = await compileGraph(graph, command)
-  const manifest = createManifest(compiled)
-  const manifestFile = await writeManifest(outDir, manifest)
+  const { manifest, manifestFile } = await replaceNeemOutput(
+    outDir,
+    async () => {
+      const compiled = await compileGraph(graph, command)
+      const manifest = createManifest(compiled)
+      return { manifest, manifestFile: await writeManifest(outDir, manifest) }
+    },
+  )
 
   logger.success('Neem build complete')
   logger.info(`manifest: ${colorize('green', manifestFile)}`)

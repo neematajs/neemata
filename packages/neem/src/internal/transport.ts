@@ -1,4 +1,4 @@
-import type { TransferListItem } from 'node:worker_threads'
+import type { ResourceLimits, TransferListItem } from 'node:worker_threads'
 import { Worker as NodeWorker } from 'node:worker_threads'
 
 import type * as Rpc from 'effect/rpc/Rpc'
@@ -56,6 +56,7 @@ export type SpawnWorkerOptions<Rpcs extends Rpc.Any> = {
   workerData: unknown
   transferList?: readonly TransferListItem[]
   env: NodeJS.ProcessEnv
+  resourceLimits?: ResourceLimits
   group: RpcGroup.RpcGroup<Rpcs>
   registry: WorkerRegistry
   /** Turns the worker's own failure report into the error the host sees. */
@@ -203,6 +204,7 @@ export const spawnWorker = <Rpcs extends Rpc.Any>(
               | TransferListItem[]
               | undefined,
             env: options.env,
+            resourceLimits: options.resourceLimits,
           })
           native = worker
           options.registry.add(worker)
