@@ -1,6 +1,6 @@
-import type * as Effect from 'effect/Effect'
 import type * as Scope from 'effect/Scope'
 import * as Context from 'effect/Context'
+import * as Effect from 'effect/Effect'
 
 import type { StaleClaim, StorageError } from './errors.ts'
 import type {
@@ -155,6 +155,12 @@ export type OpenRecords = {
 export type ChildResults = {
   /** The node, its input included; `undefined` when absent. */
   readonly node: StoredNode | undefined
+  /**
+   * When absent, how many nodes the run already owns. A sender can append
+   * that exact node under the run guard without reading previous inputs.
+   * Stores omitting this count fall back to opening the run.
+   */
+  readonly nodeCount?: number
   /** Every child of the node, by ordinal. No attempt is read. */
   readonly children: readonly StoredChild[]
 }
@@ -420,6 +426,17 @@ export type Mutation = {
   readonly notify?: readonly string[]
 }
 
+/** Only the exact missing node counted alongside its run may be appended. */
+export function appendOrdinal(
+  snapshot: Snapshot,
+  runId: string,
+  nodeName: string,
+) {
+  if (!snapshot.heads.get(runId)) return undefined
+  const read = snapshot.childResults.get(resultsKey({ runId, nodeName }))
+  return read?.node === undefined ? read?.nodeCount : undefined
+}
+
 /**
  * The runs whose record a read of the snapshot found: of the runs a mutation
  * writes, the ones it writes over. Any other it creates, guarded or not.
@@ -445,8 +462,8 @@ export function foundRuns(snapshot: Snapshot): Set<string> {
  * writes what it read, and what it read is absent:
  *
  * - a node it read whole, or one it read without its input preserving that
- *   input, and never its input then; a node no open read of the run found,
- *   which it creates;
+ *   input, and never its input then; a node an open or counted results read proved
+ *   absent, which it creates;
  * - a child it read; any child of a node whose children it read all, or of
  *   a node it creates. Never one of a node that is absent and that it does
  *   not create: an adapter finds what a run owns by its nodes;
@@ -579,10 +596,11 @@ class Coverage {
     )
   }
 
-  /** A node an open read of its run did not find: it is absent. */
+  /** Absence under a run guard authorizes creation only at the name read. */
   creatable(runId: string, name: string) {
     return (
-      this.#snapshot.open.get(runId) !== undefined &&
+      (this.#snapshot.open.get(runId) !== undefined ||
+        appendOrdinal(this.#snapshot, runId, name) !== undefined) &&
       this.node(runId, name) === undefined
     )
   }
@@ -665,6 +683,49 @@ export type Planned<A, E = never> =
  * concurrent change, and only the mutation of its last call is applied.
  */
 export type Plan<A, E = never> = (snapshot: Snapshot) => Planned<A, E>
+
+/**
+ * What `Store.read` may load: records, by their names. The rest of a scope
+ * is what plans decide commits from.
+ */
+export type RecordScope = Pick<ReadScope, 'runs' | 'heads' | 'definitions'>
+
+const RECORDS: ReadonlySet<string> = new Set<keyof RecordScope>([
+  'runs',
+  'heads',
+  'definitions',
+])
+
+/**
+ * `Store.read` over an adapter's own way to load a scope at one moment. What
+ * a plan asks for is loaded with all it was shown before, so its answer is
+ * of the one moment of its last load.
+ */
+export const reading =
+  (load: (scope: RecordScope) => Effect.Effect<Snapshot, StorageError>) =>
+  <A, E = never>(
+    initial: RecordScope,
+    plan: Plan<A, E>,
+  ): Effect.Effect<A, E | StorageError> => {
+    const run = (scope: ReadScope): Effect.Effect<A, E | StorageError> => {
+      for (const [part, asked] of Object.entries(scope)) {
+        if (RECORDS.has(part) || (Array.isArray(asked) && asked.length === 0)) {
+          continue
+        }
+        return Effect.die(new Error(`A read may not load [${part}]`))
+      }
+      return Effect.flatMap(load(scope), (snapshot) => {
+        const planned = plan(snapshot)
+        if (planned._tag === 'Need') return run(widened(scope, planned.scope))
+        if (planned._tag === 'Fail') return Effect.fail(planned.error)
+        if (Object.values(planned.mutation).some((part) => part.length > 0)) {
+          throw new Error('A read may not write')
+        }
+        return Effect.succeed(planned.result)
+      })
+    }
+    return run(initial)
+  }
 
 /** The commands of one kind a worker has code for. */
 export type Lane<K extends Command['kind'] = Command['kind']> = {
@@ -820,6 +881,16 @@ export class Store extends Context.Service<
       scope: ReadScope,
       plan: Plan<A, E>,
     ) => Effect.Effect<A, E | StaleClaim | StorageError>
+    /**
+     * Answers a plan that writes nothing, from records as they are stored at
+     * one moment. Nothing is guarded: it neither waits for a commit under way
+     * nor holds one up, and what it answers may have changed since. A plan
+     * that writes is a defect.
+     */
+    readonly read: <A, E = never>(
+      scope: RecordScope,
+      plan: Plan<A, E>,
+    ) => Effect.Effect<A, E | StorageError>
     /**
      * Takes due commands of the given lanes, in the order they were queued
      * across all of them: a lane of many waiting commands starves no other.

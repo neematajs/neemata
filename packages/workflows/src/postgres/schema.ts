@@ -3,22 +3,35 @@ import * as SqlClient from 'effect/sql/SqlClient'
 
 import { STATUSES } from '../model.ts'
 import { idempotencyKey, uniqueKey } from '../plan/keys.ts'
-import { ACTIVE, PENDING } from './records.ts'
+import { ACTIVE, LANED, PENDING, UNENDED } from './records.ts'
 
 /**
  * The schema generation this adapter reads and writes. Generations 1 to 4
  * are those of the Promise engine (`@nmtjs/workflows` up to 0.18.0-alpha.4,
- * which installs 4); 9 is reached from 4 by `MIGRATION_FROM_4`, from 6 by
- * `MIGRATION_FROM_6`, from 7 by `MIGRATION_FROM_7` and from 8 by
- * `MIGRATION_FROM_8`. No release installed a generation 5.
+ * which installs 4); 10 is reached from 4 by `MIGRATION_FROM_4`, from 6 by
+ * `MIGRATION_FROM_6`, from 7 by `MIGRATION_FROM_7`, from 8 by
+ * `MIGRATION_FROM_8` and from 9 by `MIGRATION_FROM_9`. No release installed a
+ * generation 5.
  */
-export const SCHEMA_VERSION = 9
+export const SCHEMA_VERSION = 10
 
 const TERMINAL = STATUSES.terminal.map((status) => `'${status}'`).join(', ')
 
 const LANE_INDEX = `CREATE INDEX workflow_commands_lane_idx
   ON workflow_commands (kind, name, revision, seq, run_at)
-  WHERE dead_at IS NULL`
+  WHERE ${LANED}`
+
+/** The dead commands of a key, which queueing one for it again removes. */
+const DEAD_KEY_INDEX = `CREATE INDEX workflow_commands_dead_key_idx
+  ON workflow_commands (dedupe) WHERE dead_at IS NOT NULL`
+
+/**
+ * The runs that have not ended, by what the sweeps for timeouts and
+ * cancellations select: near none of a long history, all of which they would
+ * read without it.
+ */
+const ACTIVE_RUNS_INDEX = `CREATE INDEX workflow_runs_active_idx
+  ON workflow_runs (status, name, active_since) WHERE ${UNENDED}`
 
 /**
  * A node's children by ordinal: those waiting, those under way, and all of
@@ -37,7 +50,7 @@ const CHILD_INDEXES = [
 ]
 
 /**
- * Generation 9 on a database that has no workflow tables. For tests and
+ * Generation 10 on a database that has no workflow tables. For tests and
  * local development: applications own their production migrations. Table
  * names are unqualified, so `search_path` chooses the schema.
  */
@@ -109,6 +122,7 @@ export const INSTALL: readonly string[] = [
     WHERE parent_run_id IS NULL`,
   // Lists are newest first, a page at a time.
   `CREATE INDEX workflow_runs_created_idx ON workflow_runs (created_at, id)`,
+  ACTIVE_RUNS_INDEX,
   `CREATE TABLE workflow_nodes (
     run_id uuid NOT NULL,
     name text NOT NULL,
@@ -147,7 +161,6 @@ export const INSTALL: readonly string[] = [
     CONSTRAINT workflow_attempts_node_fk FOREIGN KEY (run_id, node_name)
       REFERENCES workflow_nodes (run_id, name) ON DELETE CASCADE
   )`,
-  `CREATE INDEX workflow_attempts_node_idx ON workflow_attempts (run_id, node_name)`,
   `CREATE TABLE workflow_node_children (
     run_id uuid NOT NULL,
     node_name text NOT NULL,
@@ -171,14 +184,12 @@ export const INSTALL: readonly string[] = [
       REFERENCES workflow_runs (id) ON DELETE CASCADE,
     CONSTRAINT workflow_node_children_node_fk FOREIGN KEY (run_id, node_name)
       REFERENCES workflow_nodes (run_id, name) ON DELETE CASCADE,
+    -- \`current_attempt_id\` names an attempt of the child's own node, which
+    -- goes only with the node, as the child does: a foreign key would keep
+    -- nothing, and would look for the child of every attempt deleted.
     CONSTRAINT workflow_node_children_child_run_fk FOREIGN KEY (child_run_id)
-      REFERENCES workflow_runs (id) ON DELETE SET NULL,
-    CONSTRAINT workflow_node_children_current_attempt_fk
-      FOREIGN KEY (current_attempt_id)
-      REFERENCES workflow_attempts (id) ON DELETE SET NULL
+      REFERENCES workflow_runs (id) ON DELETE SET NULL
   )`,
-  `CREATE INDEX workflow_node_children_node_idx
-    ON workflow_node_children (run_id, node_name)`,
   `CREATE INDEX workflow_node_children_child_run_idx
     ON workflow_node_children (child_run_id)`,
   ...CHILD_INDEXES,
@@ -227,6 +238,7 @@ export const INSTALL: readonly string[] = [
       AND dead_at IS NULL`,
   `CREATE INDEX workflow_commands_dead_idx ON workflow_commands (dead_at)
     WHERE dead_at IS NOT NULL`,
+  DEAD_KEY_INDEX,
   `CREATE INDEX workflow_commands_run_idx ON workflow_commands (run_id)`,
   // What a schedule means, its cadence included, is the plans' to say.
   `CREATE TABLE workflow_schedules (
@@ -473,7 +485,10 @@ const AFTER_KEYS: readonly string[] = [
     DROP COLUMN lease_owner,
     DROP COLUMN reaped_at`,
   `DROP TYPE workflow_command_kind`,
-  LANE_INDEX,
+  // As generation 9 had it: made again on the way to 10.
+  `CREATE INDEX workflow_commands_lane_idx
+    ON workflow_commands (kind, name, revision, seq, run_at)
+    WHERE dead_at IS NULL`,
   `CREATE UNIQUE INDEX workflow_commands_fresh_idx ON workflow_commands (dedupe)
     WHERE lease_token IS NULL AND dead_at IS NULL`,
   `CREATE INDEX workflow_commands_released_idx ON workflow_commands (dedupe)
@@ -521,22 +536,50 @@ const TO_9: readonly string[] = [
     ADD COLUMN unique_behavior text`,
 ]
 
+/**
+ * Generation 9 to 10: indexes, and a foreign key that only cost. Each attempt
+ * deleted looked for the children it was current of, by no index: the whole
+ * table was read for it. The two indexes dropped are the first columns of
+ * others.
+ */
+const TO_10: readonly string[] = [
+  `ALTER TABLE workflow_node_children
+    DROP CONSTRAINT workflow_node_children_current_attempt_fk`,
+  `DROP INDEX workflow_attempts_node_idx, workflow_node_children_node_idx,
+    workflow_commands_lane_idx`,
+  LANE_INDEX,
+  DEAD_KEY_INDEX,
+  // Reads every run kept once: what takes time that grows with the history.
+  ACTIVE_RUNS_INDEX,
+]
+
 const VERSIONED = `UPDATE workflow_schema_version SET version = ${SCHEMA_VERSION} WHERE id = 1`
 
 /**
- * Generation 8 to 9, in place, one statement per entry; run them in one
- * transaction. It adds and never rewrites, so it takes no time that grows
- * with the history.
+ * Generation 9 to 10, in place, one statement per entry; run them in one
+ * transaction. It rewrites no row, and builds one index over the runs kept,
+ * which is what takes time that grows with the history.
  */
-export const MIGRATION_FROM_8: readonly string[] = [...TO_9, VERSIONED]
+export const MIGRATION_FROM_9: readonly string[] = [...TO_10, VERSIONED]
+
+/** The migration from 9 as one script. */
+export const MIGRATION_FROM_9_SQL = `BEGIN;\n\n${MIGRATION_FROM_9.join(';\n\n')};\n\nCOMMIT;\n`
+
+/**
+ * Generation 8 to 10, in place, one statement per entry; run them in one
+ * transaction. It takes the time `MIGRATION_FROM_9` does.
+ */
+export const MIGRATION_FROM_8: readonly string[] = [
+  ...TO_9,
+  ...MIGRATION_FROM_9,
+]
 
 /** The migration from 8 as one script. */
 export const MIGRATION_FROM_8_SQL = `BEGIN;\n\n${MIGRATION_FROM_8.join(';\n\n')};\n\nCOMMIT;\n`
 
 /**
- * Generation 7 to 9, in place, one statement per entry; run them in one
- * transaction. It adds and never rewrites, so it takes no time that grows
- * with the history.
+ * Generation 7 to 10, in place, one statement per entry; run them in one
+ * transaction. It takes the time `MIGRATION_FROM_9` does.
  */
 export const MIGRATION_FROM_7: readonly string[] = [
   ...TO_8,
@@ -547,9 +590,8 @@ export const MIGRATION_FROM_7: readonly string[] = [
 export const MIGRATION_FROM_7_SQL = `BEGIN;\n\n${MIGRATION_FROM_7.join(';\n\n')};\n\nCOMMIT;\n`
 
 /**
- * Generation 6 to 9, in place, one statement per entry; run them in one
- * transaction. It adds and never rewrites, so it takes no time that grows
- * with the history.
+ * Generation 6 to 10, in place, one statement per entry; run them in one
+ * transaction. It takes the time `MIGRATION_FROM_9` does.
  */
 export const MIGRATION_FROM_6: readonly string[] = [
   ...TO_7,
@@ -560,7 +602,7 @@ export const MIGRATION_FROM_6: readonly string[] = [
 export const MIGRATION_FROM_6_SQL = `BEGIN;\n\n${MIGRATION_FROM_6.join(';\n\n')};\n\nCOMMIT;\n`
 
 /**
- * Generation 4 to 9, in place, one statement per entry; run them in one
+ * Generation 4 to 10, in place, one statement per entry; run them in one
  * transaction. See `README.md` beside this file for what it requires, and
  * for the identity keys it refuses to carry over.
  */
@@ -586,14 +628,17 @@ const apply = (statements: readonly string[]) =>
 
 export const install = apply(INSTALL)
 
-/** Generation 6 to 9, in one transaction. */
+/** Generation 6 to 10, in one transaction. */
 export const migrateFrom6 = apply(MIGRATION_FROM_6)
 
-/** Generation 7 to 9, in one transaction. */
+/** Generation 7 to 10, in one transaction. */
 export const migrateFrom7 = apply(MIGRATION_FROM_7)
 
-/** Generation 8 to 9, in one transaction. */
+/** Generation 8 to 10, in one transaction. */
 export const migrateFrom8 = apply(MIGRATION_FROM_8)
+
+/** Generation 9 to 10, in one transaction. */
+export const migrateFrom9 = apply(MIGRATION_FROM_9)
 
 const KEY_BATCH = 1_000
 
@@ -681,12 +726,13 @@ export const INDEXES: readonly string[] = [
   'workflow_commands_released_idx',
   'workflow_commands_run_idx',
   'workflow_commands_dead_idx',
+  'workflow_commands_dead_key_idx',
   'workflow_keys_run_idx',
-  'workflow_attempts_node_idx',
   'workflow_node_children_child_run_idx',
   'workflow_children_pending_ordinal_idx',
   'workflow_children_active_ordinal_idx',
   'workflow_children_ordinal_idx',
+  'workflow_runs_active_idx',
   'workflow_runs_created_idx',
   'workflow_runs_root_idx',
   'workflow_runs_prune_idx',

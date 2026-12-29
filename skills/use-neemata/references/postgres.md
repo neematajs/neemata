@@ -2,10 +2,12 @@
 
 `@nmtjs/workflows/postgres` is a `Store` on Effect SQL. It depends on
 `SqlClient` alone, so `@effect/sql-pg` and `@effect/sql-pglite` share one code
-path. Exports: `layer`, `make`, `install`, `verify`, `migrateFrom7`,
+path. Exports: `layer`, `make`, `install`, `verify`, `migrateFrom9`,
+`MIGRATION_FROM_9`, `MIGRATION_FROM_9_SQL`, `migrateFrom8`,
+`MIGRATION_FROM_8`, `MIGRATION_FROM_8_SQL`, `migrateFrom7`,
 `MIGRATION_FROM_7`, `MIGRATION_FROM_7_SQL`, `migrateFrom6`,
 `MIGRATION_FROM_6`, `MIGRATION_FROM_6_SQL`, `migrateFrom4`,
-`MIGRATION_FROM_4`, `MIGRATION_FROM_4_SQL`, `SCHEMA_VERSION` (8), `CHANNEL`
+`MIGRATION_FROM_4`, `MIGRATION_FROM_4_SQL`, `SCHEMA_VERSION` (10), `CHANNEL`
 and `Notifications`.
 
 ## Store layer
@@ -65,7 +67,8 @@ const store = Postgres.layer().pipe(
 
 A client call (a contract's `start` or `send`, or `Client.*`) made inside
 the caller's `sql.withTransaction` joins that transaction: the run commits
-or rolls back with the application's writes, its hints are sent at commit,
+or rolls back with the application's writes, its hints are sent once it has
+committed,
 and its guards are held until then. A fiber forked inside the transaction is
 part of it too.
 
@@ -96,17 +99,21 @@ spelling of the same UUID names no run.
 
 ## Schema and migrations
 
-The schema is generation **8**. The application owns production migrations.
+The schema is generation **10**. The application owns production migrations.
 
 - `createSchema({ searchIndexes? })` from `@nmtjs/workflows/postgres/drizzle`
   returns the tables and enums as Drizzle objects; object names are fixed.
   `searchIndexes: true` adds GIN indexes for the `tags` / `input` list
   filters, at a cost on every run write. The optional `drizzle-orm` peer is
   `>=1.0.0-rc.4 <2.0.0`.
-- `Postgres.verify` dies unless the schema on `search_path` is generation 8
+- A migration generated from `createSchema()` does not touch the row that names
+  the generation. Append
+  `UPDATE workflow_schema_version SET version = 10 WHERE id = 1;` to it, in the
+  same transaction, or `verify` refuses the database.
+- `Postgres.verify` dies unless the schema on `search_path` is generation 10
   with the columns and indexes the adapter needs. Run it at startup;
   building the layer verifies nothing.
-- `Postgres.install` creates generation 8 on an empty database; it is for
+- `Postgres.install` creates generation 10 on an empty database; it is for
   tests and local development, not production migrations.
 - Tables: `workflow_runs`, `workflow_nodes`, `workflow_node_children`,
   `workflow_attempts`, `workflow_keys`, `workflow_definitions`,
@@ -114,13 +121,15 @@ The schema is generation **8**. The application owns production migrations.
   `workflow_schema_version`. Unqualified: set `search_path` to place them in
   a schema.
 
-Generation 8 adds `workflow_runs.headers`; generation 7 added what dynamic
-workflows store: the node kinds `sleep`, `now` and `input`,
-`workflow_nodes.operation`, and the run status `blocked`. Both only add, so
-they take no time that grows with history. Stop the older workers, then run
-`Postgres.migrateFrom7` from 7, or `Postgres.migrateFrom6` from 6 (in
-process), or `MIGRATION_FROM_7_SQL` / `MIGRATION_FROM_6_SQL` in one
-transaction.
+Generation 10 changes indexes and drops a foreign key, and no column;
+generation 9 added the unique key of `workflow_schedules`, generation 8
+`workflow_runs.headers`, and generation 7 what dynamic workflows store: the
+node kinds `sleep`, `now` and `input`, `workflow_nodes.operation`, and the run
+status `blocked`. Stop the older workers, then run `Postgres.migrateFrom9`
+from 9, `migrateFrom8` from 8, `migrateFrom7` from 7 or `migrateFrom6` from 6
+(in process), or the `MIGRATION_FROM_<n>_SQL` script in one transaction. Each
+builds an index over every run kept, which takes time that grows with history
+and holds up writes of runs meanwhile.
 
 Generations 1 to 4 belong to the Promise engine; its last release,
 `@nmtjs/workflows@0.18.0-alpha.4`, installs generation 4. No release
@@ -131,7 +140,7 @@ installed a generation 5. To upgrade:
 3. Stop every process of the old engine.
 4. Run `Postgres.migrateFrom4` (in process) or `MIGRATION_FROM_4_SQL` (a
    script) in one transaction, then start the new engine. It ends at
-   generation 8, the steps from 6 included.
+   generation 10, the steps from 6 included.
 
 The migration refuses unless the generation is 4, every run has ended and
 no command is queued; dead commands are deleted. It keeps history, identity

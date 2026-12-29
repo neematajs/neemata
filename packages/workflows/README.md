@@ -2036,9 +2036,10 @@ The schema is the application's to migrate.
 tests, and `Postgres.verify` dies at startup unless the installed schema is
 the one the adapter needs. Engine calls take part in the caller's
 transaction, as [shown above](#starting-a-run). This release's schema is
-generation 9: a database at 8 moves to it with `Postgres.migrateFrom8`, one
-at 7 with `Postgres.migrateFrom7`, and one at 6 with `Postgres.migrateFrom6`,
-which only add, once the older release's workers are stopped.
+generation 10: a database at 9 moves to it with `Postgres.migrateFrom9`, one
+at 8 with `Postgres.migrateFrom8`, one at 7 with `Postgres.migrateFrom7`, and
+one at 6 with `Postgres.migrateFrom6`, once the older release's workers are
+stopped.
 
 Options (`maxDeliveries`, `channel`, `answerTimeoutMs`), how commits are
 guarded, the tables and the migration:
@@ -2173,6 +2174,23 @@ only through a durable store. Details, logging and stopping:
 
 ## Upgrading
 
+### From 0.21
+
+- **The PostgreSQL schema is generation 10.** It changes indexes and drops a
+  foreign key, and no column. Stop the workers, run `Postgres.migrateFrom9`,
+  check with `Postgres.verify`, and start the new release. Runs cannot be
+  written while it builds an index over every run kept, and there is no
+  migration back. One generated from `createSchema()` has to set the version
+  row as well: see
+  [Migrating from generation 9](./src/postgres/README.md#migrating-from-generation-9).
+- **Reads of a run do not wait for its commits.** `Client.getDetail`,
+  `inspect`, `list`, `read`, `watch` and `wait` show what is committed as they
+  ask, where they used to wait for a commit under way.
+- **PostgreSQL hints follow the commit.** They used to be part of it. A
+  process that dies in between loses them, and polling finds the work.
+- **A `Store` of your own provides `read`.** `reading`, which
+  `@nmtjs/workflows` exports, makes it from a function that loads a scope.
+
 ### From 0.20
 
 Pools can share a Neem thread: see [Hosting in Neem](#hosting-in-neem). Two
@@ -2228,8 +2246,8 @@ served beside the old one until its runs have ended.
 
 ### From the Promise engine
 
-These tables lead to 0.19's API; from there, [From 0.19](#from-019) and
-[From 0.20](#from-020) lead to this one.
+These tables lead to 0.19's API; from there, [From 0.19](#from-019),
+[From 0.20](#from-020) and [From 0.21](#from-021) lead to this one.
 
 Up to `0.18.0-alpha.4`, `@nmtjs/workflows` was a Promise-based engine with
 optional Effect entry points. This engine replaces it under the same name.
@@ -2358,7 +2376,7 @@ case:
 2. Stop every process of the old engine.
 3. Upgrade the storage as below, then start the new engine.
 
-**PostgreSQL: generation 4 to 9.** `0.18.0-alpha.4` installs schema
+**PostgreSQL: generation 4 to 10.** `0.18.0-alpha.4` installs schema
 generation 4; a database at an earlier generation applies that release's
 upgrades to 4 first. The migration keeps history, identity keys and
 schedules in place, all unversioned, and rebuilds the command queue. It

@@ -683,8 +683,8 @@ describe('watch', () => {
           // Retry immediately after the waiting client reads the failed run.
           const racing = Store.of({
             ...store,
-            transact: (scope, plan) =>
-              Effect.tap(store.transact(scope, plan), () =>
+            read: (scope, plan) =>
+              Effect.tap(store.read(scope, plan), () =>
                 Effect.gen(function* () {
                   if (!scope.heads?.includes(run.id)) return
                   if ((yield* load(run.id)).run.status !== 'failed') return

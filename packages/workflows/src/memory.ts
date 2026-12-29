@@ -44,6 +44,7 @@ import {
   malformed,
   matches,
   opened,
+  reading,
   resultsKey,
   Store,
   unitKey,
@@ -376,9 +377,9 @@ function childResults(
   nodeName: string,
 ): ChildResults {
   const node = owner?.nodes.get(nodeName)
-  const children = node
-    ? Array.from(owner!.siblings.get(nodeName)?.all.values() ?? [])
-    : []
+  if (!owner || !node)
+    return { node, children: [], nodeCount: owner?.nodes.size ?? 0 }
+  const children = Array.from(owner.siblings.get(nodeName)?.all.values() ?? [])
   return { node, children: children.sort(byOrdinal) }
 }
 
@@ -1047,6 +1048,10 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
       return runIds.filter((runId) => held.has(runId))
     })
 
+  const read = reading((scope) =>
+    Effect.map(Clock.currentTimeMillis, (now) => load(scope, now).snapshot),
+  )
+
   const schedules_ = ({
     due,
     ...paging
@@ -1108,6 +1113,7 @@ export function makeInMemoryStore(options: InMemoryOptions = {}) {
   return {
     store: Store.of({
       transact,
+      read,
       claim,
       release,
       renew,

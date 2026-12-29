@@ -179,6 +179,7 @@ export type Loaded = readonly [
     node: Nullable<string>,
     input: Nullable<string>,
     children: readonly string[],
+    nodeCount?: number,
   ])[],
   keys: readonly Nullable<string>[],
   definitions: readonly Nullable<string>[],
@@ -329,8 +330,8 @@ local loaded = {
     local id, name = asked[1], asked[2]
     local key = root .. 'run:' .. id
     local node = redis.call('HMGET', key, 'N' .. name, 'I' .. name, 'indexed')
-    if not node[1] then return { false, false, {} } end
-    if not node[3] then unread = id end
+    if not node[3] and redis.call('HEXISTS', key, 'run') == 1 then unread = id end
+    if not node[1] then return { false, false, {}, redis.call('SCARD', owned(id) .. 'nodes') } end
     local found = {}
     for i, pair in ipairs(redis.call('ZRANGE', owned(id) .. 'all:' .. name, 0, -1)) do
       found[i] = redis.call('HGET', key, 'C' .. pair)
@@ -909,6 +910,11 @@ return dead
  */
 export const SCHEDULES = script<readonly string[]>(`
 local query = cjson.decode(ARGV[1])
+-- The name cursor orders matches, but the due index can rule out the
+-- entire sweep without visiting any names.
+if query.due and redis.call('ZCOUNT', root .. 'schedules:due', '-inf', query.due) == 0 then
+  return {}
+end
 local from, found = query.after and '(' .. query.after or '-', {}
 while #found < query.count do
   local names = redis.call('ZRANGEBYLEX', root .. 'schedules:names', from, '+', 'LIMIT', 0, 100)

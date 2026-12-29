@@ -198,6 +198,27 @@ describe.skipIf(!POSTGRES_URL)('a database that stops answering', () => {
         }),
     )
 
+    it.effect('a store does not wait long to send its last hints', () =>
+      Effect.gen(function* () {
+        const proxy = yield* stalling(POSTGRES_URL!)
+        const client = yield* reached(proxy)
+        const { scope, store } = yield* client.store
+        // Committed with its hint to come, on a database that then stalls.
+        yield* client.sql.withTransaction(
+          Effect.andThen(
+            store.transact({}, () => ({
+              _tag: 'Commit' as const,
+              mutation: { notify: ['last'] },
+              result: undefined,
+            })),
+            client.sql.afterCommit(proxy.stall),
+          ),
+        )
+        const close = yield* timed(Scope.close(scope, Exit.void))
+        expect(close.ms).toBeLessThan(3_000)
+      }),
+    )
+
     it.effect(
       'a store closes without waiting for UNLISTEN, which a database that answers still gets',
       () =>

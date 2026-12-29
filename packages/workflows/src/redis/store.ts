@@ -44,6 +44,7 @@ import {
   malformed,
   matches,
   opened,
+  reading,
   resultsKey,
   Store,
   unitKey,
@@ -500,11 +501,12 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
         ),
         childResults: new Map(
           results.map(([key], index): [string, ChildResults] => {
-            const [node, input, children] = resultFields[index]!
+            const [node, input, children, nodeCount] = resultFields[index]!
             return [
               key,
               {
                 node: node === null ? undefined : whole(node, input),
+                ...(nodeCount === undefined ? {} : { nodeCount }),
                 children: children.map((child) => JSON.parse(child)),
               },
             ]
@@ -763,6 +765,10 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
       )
     })
 
+  const readOnly = reading((scope) =>
+    Effect.map(read(scope), ({ snapshot }) => snapshot),
+  )
+
   const claim = <K extends Command['kind']>(request: ClaimOptions<K>) => {
     const lanes = unique(
       request.lanes.flatMap(({ kind, routes }) =>
@@ -1013,6 +1019,7 @@ export const make = Effect.fnUntraced(function* (options: RedisOptions = {}) {
 
   return Store.of({
     transact,
+    read: readOnly,
     claim,
     release,
     renew,

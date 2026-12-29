@@ -43,14 +43,15 @@ while a plan runs:
    not ended: that run's head and revision, which is checked at the commit
    as a head's.
    A node's results are the node with its input and its children from the
-   set of all of them, by ordinal. Nothing is read by `HGETALL` but a run
+   set of all of them, by ordinal. For a missing node the read returns the
+   size of the node name set, the ordinal for an early input. Nothing is read by `HGETALL` but a run
    loaded whole. Both are guarded by the run's one revision. A run stored
    without these indexes is never read as one whose indexes are empty: the
    read fails with `StorageError`.
 2. The plan runs in the process, on that snapshot. What its mutation writes
    of what runs own is checked against what was read, before the commit is
    sent: a run loaded whole or created, or else what a unit, an open read or
-   a results read found, what an open read found absent, and attempts with
+   a results read found, what an open or counted results read found absent, and attempts with
    an id of this read under a child it may write; a child only of a node
    that is there or written with it, as the indexes of a run are found by
    its nodes; an ordinal only as an integer.

@@ -928,6 +928,73 @@ export function storeContract<R>(
     })
   })
 
+  describe('reads', () => {
+    it.effect('answer from records, and from those a plan asks for next', () =>
+      Effect.gen(function* () {
+        const { store } = yield* harness.make()
+        const parent = yield* create(store)
+        const child = yield* create(store)
+        yield* store.transact({ definitions: ['graph:a'] }, () =>
+          commit({ definitions: [{ key: 'graph:a', value: [1] }] }, undefined),
+        )
+
+        const seen = yield* store.read(
+          { runs: [parent.id], definitions: ['graph:a', 'graph:b'] },
+          (snapshot) => {
+            if (!snapshot.heads.has(child.id)) {
+              return { _tag: 'Need', scope: { heads: [child.id] } }
+            }
+            return commit(
+              {},
+              {
+                parent: snapshot.runs.get(parent.id)?.run,
+                child: snapshot.heads.get(child.id),
+                definitions: Array.from(snapshot.definitions),
+              },
+            )
+          },
+        )
+        expect(seen).toEqual({
+          parent,
+          child,
+          definitions: [
+            ['graph:a', [1]],
+            ['graph:b', undefined],
+          ],
+        })
+      }),
+    )
+
+    it.effect('give a plan’s refusal', () =>
+      Effect.gen(function* () {
+        const { store } = yield* harness.make()
+        const refused = store.read({}, (): Planned<never, string> => ({
+          _tag: 'Fail',
+          error: 'no',
+        }))
+        expect(yield* Effect.flip(refused)).toBe('no')
+      }),
+    )
+
+    it.effect('refuse to write, and to load what is not a record', () =>
+      Effect.gen(function* () {
+        const { store } = yield* harness.make()
+        const run = yield* create(store)
+        const writes = store.read({ runs: [run.id] }, () =>
+          commit({ runs: [{ ...run, version: 2 }] }, undefined),
+        )
+        expect(died(yield* Effect.exit(writes))).toBe(true)
+        expect((yield* store.load(run.id))?.run.version).toBe(1)
+
+        const asks = store.read({}, (): Planned<never> => ({
+          _tag: 'Need',
+          scope: { dead: ['none'] },
+        }))
+        expect(died(yield* Effect.exit(asks))).toBe(true)
+      }),
+    )
+  })
+
   describe('units', () => {
     /**
      * A run whose `step` has a child with two attempts, the second current,
@@ -1523,9 +1590,30 @@ export function storeContract<R>(
           )
           expect(read).toStrictEqual([
             { node, children: ofEach },
-            { node: undefined, children: [] },
+            { node: undefined, children: [], nodeCount: 5 },
           ])
         }),
+    )
+
+    it.effect('a counted absence permits creating only that node', () =>
+      Effect.gen(function* () {
+        const { store } = yield* harness.make()
+        const { run, done } = yield* opening(store)
+        const scope = {
+          heads: [run.id],
+          childResults: [{ runId: run.id, nodeName: 'fresh' }],
+        }
+        const append = (name: string) =>
+          store.transact(scope, () =>
+            commit({ nodes: [{ ...done, name }] }, undefined),
+          )
+        expect(died(yield* Effect.exit(append('another')))).toBe(true)
+        yield* append('fresh')
+        expect((yield* store.load(run.id))?.nodes).toContainEqual({
+          ...done,
+          name: 'fresh',
+        })
+      }),
     )
 
     /**

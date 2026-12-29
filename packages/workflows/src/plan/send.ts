@@ -59,12 +59,15 @@ export type Receipt = {
 
 const keyOf = ({ key, scope = 'active' }: HeldKey) => uniqueKey({ key, scope })
 
-/** The run named, opened; or the key, and the run holding it when asked. */
-export function sendScope({ to }: SendInput): ReadScope {
-  if ('runId' in to) {
-    return { open: [{ runId: to.runId, maps: [], linked: false }] }
-  }
-  return { keys: [keyOf(to.unique)] }
+const recipient = (runId: string, nodeName: string) => ({
+  heads: [runId],
+  childResults: [{ runId, nodeName }],
+})
+
+export function sendScope({ to, family, key }: SendInput): ReadScope {
+  return 'runId' in to
+    ? recipient(to.runId, inputName(family, key))
+    : { keys: [keyOf(to.unique)] }
 }
 
 /**
@@ -95,6 +98,7 @@ export function planSend(input: SendInput): Plan<Receipt, InputRefused> {
 
     const runId = 'runId' in to ? to.runId : draft.holder(keyOf(to.unique))
     if (runId === undefined) return refuse('missing')
+    draft.require(recipient(runId, name))
     const run = draft.head(runId)
     if (!run) return refuse('missing', runId)
     // A task may share the workflow's name and revision: it is another run.
@@ -111,13 +115,11 @@ export function planSend(input: SendInput): Plan<Receipt, InputRefused> {
         ...(revision === undefined ? {} : { revision }),
       })
     }
-    // The run's nodes are what decide, so they are read with it.
-    draft.nodes(runId)
     // Encoded for this run, by its revision: a value its schema refuses is
     // a defect, and nothing is written.
     const value = encoder(input.value)
 
-    const node = draft.nodeRead(runId, name)?.record
+    const node = draft.node(runId, name)
     // A body cannot name an operation so: one stored is a store gone wrong.
     if (node && node.kind !== 'input') {
       throw new Error(
@@ -127,11 +129,9 @@ export function planSend(input: SendInput): Plan<Receipt, InputRefused> {
     const receivedAt = node?.operation?.receivedAt
     if (node?.status === 'completed') {
       if (node.operation?.timedOut) return refuse('closed', runId)
-      // Read whole for its value only when it may be the same one.
-      const stored = draft.node(runId, name)!
       if (
         receivedAt !== undefined &&
-        canonical(stored.output ?? null) === canonical(value ?? null)
+        canonical(node.output ?? null) === canonical(value ?? null)
       ) {
         return { runId, input: name, receivedAt, duplicate: true }
       }
@@ -151,11 +151,10 @@ export function planSend(input: SendInput): Plan<Receipt, InputRefused> {
       ) {
         return refuse('closed', runId)
       }
-      const stored = draft.node(runId, name)!
-      draft.updateNode(stored, {
+      draft.updateNode(node, {
         status: 'completed',
         output: value,
-        operation: { ...stored.operation!, receivedAt: draft.now },
+        operation: { ...node.operation!, receivedAt: draft.now },
       })
       draft.enqueue(continueRun(run))
     } else {
@@ -167,7 +166,7 @@ export function planSend(input: SendInput): Plan<Receipt, InputRefused> {
         status: 'completed',
         output: value,
         operation: {
-          ordinal: draft.nodes(runId).length,
+          ordinal: draft.nextOrdinal(runId, name),
           input: { family, key },
           receivedAt: draft.now,
         },

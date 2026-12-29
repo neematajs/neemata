@@ -58,6 +58,25 @@ export const ACTIVE = `status IN (${STATUSES.active
   .join(', ')})`
 
 /**
+ * A run that has not ended, as the predicate of the index over those alone. A
+ * statement served by it names the statuses it wants, none of them of these.
+ */
+export const UNENDED = `status NOT IN (${STATUSES.terminal
+  .map((status) => `'${status}'`)
+  .join(', ')})`
+
+/**
+ * A command of a lane, as the predicate of the index a claim reads. Of `seq`
+ * it says what is always so, for the index to serve a claim alone: any other
+ * statement about commands that are not dead would have an index to scan
+ * whole, which a plan made while the queue is short takes for the cheapest
+ * way to a few of them, and keeps when it is long. It is no help against a
+ * scan of the table, which such a plan may choose once the short queue was
+ * analyzed: that lasts until the table is analyzed again.
+ */
+export const LANED = 'dead_at IS NULL AND seq > 0'
+
+/**
  * A time as the store gives it back: whole Unix milliseconds, rounded down.
  * The engine writes whole milliseconds, which stay as they are; a column can
  * still hold microseconds, from `now()` or by hand. Down agrees with filters,
@@ -143,15 +162,26 @@ function rows<Stored extends object>(
     row,
     /** Every such row, as one JSON array of arrays. */
     rows: `coalesce(jsonb_agg(${row} ORDER BY ${keyColumns.join(', ')}), '[]'::jsonb)`,
-    /** Writes the records of the JSON array `param`, whole, over their rows. */
+    /**
+     * Writes the records of the JSON array `param`, whole, over their rows. A
+     * payload is mostly as it was, as a record is written at every change of
+     * status: an equal one is kept as the row has it, and a large one, which
+     * is stored apart from its row, is then not written again.
+     */
     upsert: (param: string) => `
       INSERT INTO ${name} (${names.join(', ')})
       SELECT ${fields.map(written).join(', ')}
       FROM jsonb_array_elements(${param}::jsonb) AS x
       ON CONFLICT (${keyColumns.join(', ')}) DO UPDATE SET
-        ${names
-          .filter((column) => !keyColumns.includes(column))
-          .map((column) => `${column} = EXCLUDED.${column}`)
+        ${fields
+          .filter(({ column }) => !keyColumns.includes(column))
+          .map(({ column, type }) =>
+            type === 'json'
+              ? `${column} = CASE
+                  WHEN ${name}.${column} IS NOT DISTINCT FROM EXCLUDED.${column}
+                  THEN ${name}.${column} ELSE EXCLUDED.${column} END`
+              : `${column} = EXCLUDED.${column}`,
+          )
           .join(', ')}`,
     /**
      * Writes the records of the JSON array `param` over the rows of their
