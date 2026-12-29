@@ -2,13 +2,14 @@ import { EventEmitter } from 'node:events'
 import {
   link,
   mkdir,
+  readdir,
   readFile,
   rm,
   symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type {
@@ -808,6 +809,84 @@ describe('Neem compiler', () => {
           ),
         ).toEqual(expect.objectContaining({ type: 'Changed' }))
         expect(await readFile(assetFile, 'utf8')).toContain('v3')
+      } finally {
+        await watcher.close()
+      }
+    },
+    DEV_ENGINE_TEST_TIMEOUT_MS,
+  )
+
+  it(
+    'keeps the patch files of the latest runtime run only',
+    async () => {
+      const root = await createTempDir('neem-compiler-')
+      await mkdir(resolve(root, 'api'), { recursive: true })
+      await writeFile(resolve(root, 'api/worker.ts'), 'export default 1\n')
+      const graph = createCompilerGraph(root)
+      const worker = graph.targets.find(
+        (target) => target.kind === 'runtime-worker',
+      )!
+      const { dev } = await vi.importActual<
+        typeof import('rolldown/experimental')
+      >('rolldown/experimental')
+      // Only a thread's runtime can build a real query, so the payload is
+      // whatever the pull names.
+      devSpy.dev.mockImplementationOnce(async (...args) => {
+        const engine = await dev(...(args as Parameters<typeof dev>))
+        engine.renderPatch = async (query) =>
+          query === 'reload'
+            ? { type: 'Reload', reason: query }
+            : { type: 'Patch', code: `// ${query}\n`, sourcemap: '{}' }
+        return engine
+      })
+      const watcher = await watchGraph({
+        ...graph,
+        runtimes: [],
+        buildGroups: graph.buildGroups.filter(
+          (group) => group.kind === 'target' && group.target === worker,
+        ),
+      })
+      const pull = async (run: number, query: string) => {
+        const patch = await watcher.renderPatch({
+          runtimeName: 'api',
+          run,
+          query,
+        })
+        if (patch.type !== 'Patch') throw new Error(patch.reason)
+        // What the thread does with the reply.
+        expect(await readFile(patch.file, 'utf8')).toContain(query)
+        return basename(patch.file)
+      }
+      const onDisk = async () =>
+        (await readdir(worker.outDir))
+          .filter((name) => name.startsWith('__neem_patch_'))
+          .sort()
+      const withMaps = (names: string[]) =>
+        names.flatMap((name) => [name, `${name}.map`]).sort()
+      try {
+        const first = await pull(1, 'first')
+        const second = await pull(1, 'second')
+        const shared = await pull(1, 'shared')
+        expect(await onDisk()).toEqual(withMaps([first, second, shared]))
+
+        // A patch of an earlier run is written anew for a later one.
+        const again = await Promise.all([pull(2, 'shared'), pull(2, 'second')])
+        await vi.waitFor(async () =>
+          expect(await onDisk()).toEqual(withMaps(again)),
+        )
+
+        const third = await pull(3, 'third')
+        await vi.waitFor(async () =>
+          expect(await onDisk()).toEqual(withMaps([third])),
+        )
+
+        // A pull answered with a reload is from a later run all the same.
+        await watcher.renderPatch({
+          runtimeName: 'api',
+          run: 4,
+          query: 'reload',
+        })
+        await vi.waitFor(async () => expect(await onDisk()).toEqual([]))
       } finally {
         await watcher.close()
       }

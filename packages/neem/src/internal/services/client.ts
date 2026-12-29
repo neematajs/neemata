@@ -79,7 +79,7 @@ export class WorkerServiceClient<
   request<K extends keyof TCommands & string>(
     type: K,
     params: TCommands[K]['params'],
-    options: Pick<RpcRequestOptions, 'timeoutMs'> = {},
+    options: Pick<RpcRequestOptions, 'timeoutMs' | 'onLateResult'> = {},
   ): Promise<TCommands[K]['result']> {
     if (this.hasExited) {
       return Promise.reject(

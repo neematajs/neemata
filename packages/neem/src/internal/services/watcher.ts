@@ -44,7 +44,9 @@ export class WatcherService {
   private readonly changes = new OperationQueue()
   private graphWatcher: GraphWatcher | undefined
   private manifestRevision = 0
-  private readonly refreshing = new Set<string>()
+  // Refreshes in flight per runtime. They overlap when a restart asks again
+  // after its first request timed out.
+  private readonly refreshing = new Map<string, number>()
   private logger: Logger | undefined
   private stopped = false
   private closePatches: (() => void) | undefined
@@ -78,14 +80,19 @@ export class WatcherService {
     if (!watcher) throw new Error('Neem watcher is not started')
     // This output is already owned by a pending restart. Do not announce a
     // second reload when DevEngine publishes the refreshed bundle.
-    this.refreshing.add(runtimeName)
+    this.refreshing.set(
+      runtimeName,
+      (this.refreshing.get(runtimeName) ?? 0) + 1,
+    )
     try {
       await watcher.ensureWorkerOutput(runtimeName)
       return await this.changes.run(() =>
         this.writeManifestSnapshot(watcher.snapshot()),
       )
     } finally {
-      this.refreshing.delete(runtimeName)
+      const others = this.refreshing.get(runtimeName)! - 1
+      if (others > 0) this.refreshing.set(runtimeName, others)
+      else this.refreshing.delete(runtimeName)
     }
   }
 
@@ -167,9 +174,8 @@ export class WatcherService {
 
     const compiled = await graphWatcher.ready
     this.graphWatcher = graphWatcher
-    this.closePatches = servePatches(
-      this.options.outDir,
-      (runtimeName, query) => graphWatcher.renderPatch(runtimeName, query),
+    this.closePatches = servePatches(this.options.outDir, (pull) =>
+      graphWatcher.renderPatch(pull),
     )
     return this.writeManifestSnapshot(compiled)
   }

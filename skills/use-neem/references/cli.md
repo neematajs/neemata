@@ -122,7 +122,8 @@ planned application worker threads.
 - An invalid config edit stops the runtime; fixing the watched
   config/declaration restarts it.
 - A failed runtime reload leaves that runtime stopped and readiness unavailable;
-  dev remains available for a subsequent edit to recover it.
+  dev remains available for a subsequent edit to recover it. Reloading another
+  runtime does not make the server ready again meanwhile.
 - Initial startup failures, service worker failures, and fatal runtime service
   errors close the command. A worker failure after readiness first goes through
   runtime recovery (see below).

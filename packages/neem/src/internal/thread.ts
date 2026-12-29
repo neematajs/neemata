@@ -53,6 +53,8 @@ export type ThreadOptions = {
   context: HostContext
   snapshot: RuntimeSnapshot
   runtimeName: string
+  /** The runtime run this thread belongs to. */
+  run: number
   plan: ThreadPlan
   index: number
   /** Reports a failure after readiness; the runtime decides what follows. */
@@ -401,10 +403,11 @@ export class Thread {
   }
 
   private workerData(): ThreadWorkerData {
-    const { snapshot, runtimeName, plan } = this.options
+    const { snapshot, runtimeName, run, plan } = this.options
     return {
       mode: snapshot.mode,
       runtimeName,
+      run,
       name: plan.name,
       data: plan.data,
       artifact: plan.artifact,

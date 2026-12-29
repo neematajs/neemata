@@ -337,6 +337,16 @@ Closing its scope stops the host; acquisition failure or interruption also
 cleans up resources already acquired. The `Host` methods return Effects.
 `HostController` is the Promise facade used by the development CLI.
 
+`host.reloadRuntime(name, snapshot)` replaces one runtime. When that fails, the
+others go on serving, but the host stays `failed` and not ready, whatever else is
+reloaded, until the runtime that failed reloads. To recover, either
+
+- call `reloadRuntime` for it again with a snapshot that works, or
+- replace everything, with `reload(snapshot)`, or with `stop` and then `start`.
+
+`start` alone is no way out: it now rejects while the host still runs anything, where
+it used to start a second set of workers beside the first.
+
 Conventional runtime and planner lookup recognizes `.ts`, `.mts`, `.js` and
 `.mjs` files.
 

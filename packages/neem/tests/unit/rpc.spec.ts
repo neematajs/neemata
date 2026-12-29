@@ -50,6 +50,43 @@ describe('RpcChannel', () => {
     expect(rpc.settle({ id: 1, type: 'result', data: 'a' })).toBe(true)
     await expect(request).resolves.toBe('a')
   })
+
+  it('reports a result that arrives after the timeout, once', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => void vi.useRealTimers())
+    const rpc = new RpcChannel<EchoCommands>({
+      post: () => {},
+      timeoutMs: () => 1_000,
+      timeoutMessage: () => 'timed out',
+    })
+    const onLateResult = vi.fn()
+    const request = (value: string) =>
+      rpc.request('echo', { value }, { onLateResult })
+    const reply = (id: number) => rpc.settle({ id, type: 'result', data: 'a' })
+
+    const answered = request('in time')
+    reply(1)
+    await expect(answered).resolves.toBe('a')
+    vi.advanceTimersByTime(1_000)
+    expect(onLateResult).not.toHaveBeenCalled()
+
+    const late = expect(request('late')).rejects.toThrow('timed out')
+    vi.advanceTimersByTime(1_000)
+    await late
+    expect(onLateResult).not.toHaveBeenCalled()
+    reply(2)
+    reply(2)
+    expect(onLateResult).toHaveBeenCalledOnce()
+
+    // A late failure, or a worker that is gone, brings no result.
+    const failed = expect(request('failed')).rejects.toThrow('timed out')
+    const lost = expect(request('lost')).rejects.toThrow('timed out')
+    vi.advanceTimersByTime(1_000)
+    await Promise.all([failed, lost])
+    rpc.settle({ id: 3, type: 'error', error: { message: 'build failed' } })
+    rpc.settleAll(new Error('worker exited'))
+    expect(onLateResult).toHaveBeenCalledOnce()
+  })
 })
 
 describe('serveRpc', () => {
